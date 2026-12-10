@@ -39,6 +39,9 @@ DEF wBackF EQU wRange + 24      ; back sector floor - eye
 DEF wBackC EQU wRange + 26      ; back sector ceiling - eye
 DEF wFCeil EQU wRange + 28      ; front ceiling - eye, after the sky hack
 DEF wVar   EQU wRange + 30      ; portal variant: bit0 upper wall, bit1 lower wall
+DEF wRecF  EQU wRange + 32      ; the current piece record + 4 (phi ...)
+DEF wPrevV EQU wRange + 34      ; last vertex b fetched (a cell's pieces chain: the next
+DEF wPrevT EQU wRange + 36      ; piece's a is usually this b): index, theta, log distance
 
 SECTION "render hram", HRAM
 hFrame::    ds 1
@@ -109,6 +112,8 @@ ENDM
 ; Render the view from hPX, hPY, hViewAngle in cell hCell into the span lists.
 RenderView::
     call ClearColumns
+    ld a, $FF
+    ld [wPrevV + 1], a          ; no vertex remembered (indices are < $FF00)
     ld a, 2
     ldh [rSVBK], a
     ldh a, [hFrame]
@@ -722,23 +727,42 @@ DoPiece:
     ld l, a
     ldh a, [hPPtr + 1]
     ld h, a
-    ld c, LOW(hPc)
-    ld b, 10
-.copy:
+    ld a, [hl+]                 ; vertex a
+    ld e, a
     ld a, [hl+]
-    ldh [c], a
-    inc c
-    dec b
-    jr nz, .copy
-    ld a, l
+    ld d, a
+    ld a, [hl+]                 ; vertex b
+    ldh [hPVb], a
+    ld a, [hl+]
+    ldh [hPVb + 1], a
+    ld a, l                     ; the rest of the record is copied once the piece is
+    ld [wRecF], a               ; known to be in the window
+    add 6
     ldh [hPPtr], a
     ld a, h
+    ld [wRecF + 1], a
+    adc 0
     ldh [hPPtr + 1], a
-    ; vertices
-    ldh a, [hPVa]
-    ld l, a
-    ldh a, [hPVa + 1]
-    ld h, a
+    ; vertices: a is the previous piece's b unless that piece was culled early
+    ld a, [wPrevV]
+    cp e
+    jr nz, .fetcha
+    ld a, [wPrevV + 1]
+    cp d
+    jr nz, .fetcha
+    ld hl, wPrevT
+    ld a, [hl+]
+    ld [wTA], a
+    ld a, [hl+]
+    ld [wTA + 1], a
+    ld a, [hl+]
+    ld [wLA], a
+    ld a, [hl]
+    ld [wLA + 1], a
+    jr .gota
+.fetcha:
+    ld h, d
+    ld l, e
     call GetVertex
     ret c
     ld a, e
@@ -749,12 +773,25 @@ DoPiece:
     ld [wLA], a
     ld a, b
     ld [wLA + 1], a
+.gota:
     ldh a, [hPVb]
     ld l, a
     ldh a, [hPVb + 1]
     ld h, a
     call GetVertex
     ret c
+    ldh a, [hPVb]
+    ld [wPrevV], a
+    ldh a, [hPVb + 1]
+    ld [wPrevV + 1], a
+    ld a, e
+    ld [wPrevT], a
+    ld a, d
+    ld [wPrevT + 1], a
+    ld a, c
+    ld [wPrevT + 2], a
+    ld a, b
+    ld [wPrevT + 3], a
     ; back-face test: d = theta_a - theta_b must be in 1..32767
     ld a, [wTA]
     sub e
@@ -839,6 +876,24 @@ DoPiece:
     ld [wC1], a
     ld a, b
     ld [wC2], a
+    ld a, MAPBANK               ; copy phi, nbr, back, flags, light
+    ld [rROMB0], a
+    ld a, [wRecF]
+    ld l, a
+    ld a, [wRecF + 1]
+    ld h, a
+    ld a, [hl+]
+    ldh [hPPhi], a
+    ld a, [hl+]
+    ldh [hPPhi + 1], a
+    ld a, [hl+]
+    ldh [hPNbr], a
+    ld a, [hl+]
+    ldh [hPBack], a
+    ld a, [hl+]
+    ldh [hPFlags], a
+    ld a, [hl]
+    ldh [hPLight], a
     ldh a, [hPFlags]
     and 3
     cp 2
