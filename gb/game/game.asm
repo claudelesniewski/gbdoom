@@ -83,6 +83,7 @@ DEF wPass   EQU $B02A
 DEF wPushed EQU $B02C
 DEF wAx     EQU $B02B           ; Cross: 1 if the line was axis-aligned
 DEF RADIUS  EQU 16
+DEF HEIGHT  EQU 56              ; headroom needed to pass under a door
 DEF NEAR    EQU 3
 DEF wLiveAng  EQU $B030         ; view angle, turned by the VBlank handler
 DEF wPendAng  EQU $B032         ; angle of the frame being copied
@@ -98,6 +99,24 @@ DEF wFogOn    EQU $B03D         ; Start toggles the governor
 DEF wRBuf     EQU $B03E         ; page of the buffer the next frame is rasterised into
 DEF wPendBuf  EQU $B03F         ; page of the buffer being copied
 DEF wHud    EQU $B040           ; 14 tiles: fps (4), x (5), y (5)
+DEF wDoorSt   EQU $B050         ; per door: 0 closed, 1 opening, 2 open, 3 closing
+DEF wDoorTm   EQU $B058         ; per door: ticks left before it closes
+DEF wDoorPass EQU $B060         ; per door: 1 while high enough to walk through
+DEF wBump     EQU $B068         ; door slot + 1 of a closed door that blocked a move
+DEF wDSlot    EQU $B069         ; door being stepped
+DEF wDShut    EQU $B06A         ; its closed ceiling (= floor)
+DEF wDOpen    EQU $B06C         ; its open ceiling
+DEF wDoorDt   EQU $B06E         ; ticks since the last frame, up to 31
+DEF wTimeT    EQU $B06F         ; ticks into the current second
+DEF wTimeS    EQU $B070         ; seconds since the start (2)
+; The exit switch (E1M1 linedef 330, x = 2912, y -4800..-4736, facing east): touching it ends
+; the level. The player's centre stays RADIUS away, so this box is "pressed against it".
+DEF EXIT_X0 EQU 2913
+DEF EXIT_W  EQU 32
+DEF EXIT_Y0 EQU -4800
+DEF EXIT_H  EQU 64
+DEF DOORSPEED EQU 2             ; units per tick (DOOM: 2 per 1/35 s)
+DEF DOORWAIT  EQU 137           ; ticks a door stays open (DOOM: 150/35 s)
 
 SECTION "vblank vector", ROM0[$0040]
     jp VBlankISR
@@ -201,6 +220,11 @@ Start:
     ld [wShownAng + 1], a
     ld a, START_CELL
     ldh [hCell], a
+    call InitDoors
+    xor a
+    ld [wTimeT], a
+    ld [wTimeS], a
+    ld [wTimeS + 1], a
     call NudgeView
     xor a
     ldh [hFrame], a
@@ -282,6 +306,9 @@ MainLoop:
     ld a, h
     ldh [hViewAngle + 1], a
     call UpdatePlayer
+    call UpdateDoors
+    call LevelClock
+    jp c, Complete
     call RenderView
     call FogGovernor
     ld a, [wRBuf]               ; rasterise into the buffer that is not being copied
@@ -570,13 +597,18 @@ UpdatePlayer:
     ld a, [wTicks]
     ld [wLastT], a
     sub b
+    cp 32
+    jr c, .raw
+    ld a, 31
+.raw:
+    ld [wDoorDt], a             ; doors keep real time
     cp 4
     jr c, .dt
     ld a, 3
 .dt:
+    ld [wDt], a
     and a
     ret z
-    ld [wDt], a
     ld b, a
     ld c, WALK
     ld a, [wPad]
@@ -796,6 +828,13 @@ TryMove::
     scf                         ; too close to (or beyond) a blocking line
     ret
 .portal:
+    bit 6, [hl]
+    jr z, .pass
+    call DoorShut
+    jr z, .pass
+    ld hl, RadiusT              ; a closed door blocks like a wall (its lines are axis-aligned)
+    jr .t
+.pass:
     bit 7, d
     jr nz, .next
     ld a, d
@@ -922,6 +961,411 @@ NudgeView:
     ld a, [wNY + 1]
     ldh [hPY + 1], a
     ret
+
+; HL = record + 11 (flags) of a door portal, COLBANK mapped. NZ if the door is shut, and then
+; wBump = its slot + 1. Keeps BC, DE, HL.
+DoorShut:
+    push hl
+    push de
+    ld a, [hl-]
+    ld e, [hl]                  ; neighbour cell
+    bit 7, a
+    jr nz, .cell
+    ld a, [wNCell]
+    ld e, a
+.cell:
+    ld l, e
+    ld h, 0
+    add hl, hl
+    add hl, hl
+    inc hl
+    ld a, h
+    add $40
+    ld h, a
+    ld a, [hl]                  ; door slot + 1 of that cell's sector
+    ld e, a
+    add LOW(wDoorPass) - 1
+    ld l, a
+    ld h, HIGH(wDoorPass)
+    ld a, [hl]
+    and a
+    jr nz, .open
+    ld a, e
+    ld [wBump], a
+    or a
+    pop de
+    pop hl
+    ret
+.open:
+    xor a
+    pop de
+    pop hl
+    ret
+
+; ---------------------------------------------------------------- level clock and exit
+; Count real time; carry set if the player is at the exit switch.
+LevelClock:
+    ld a, [wDoorDt]
+    ld b, a
+    ld a, [wTimeT]
+    add b
+.s: cp 32
+    jr c, .t
+    sub 32
+    ld hl, wTimeS
+    inc [hl]
+    jr nz, .s
+    inc hl
+    inc [hl]
+    jr .s
+.t: ld [wTimeT], a
+    ld a, [wPosX + 1]           ; x - EXIT_X0 < EXIT_W (unsigned)
+    sub LOW(EXIT_X0)
+    ld c, a
+    ld a, [wPosX + 2]
+    sbc HIGH(EXIT_X0)
+    jr nz, .no
+    ld a, c
+    cp EXIT_W
+    ret nc
+    ld a, [wPosY + 1]           ; y - EXIT_Y0 < EXIT_H
+    sub LOW(EXIT_Y0)
+    ld c, a
+    ld a, [wPosY + 2]
+    sbc HIGH(EXIT_Y0)
+    jr nz, .no
+    ld a, c
+    cp EXIT_H
+    ret
+.no:
+    and a                       ; not there: carry clear
+    ret
+
+; Level done: let the last frame finish showing, then put the result in the HUD and stop.
+Complete:
+    ld a, [wPend]
+    and a
+    jr z, .shown
+    halt
+    jr Complete
+.shown:
+    xor a
+    ld [wTW], a                 ; no more timewarp scrolling
+    ld hl, wTimeS               ; minutes (at most 9) and seconds as digits
+    ld a, [hl+]
+    ld h, [hl]
+    ld l, a
+    ld c, 0
+.min:
+    ld a, l
+    sub 60
+    ld e, a
+    ld a, h
+    sbc 0
+    jr c, .sec
+    ld h, a
+    ld l, e
+    inc c
+    jr .min
+.sec:
+    ld a, c
+    cp 10
+    jr c, .m
+    ld a, 9
+    ld l, 59
+.m: add T_ZERO
+    ld [wHud], a                ; m, then the two digits of the seconds
+    ld a, l
+    ld c, -1
+.tens:
+    inc c
+    sub 10
+    jr nc, .tens
+    add 10 + T_ZERO
+    ld [wHud + 2], a
+    ld a, c
+    add T_ZERO
+    ld [wHud + 1], a
+    di
+    call WaitVBlank
+    ld de, CompleteRows
+    ld hl, $9C00 + 2 * 32
+    call .row
+    ld hl, $9C00 + 4 * 32
+    call .row
+    xor a
+    ldh [rVBK], a
+    ld a, [wHud]
+    ld [$9C00 + 4 * 32 + 6], a
+    ld a, [wHud + 1]
+    ld [$9C00 + 4 * 32 + 8], a
+    ld a, [wHud + 2]
+    ld [$9C00 + 4 * 32 + 9], a
+    ei
+.stop:
+    halt
+    jr .stop
+.row:                           ; 20 tiles (VRAM bank 0), then 20 attributes (bank 1)
+    push hl
+    xor a
+    ldh [rVBK], a
+    ld b, 20
+.ti: ld a, [de]
+    inc de
+    ld [hl+], a
+    dec b
+    jr nz, .ti
+    pop hl
+    ld a, 1
+    ldh [rVBK], a
+    ld b, 20
+.at: ld a, [de]
+    inc de
+    ld [hl+], a
+    dec b
+    jr nz, .at
+    ret
+
+CompleteRows:
+    INCBIN "complete.bin"
+
+; ---------------------------------------------------------------- doors
+; Doors start closed. Walking into one opens it; it stays open DOORWAIT ticks, then closes,
+; reopening instead if the player would be inside it once it is too low to pass.
+InitDoors:
+    ld hl, DoorTab
+    ld de, wDoorC
+    ld b, NDOORS
+.c: ld a, [hl+]
+    ld [de], a
+    inc de
+    ld a, [hl+]
+    ld [de], a
+    inc de
+    inc hl
+    inc hl
+    dec b
+    jr nz, .c
+    ld hl, wDoorSt
+    ld b, wBump + 1 - wDoorSt
+    xor a
+.z: ld [hl+], a
+    dec b
+    jr nz, .z
+    ret
+
+UpdateDoors:
+    ld a, [wBump]               ; a closed or closing door that was walked into opens
+    and a
+    jr z, .steps
+    dec a
+    ld [wDSlot], a
+    ld a, LOW(wDoorSt)
+    call DoorVar
+    ld a, [hl]
+    and a
+    jr z, .open
+    cp 3
+    jr nz, .steps
+.open:
+    ld [hl], 1
+.steps:
+    xor a
+    ld [wBump], a
+.door:
+    push af
+    call DoorStep
+    pop af
+    inc a
+    cp NDOORS
+    jr nz, .door
+    ret
+
+; A = door slot: advance its state by wDt ticks; update its passable flag.
+DoorStep:
+    ld [wDSlot], a
+    add a
+    add a
+    ld l, a
+    ld h, 0
+    ld de, DoorTab
+    add hl, de
+    ld a, [hl+]
+    ld [wDShut], a
+    ld a, [hl+]
+    ld [wDShut + 1], a
+    ld a, [hl+]
+    ld [wDOpen], a
+    ld a, [hl]
+    ld [wDOpen + 1], a
+    call DoorCPtr
+    ld a, [hl+]
+    ld e, a
+    ld d, [hl]                  ; DE = ceiling
+    ld a, LOW(wDoorSt)
+    call DoorVar
+    ld a, [hl]
+    dec a
+    jr z, .opening
+    dec a
+    jr z, .open
+    dec a
+    jr z, .closing
+    jp .pass
+.opening:
+    ld a, [wDoorDt]
+    add a
+    add e
+    ld e, a
+    ld a, d
+    adc 0
+    ld d, a
+    ld a, [wDOpen]
+    ld c, a
+    ld a, [wDOpen + 1]
+    ld b, a
+    ld a, e
+    sub c
+    ld a, d
+    sbc b
+    bit 7, a
+    jp nz, .store
+    ld e, c                     ; fully open: wait
+    ld d, b
+    ld [hl], 2
+    ld a, LOW(wDoorTm)
+    call DoorVar
+    ld [hl], DOORWAIT
+    jr .store
+.open:
+    ld a, LOW(wDoorTm)
+    call DoorVar
+    ld a, [wDoorDt]
+    ld b, a
+    ld a, [hl]
+    sub b
+    ld [hl], a
+    jr z, .toclose
+    jr nc, .pass
+.toclose:
+    ld a, LOW(wDoorSt)
+    call DoorVar
+    ld [hl], 3
+    jr .pass
+.closing:
+    ld a, [wDoorDt]
+    add a
+    ld c, a
+    ld a, e
+    sub c
+    ld e, a
+    ld a, d
+    sbc 0
+    ld d, a
+    ld a, [wDShut]
+    ld c, a
+    ld a, [wDShut + 1]
+    ld b, a
+    ld a, e
+    sub c
+    ld a, d
+    sbc b
+    bit 7, a
+    jr z, .above
+    ld e, c
+    ld d, b
+.above:
+    call Passable
+    and a
+    jr nz, .store               ; still passable
+    ld a, LOW(wDoorPass)
+    call DoorVar
+    ld a, [hl]
+    and a
+    jr z, .shutting             ; already too low: the player was clear
+    ld [hl], 0                  ; would become impassable: is the player in the way?
+    push de
+    ld hl, wPosX + 1
+    ld de, wPosY + 1
+    call TryAt
+    pop de
+    ld a, 0
+    ld [wBump], a
+    jr nc, .shutting
+    ld a, LOW(wDoorSt)          ; yes: open again
+    call DoorVar
+    ld [hl], 1
+    jr .pass
+.shutting:
+    ld a, [wDShut]
+    cp e
+    jr nz, .store
+    ld a, [wDShut + 1]
+    cp d
+    jr nz, .store
+    ld a, LOW(wDoorSt)
+    call DoorVar
+    ld [hl], 0
+.store:
+    call DoorCPtr
+    ld a, e
+    ld [hl+], a
+    ld [hl], d
+.pass:
+    call DoorCPtr
+    ld a, [hl+]
+    ld e, a
+    ld d, [hl]
+    call Passable
+    push af
+    ld a, LOW(wDoorPass)
+    call DoorVar
+    pop af
+    ld [hl], a
+    ret
+
+; DE = ceiling of door wDSlot -> A = 1 if the gap under it is at least HEIGHT.
+Passable:
+    ld a, [wDShut]
+    ld c, a
+    ld a, [wDShut + 1]
+    ld b, a
+    ld a, e
+    sub c
+    ld c, a
+    ld a, d
+    sbc b
+    jr nz, .no                  ; negative, or far above (doors are lower than 256)
+    ld a, c
+    cp HEIGHT
+    ld a, 0
+    ret c
+    inc a
+    ret
+.no:
+    xor a
+    ret
+
+; HL = wDoorC entry of door wDSlot
+DoorCPtr:
+    ld a, [wDSlot]
+    add a
+    add LOW(wDoorC)
+    ld l, a
+    ld h, HIGH(wDoorC)
+    ret
+
+; A = low byte of a per-door table in $B0xx -> HL = its entry for door wDSlot. Uses B.
+DoorVar:
+    ld b, a
+    ld a, [wDSlot]
+    add b
+    ld l, a
+    ld h, HIGH(wDoorSt)
+    ret
+
+DoorTab:
+    DOORTAB
 
 ; Map COLBANK; wCnt = pieces of cell wNCell, wRec and HL = its first record.
 CellPieces:

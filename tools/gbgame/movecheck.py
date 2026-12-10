@@ -1,5 +1,6 @@
 """Random walks through E1M1 with the game ROM's TryMove, checked against a Python version.
-usage: movecheck.py ROM SYM COL.BIN CELLS STEPS"""
+Doors are set open or shut at random every step.
+usage: movecheck.py ROM SYM COL.BIN CELLS STEPS [X Y]   (start position, default the player start)"""
 import os
 import random
 import struct
@@ -20,11 +21,18 @@ def recs(cell):
     return [struct.unpack_from("<hhhhHBB", col, ptr - 0x4000 + 12 * i) for i in range(n)]
 
 
-def try_move(cell, x, y):
+def door_of(cell):
+    return col[4 * cell + 1] - 1
+
+
+def try_move(cell, x, y, shut):
     for _ in range(8):
         for ax, ay, dx, dy, T, nbr, _f in recs(cell):
             cross = dx * (y - ay) - dy * (x - ax)
-            if _f & 1:
+            if _f & 0x40 and door_of(nbr if _f & 0x80 else cell) in shut:
+                if cross + RADIUS * (abs(dx) + abs(dy)) > 0:     # door lines are axis-aligned
+                    return None
+            elif _f & 1:
                 if cross > 0:
                     cell = nbr
                     break
@@ -43,7 +51,7 @@ def nudge(cell, x, y):
             for _ in range(8):
                 if dx * (y - ay) - dy * (x - ax) + T <= 0:
                     break
-                code = fl >> 1
+                code = (fl >> 1) & 3
                 if code < 2:
                     x += -1 if code & 1 else 1
                 else:
@@ -62,7 +70,9 @@ def view_error(cell, x, y):
 
 cpu = SM83(rom, sym)
 rnd = random.Random(5)
-x, y, cell = 1056, -3616, W.locate(1056, -3616)
+RADIUS, NDOORS, DOORPASS = 16, max(col[4 * c + 1] for c in range(len(W.cells))), 0xB060
+x, y = (int(sys.argv[6]), int(sys.argv[7])) if len(sys.argv) > 7 else (1056, -3616)
+cell = W.locate(x, y)
 moves = blocked = 0
 cells = set()
 cyc, ncyc, mind = [], [], 1e9
@@ -72,9 +82,12 @@ for step in range(int(sys.argv[5])):
     cpu.wr(sym["hCell"], cell)
     cpu.wr16(0xB00C, nx & 0xFFFF)
     cpu.wr16(0xB00E, ny & 0xFFFF)
+    shut = {d for d in range(NDOORS) if rnd.random() < 0.3}
+    for d in range(NDOORS):
+        cpu.wr(DOORPASS + d, 0 if d in shut else 1)
     cyc.append(cpu.call("TryMove"))
     got = None if cpu.fc else cpu.rd(0xB010)
-    want = try_move(cell, nx, ny)
+    want = try_move(cell, nx, ny, shut)
     assert got == want, (step, x, y, cell, nx, ny, got, want)
     if got is None:
         blocked += 1

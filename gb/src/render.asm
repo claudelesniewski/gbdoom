@@ -225,17 +225,35 @@ LoadSector:
     sbc b
     ldh [hFH + 1], a
     ld a, [hl+]
-    sub c
-    ldh [hCH], a
+    ld e, a
     ld a, [hl+]
-    sbc b
-    ldh [hCH + 1], a
+    ld d, a
     ld a, [hl+]
     ldh [hSC], a
     ld a, [hl+]
     ldh [hSF], a
-    ld a, [hl]
+    ld a, [hl+]
     ldh [hSky], a
+    ld a, [hl]                  ; door slot + 1: the ceiling moves, read it from RAM
+    and a
+    call nz, DoorCeil
+    ld a, e
+    sub c
+    ldh [hCH], a
+    ld a, d
+    sbc b
+    ldh [hCH + 1], a
+    ret
+
+; A = door slot + 1 -> DE = the door's current ceiling. Keeps BC.
+DoorCeil:
+    add a
+    add LOW(wDoorC) - 2
+    ld l, a
+    ld h, HIGH(wDoorC)
+    ld a, [hl+]
+    ld e, a
+    ld d, [hl]
     ret
 
 ; Recurse into cell A with window [B, C), saving and restoring this level's state.
@@ -1082,11 +1100,41 @@ DoPiece:
     sbc b
     ld [wBackF + 1], a
     ld a, [hl+]
+    ld e, a
+    ld a, [hl+]
+    ld d, a
+    inc l                       ; records are 8-aligned: no carry
+    inc l
+    inc l
+    ld a, [hl]
+    and a
+    call nz, DoorCeil
+    ld a, e
     sub c
     ld [wBackC], a
-    ld a, [hl]
+    ld a, d
     sbc b
     ld [wBackC + 1], a
+    ; a closed door (back ceiling at or below its floor) is drawn as a wall
+    ld a, [wBackF]
+    ld e, a
+    ld a, [wBackF + 1]
+    ld d, a
+    ld a, [wBackC]
+    sub e
+    ld l, a
+    ld a, [wBackC + 1]
+    sbc d
+    bit 7, a
+    jr nz, .closed
+    or l
+    jr nz, .open
+.closed:
+    ldh a, [hPFlags]
+    and $FC
+    ldh [hPFlags], a
+    jp .heights
+.open:
     ldh a, [hPFlags]
     bit 2, a
     jr z, .nosky

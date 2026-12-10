@@ -2,7 +2,8 @@
 
 Layout (bank-relative addresses, bank mapped at $4000):
   $4000 VXL  $4300 VXH  $4600 VYL  $4900 VYH    vertex coordinates, 768 entries max
-  $4C00 sectors, 8 bytes: floor(2) ceil(2) ceiling shade, floor shade, sky, 0
+  $4C00 sectors, 8 bytes: floor(2) ceil(2) ceiling shade, floor shade, sky, door slot + 1
+        (doors: the renderer reads the current ceiling from wDoorC instead)
   $4F00 cells, 4 bytes: sector, piece count, piece pointer (2)
   $5300 pieces, 10 bytes: va(2) vb(2) phi(2) nbr back flags lightrow
         flags bits 0-1: 0 wall, 1 portal, 2 implicit portal; bit 2: sky hack;
@@ -10,7 +11,7 @@ Layout (bank-relative addresses, bank mapped at $4000):
         viewer's x (vertical) or y (horizontal) is greater than the line's
         lightrow: (light + axis bonus) >> 3, the row of the shade table
 Collision bank (col.bin), for player movement:
-  $4000 cells, 4 bytes: piece count, 0, record pointer (2)
+  $4000 cells, 4 bytes: piece count, door slot + 1 of the cell's sector (0: none), record pointer (2)
   $4400 records, 12 bytes: ax(2) ay(2) dx(2) dy(2) T(2) nbr flags
         blocking lines (walls, steps over STEP, gaps under HEIGHT): T = RADIUS * |b - a|,
         flags 0. Passable portals (crossing one moves the player into cell nbr):
@@ -20,6 +21,9 @@ Collision bank (col.bin), for player movement:
         flags bit 3: vertical line, bit 4: horizontal; bit 5: the inward distance is
         +(x - ax) (vertical) or +(y - ay) (horizontal), else its negation. These lines
         are tested by comparing one coordinate, with no multiplication.
+        flags bit 6: a door portal, passable only while the door is open (blocking like a
+        wall otherwise); bit 7: the door is the neighbour cell's sector, else this cell's.
+        Door lines are all axis-aligned, so T is not needed for the wall test.
 usage: mkmap.py TABLES CELLS OUTDIR
 """
 import math
@@ -32,9 +36,14 @@ from gbrender import LOG_CEIL_Z, LOG_FLOOR_Z, Tables, World
 VX, SECT, CELLS, PIECES = 0x4000, 0x4C00, 0x4F00, 0x5300
 
 
-def build(T, W):
+def door_slots(Wc):
+    """Sectors that are closed in the WAD are doors, in slot order."""
+    return [s for s, sec in enumerate(Wc.sectors) if sec[1] <= sec[0]]
+
+
+def build(T, W, doors=()):
     rom = bytearray(0x4000)
-    assert all(c > f for f, c, *_ in W.sectors), "closed doors are not supported"
+    assert all(c > f for f, c, *_ in W.sectors), "the map is built with doors open"
     assert len(W.vx) <= 768 and len(W.sectors) * 8 <= CELLS - SECT
     for i, (x, y) in enumerate(zip(W.vx, W.vy)):
         for base, v in ((0x0000, x), (0x0600, y)):
@@ -43,7 +52,8 @@ def build(T, W):
     for s, (fl, ce, light, sky, fmat, cmat) in enumerate(W.sectors):
         sc = 5 if sky else T.shade(light, LOG_CEIL_Z >> 7)
         sf = T.shade(light + (48 if fmat == 1 else 0), LOG_FLOOR_Z >> 7)
-        rom[SECT - 0x4000 + 8 * s:SECT - 0x4000 + 8 * s + 8] = struct.pack("<hhBBBB", fl, ce, sc, sf, 1 if sky else 0, 0)
+        rom[SECT - 0x4000 + 8 * s:SECT - 0x4000 + 8 * s + 8] = struct.pack(
+            "<hhBBBB", fl, ce, sc, sf, 1 if sky else 0, doors.index(s) + 1 if s in doors else 0)
     ptr = PIECES
     assert len(W.cells) * 4 <= PIECES - CELLS
     for c, (sec, ps) in enumerate(W.cells):
@@ -75,12 +85,12 @@ RADIUS, STEP, HEIGHT, NEAR = 16, 24, 56, 3
 START = (1056, -3616, 0x4000)
 
 
-def build_col(W):
+def build_col(W, doors=()):
     rom = bytearray(0x4000)
     ptr = 0x4400
     assert len(W.cells) * 4 <= 0x400
     for c, (sec, ps) in enumerate(W.cells):
-        rom[4 * c:4 * c + 4] = struct.pack("<BBH", len(ps), 0, ptr)
+        rom[4 * c:4 * c + 4] = struct.pack("<BBH", len(ps), doors.index(sec) + 1 if sec in doors else 0, ptr)
         F = W.sectors[sec]
         for p in ps:
             ax, ay, bx, by = W.vx[p.va], W.vy[p.va], W.vx[p.vb], W.vy[p.vb]
@@ -92,6 +102,9 @@ def build_col(W):
                     dx, dy = bx - ax, by - ay            # inward normal is (dy, -dx)
                     push = (0 if dy > 0 else 1) if abs(dy) >= abs(dx) else (2 if dx < 0 else 3)
                     T, nbr, flags = round(NEAR * L), p.nbr, 1 | push << 1
+                    if sec in doors or p.back in doors:
+                        assert ax == bx or ay == by, "door lines must be axis-aligned"
+                        flags |= 0x40 | (0x80 if p.back in doors else 0)
             if ax == bx:                         # inward distance = +-(x - ax): bit 5 when +
                 flags |= 0x08 | (0x20 if by > ay else 0)
             elif ay == by:
@@ -103,13 +116,20 @@ def build_col(W):
 
 
 if __name__ == "__main__":
-    T, W = Tables(sys.argv[1]), World(sys.argv[2])
-    rom, end = build(T, W)
+    T, W, Wc = Tables(sys.argv[1]), World(sys.argv[2]), World(sys.argv[2], doors=False)
+    doors = door_slots(Wc)
+    assert len(doors) <= 8
+    rom, end = build(T, W, doors)
     os.makedirs(sys.argv[3], exist_ok=True)
     open(os.path.join(sys.argv[3], "map.bin"), "wb").write(rom)
-    open(os.path.join(sys.argv[3], "col.bin"), "wb").write(build_col(W))
+    open(os.path.join(sys.argv[3], "col.bin"), "wb").write(build_col(W, doors))
     with open(os.path.join(sys.argv[3], "map.inc"), "w") as f:
         f.write(f"DEF NVERTS EQU {len(W.vx)}\nDEF NCELLS EQU {len(W.cells)}\nDEF NSECTORS EQU {len(W.sectors)}\n")
+        f.write(f"DEF NDOORS EQU {len(doors)}\n")
+        f.write("MACRO DOORTAB                  ; per door: closed ceiling (= floor), open ceiling\n")
+        for s in doors:
+            f.write(f"    dw {Wc.sectors[s][1]}, {W.sectors[s][1]}   ; sector {s}\n")
+        f.write("ENDM\n")
         sx, sy, sa = START                       # E1M1 player 1 start
         f.write(f"DEF START_X EQU {sx}\nDEF START_Y EQU {sy}\nDEF START_ANG EQU {sa}\n"
                 f"DEF START_CELL EQU {W.locate(sx, sy)}\n")

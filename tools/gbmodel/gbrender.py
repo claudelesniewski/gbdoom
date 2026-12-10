@@ -342,6 +342,8 @@ class Renderer:
                     st["recursions"] += 1
                     self.cell_(f, p.nbr, c1, c2, depth + 1)
                 continue
+            if Bs is not None and Bs[1] <= Bs[0]:
+                Bs = None                            # a closed door is drawn as a wall
             # line distance and orientation
             ls, sg = T.logsin(A[0] - p.phi)
             if not sg:

@@ -83,7 +83,7 @@ footer a,.lede a{color:var(--ink)}
 <body>
 <header class="band" style="padding-bottom:0">
   <h1>E1M1, rendered live on a Game Boy Color</h1>
-  <p class="lede">An untextured Doom renderer written in SM83 assembly. Every frame is computed by the handheld's 8&nbsp;MHz CPU, running here in a WebAssembly emulator. Walk around the first level. Turning responds 60 times a second: between rendered frames the last one slides sideways, a trick called timewarp.</p>
+  <p class="lede">An untextured Doom renderer written in SM83 assembly. Every frame is computed by the handheld's 8&nbsp;MHz CPU, running here in a WebAssembly emulator. Walk into doors to open them, and find the exit switch to finish the level. Turning responds 60 times a second: between rendered frames the last one slides sideways, a trick called timewarp.</p>
 </header>
 <main class="band" style="padding-top:0">
   <div class="stage">
@@ -122,6 +122,7 @@ footer a,.lede a{color:var(--ink)}
         <li><kbd>X</kbd> hold to run (B button)</li>
         <li><kbd>C</kbd> timewarp on or off (Select): compare turning</li>
         <li><kbd>V</kbd> fog on or off (Start): far rooms stay dark when frames get slow</li>
+        <li>Doors open when you walk into them. The exit switch is in the far south-east, past three doors; touch it to finish</li>
       </ul>
       <div class="row">
         <button class="btn" id="pause">Pause</button>

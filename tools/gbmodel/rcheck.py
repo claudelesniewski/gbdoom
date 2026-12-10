@@ -1,6 +1,9 @@
 """Run RenderView of build/rtest.gbc in the simulator and compare its span lists with the model.
-usage: rcheck.py ROM SYM TABLES CELLS SAMPLES.csv N [FOG]   (FOG: fog distance in map units)"""
+usage: rcheck.py ROM SYM TABLES CELLS SAMPLES.csv N [FOG [DOORS]]
+FOG: fog distance in map units (0: off). DOORS "random": each view sets every door to a random
+height between closed and open, else doors are open."""
 import csv
+import random
 import os
 import statistics
 import sys
@@ -8,6 +11,7 @@ import sys
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "gbasm"))
 from sm83 import SM83, load_sym          # noqa: E402
 from gbrender import Tables, World, Renderer, NE, NCOLS   # noqa: E402
+from mkmap import door_slots                              # noqa: E402
 
 LP0, WPTR, WCLIP = 0xC1, 0xCE00, 0xC000
 
@@ -24,7 +28,11 @@ def main():
     sym = load_sym(sys.argv[2])
     T, W = Tables(sys.argv[3]), World(sys.argv[4])
     R = Renderer(T, W)
-    fog = T.log[int(sys.argv[7])] if len(sys.argv) > 7 else 0x7FFF
+    fog = T.log[int(sys.argv[7])] if len(sys.argv) > 7 and int(sys.argv[7]) else 0x7FFF
+    rand_doors = len(sys.argv) > 8 and sys.argv[8] == "random"
+    doors = door_slots(World(sys.argv[4], doors=False))
+    door_open = [W.sectors[s][1] for s in doors]
+    rng = random.Random(1)
     R.fog = fog
     rows = list(csv.DictReader(open(sys.argv[5])))[:int(sys.argv[6])]
     cpu = SM83(rom, sym)
@@ -35,7 +43,6 @@ def main():
         cell = W.locate(x, y)
         if cell < 0:
             continue
-        f = R.render(x, y, ang, cell)
         cpu.sp = 0xD000
         cpu.wram_bank = 1
         cpu.wr16(sym["hPX"], x & 0xFFFF)
@@ -43,6 +50,13 @@ def main():
         cpu.wr16(sym["hViewAngle"], ang)
         cpu.wr(sym["hCell"], cell)
         cpu.wr16(sym["hFog"], fog ^ 0x8000)
+        for k, s in enumerate(doors):
+            h = door_open[k]
+            if rand_doors:
+                h = rng.choice((W.sectors[s][0], W.sectors[s][0] + 1, rng.randint(W.sectors[s][0], h), h))
+            W.sectors[s][1] = h
+            cpu.wr16(0xCEA0 + 2 * k, h & 0xFFFF)
+        f = R.render(x, y, ang, cell)
         try:
             c = cpu.call("RenderView", max_cycles=3_000_000)
         except RuntimeError as e:
