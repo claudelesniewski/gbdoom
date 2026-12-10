@@ -119,7 +119,7 @@ class Tables:
 
 
 class Piece:
-    __slots__ = ("va", "vb", "phi", "kind", "nbr", "back", "isseg", "axis")
+    __slots__ = ("va", "vb", "phi", "kind", "nbr", "back", "isseg", "axis", "rev")
 
 
 class World:
@@ -149,8 +149,35 @@ class World:
                 p.axis = 16 if ax == bx else (-16 if ay == by else 0)
                 ps.append(p)
             self.cells.append((int(sec), ps))
+        self.link_reverse()
         if doors:
             self.open_doors()
+
+    def convex(self, c):
+        """Is cell c still convex with its vertices rounded to integers (no left turn)?"""
+        ps = self.cells[c][1]
+        for p, q in zip(ps, ps[1:] + ps[:1]):
+            ax, ay, bx, by = self.vx[p.va], self.vy[p.va], self.vx[p.vb], self.vy[p.vb]
+            cx, cy = self.vx[q.vb], self.vy[q.vb]
+            if (bx - ax) * (cy - by) - (by - ay) * (cx - bx) > 0:
+                return False
+        return True
+
+    def link_reverse(self):
+        """p.rev: for a portal piece, the index of the same segment reversed (vb, va) in the
+        neighbour cell, preferring a portal back to this cell; -1 if there is none (T-junctions),
+        the piece has zero length, or rounding made the neighbour cell non-convex. The renderer
+        starts walking the neighbour after it (Renderer.cell_)."""
+        convex = [self.convex(c) for c in range(len(self.cells))]
+        for c, (_, ps) in enumerate(self.cells):
+            for p in ps:
+                p.rev = -1
+                if p.kind != 1 or p.nbr < 0 or p.va == p.vb or not convex[p.nbr]:
+                    continue
+                m = [j for j, q in enumerate(self.cells[p.nbr][1]) if q.va == p.vb and q.vb == p.va]
+                m.sort(key=lambda j: self.cells[p.nbr][1][j].nbr != c)
+                if m:
+                    p.rev = m[0]
 
     def open_doors(self):
         for s, sec in enumerate(self.sectors):
@@ -286,12 +313,13 @@ class Renderer:
         self.vcache = {}
         self.stats = dict(cells=0, pieces=0, axis_front=0, front=0, verts=0, ranges_wall=0, ranges_portal=0,
                           ranges_implicit=0, cols_wall=0, cols_portal=0, recursions=0, maxdepth=0,
-                          visits=0, merges=0)
+                          visits=0, merges=0, arc_stops=0, arc_stops_wrapped=0, arc_skipped=0,
+                          arc_viol=0, holes=0)
         f = Frame()
         if self.things is not None:
             self.things.begin(self)
         if self.queued:
-            self.pend = [[0, 0, cell, 0, NCOLS, 0]]      # key, order, cell, xl, xr, depth
+            self.pend = [[0, 0, cell, 0, NCOLS, 0, -1]]  # key, order, cell, xl, xr, depth, entry
             self.lastpend = {cell: self.pend[0]}
             self.seq = 1
             while self.pend and self.stats["visits"] < MAXVISITS:
@@ -300,18 +328,21 @@ class Renderer:
                 if self.lastpend.get(e[2]) is e:
                     del self.lastpend[e[2]]
                 self.stats["visits"] += 1
-                self.cell_(f, e[2], e[3], e[4], e[5])
+                self.cell_(f, e[2], e[3], e[4], e[5], e[6])
         else:
             self.cell_(f, cell, 0, NCOLS, 0)
         for x in range(NCOLS):                       # holes (should not happen): fill black
             t, b = f.clip[x]
             if t <= b:
+                self.stats["holes"] += 1
                 f.top_emit(x, t, 0)
                 f.clip[x] = [0xFF, 0]
         self.frame = f
         return f
 
     queued = True                    # False: the old depth-first walk (one cell walk per window)
+    arc = True                       # walk only the visible arc of a cell (queued traversal only)
+    arccheck = False                 # analysis: test the pieces skipped by the arc stop (arc_viol)
     fogseg = True                    # False: the old fog test (line distance, real portals only)
 
     def fogged(self, A, B, p, logc=None):
@@ -327,13 +358,15 @@ class Renderer:
             return logc > self.fog
         return min(A[1], B[1]) > self.fog
 
-    def enter(self, f, c, xl, xr, depth, key=0):
+    def enter(self, f, c, xl, xr, depth, key=0, entry=-1):
         """Pass window [xl, xr) on to cell c through a portal whose nearer vertex is at log
         distance key (gb/src/render.asm Enqueue). Each open column belongs to exactly one queued
         window, and a window is only made when the cell in front of it is walked, so any order
         of walking queued windows keeps every column front to back. Nearest portal first makes a
         cell's windows tend to arrive before it is walked: a window that touches the cell's last
-        queued window is merged into it, and the cell is walked once for both."""
+        queued window is merged into it, and the cell is walked once for both. entry is the index
+        of the portal's reverse piece in c (-1: none); a merged window keeps the entry it has, as
+        any entry portal is on the near side."""
         if not self.queued:
             self.cell_(f, c, xl, xr, depth)
             return
@@ -345,10 +378,38 @@ class Renderer:
             return
         if len(self.pend) >= MAXPEND:
             return
-        e = [key, self.seq, c, xl, xr, depth]
+        e = [key, self.seq, c, xl, xr, depth, entry if self.arc else -1]
         self.pend.append(e)
         self.lastpend[c] = e
         self.seq += 1
+
+    def visible(self, p, xl, xr):
+        """Would piece p pass the back-face and window tests in [xl, xr)? (analysis only)"""
+        W = self.W
+        ax, ay, bx, by = W.vx[p.va], W.vy[p.va], W.vx[p.vb], W.vy[p.vb]
+        if ax == bx:
+            if not ((by > ay and self.px > ax) or (by < ay and self.px < ax)):
+                return False
+        elif ay == by:
+            if not ((bx > ax and self.py < ay) or (bx < ax and self.py > ay)):
+                return False
+        A, B = self.vert(p.va), self.vert(p.vb)
+        if A is None or B is None:
+            return False
+        d = s16(A[0] - B[0])
+        if d <= 0:
+            return False
+        r = s16(B[0] - self.view)
+        e = r + d
+        if r >= 0 and e >= 65536 - 8192:
+            r -= 65536
+            e -= 65536
+        lo, hi = max(r, -8192), min(e, 8192)
+        if lo >= hi:
+            return False
+        c1 = max((self.T.screen_x(hi) + 127) >> 8, xl)
+        c2 = min((self.T.screen_x(lo) + 127) >> 8, xr)
+        return c1 < c2
 
     def vert(self, v):
         if v not in self.vcache:
@@ -356,7 +417,16 @@ class Renderer:
             self.vcache[v] = self.T.vertex_angle(self.px, self.py, self.W.vx[v], self.W.vy[v])
         return self.vcache[v]
 
-    def cell_(self, f, c, xl, xr, depth):
+    def cell_(self, f, c, xl, xr, depth, entry=-1):
+        """Walk cell c in window [xl, xr). With an entry piece (the reverse of the portal the
+        window came through, so seen from behind), walk the cell's chain from the piece after it:
+        first more back-facing pieces of the near side, then the front-facing far side from left
+        to right (each piece starts where the last one ended), then the near side again. So once
+        a front-facing piece reaches xr on the right (its right column before the clamp to xr),
+        every later piece is right of the window or back-facing, and the walk stops. This holds
+        for pieces that wrap past +-180 degrees too: the angle range of a front-facing piece is
+        exact either way, and the later far pieces lie within 180 degrees to its right. Cells that
+        rounding made non-convex get no entry piece (World.link_reverse)."""
         T, W, st = self.T, self.W, self.stats
         st["cells"] += 1
         st["maxdepth"] = max(st["maxdepth"], depth)
@@ -364,7 +434,16 @@ class Renderer:
         F = W.sectors[sec_i]
         if self.things is not None:
             self.things.visit(f, c, xl, xr)
-        for p in pieces:
+        n = len(pieces)
+        order = range(n) if entry < 0 else [(entry + 1 + i) % n for i in range(n - 1)]
+        stopped = False
+        for k in order:
+            p = pieces[k]
+            if stopped:
+                st["arc_skipped"] += 1
+                if self.arccheck and self.visible(p, xl, xr):
+                    st["arc_viol"] += 1
+                continue
             st["pieces"] += 1
             ax, ay, bx, by = W.vx[p.va], W.vy[p.va], W.vx[p.vb], W.vy[p.vb]
             if ax == bx:                             # axis-aligned: exact side test first
@@ -391,6 +470,10 @@ class Renderer:
                 continue
             c1 = (T.screen_x(hi) + 127) >> 8
             c2 = (T.screen_x(lo) + 127) >> 8
+            if entry >= 0 and c2 >= xr:
+                stopped = True                       # the rest is right of the window or behind
+                st["arc_stops"] += 1
+                st["arc_stops_wrapped"] += r < s16(B[0] - self.view)
             c1, c2 = max(c1, xl), min(c2, xr)
             if c1 >= c2:
                 continue
@@ -401,7 +484,7 @@ class Renderer:
                     continue                         # fog: the far side stays dark
                 if self.queued or depth + 1 < MAXDEPTH:
                     st["recursions"] += 1
-                    self.enter(f, p.nbr, c1, c2, depth + 1, min(A[1], B[1]))
+                    self.enter(f, p.nbr, c1, c2, depth + 1, min(A[1], B[1]), p.rev)
                 continue
             if Bs is not None and Bs[1] <= Bs[0]:
                 Bs = None                            # a closed door is drawn as a wall
@@ -449,7 +532,7 @@ class Renderer:
                 continue                             # fog: the far side stays dark
             if first is not None and (self.queued or depth + 1 < MAXDEPTH):
                 st["recursions"] += 1
-                self.enter(f, p.nbr, first, last + 1, depth + 1, min(A[1], B[1]))
+                self.enter(f, p.nbr, first, last + 1, depth + 1, min(A[1], B[1]), p.rev)
 
 
 LZMIN = 4 * 2048                     # things nearer than 16 units are not drawn
