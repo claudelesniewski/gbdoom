@@ -1,6 +1,6 @@
 # DOOM on the Game Boy Color — Renderer Research & Plan
 
-Status: research / design proposal (no GBC code yet).
+Status: research / design proposal, **validated against the real E1M1 data** (see §5.1). No GBC code yet.
 Scope of this phase: understand the original renderer, extract its concepts, and design a
 renderer that can plausibly run DOOM E1M1, untextured, in real time on a stock GBC.
 
@@ -253,7 +253,7 @@ dynamic sector state <1 KB, mobjs ~4 KB → comfortably under 32 KB. Map, tables
 
 ---
 
-## 5. Performance estimate
+## 5. Performance estimate (original paper estimate)
 
 Costs in double-speed M-cycles, from hand-counted SM83 sequences (e.g. a 16-bit log lookup with bank
 switch ≈ 25 cycles; `push de` row write = 4 cycles). Scene sizes are educated guesses for E1M1
@@ -280,15 +280,103 @@ Hand-written assembly rarely hits paper estimates; applying a 1.3–1.5× realit
 
 These numbers are the first thing to validate (Phase 2 below) before writing much assembly.
 
+### 5.1 Checked against the real E1M1 (shareware `DOOM1.WAD` v1.9)
+
+Everything here is reproducible with the tools in this repo:
+
+```
+python3 tools/mapcomp/stats.py wad/DOOM1.WAD E1M1
+python3 tools/mapcomp/build.py wad/DOOM1.WAD E1M1 build/maps          # cells, portals, SVG
+gcc -O2 -o build/ref tools/refrender/ref.c -lm
+build/ref build/maps/E1M1.cells verify 5000 1                          # vs brute-force raycaster
+build/ref build/maps/E1M1.cells sample 4000 7 build/s.csv -doors       # cost statistics
+python3 tools/refrender/stats.py build/s.csv
+```
+
+**Map statistics.** These match the figures used above: 475 linedefs, 648 sidedefs, 467 vertices,
+732 segs, 237 subsectors, 236 nodes, 85 sectors, 138 things. The map is 4576 × 2816 units, so
+coordinates fit 16-bit fixed point (13.3) after re-centring. There are 38 distinct floor/ceiling
+heights and 8 light levels.
+
+**The convex-cell portal graph works on real DOOM geometry.** The map compiler
+(`tools/mapcomp/cells.py`) rebuilds each subsector's exact polygon from the BSP. It then splits
+every boundary into wall and portal pieces and greedily merges same-sector cells while they stay convex.
+
+* 237 subsectors → **199 convex cells**.
+* 353 wall pieces, 401 sector-boundary portals and 357 implicit portals.
+* 30 "void" edges, which the renderer treats as walls.
+
+![E1M1 cells](img/e1m1-cells.png)
+
+**The portal renderer is correct.** `tools/refrender/ref.c` implements the run-time algorithm of §3.2–3.4
+at 80 × 96 with 7 shade levels. An independent brute-force raycaster in the same file checks it.
+Over 5 000 random views there were **zero holes**, and the two renderers agreed on **99.9995 %** of pixels.
+The raycaster leaves its own gaps where several segs meet at a vertex; those pixels are excluded from the comparison.
+
+One design fix came out of this. A *near plane* is wrong for a portal engine: the player can stand
+0.07 units from an implicit portal, and every edge of a tiny cell can lie inside any sensible near
+distance. Clipping to the **left/right frustum planes** instead, which is what DOOM's angle clipping does,
+fixed every case.
+
+| Start view | View east | Heaviest view found (west room, looking across the courtyard) |
+|---|---|---|
+| ![](img/view-start.png) | ![](img/view-east.png) | ![](img/view-heaviest.png) |
+
+**Measured workload** over 4 000 random player positions and angles (doors open, 80 columns),
+with cost weights per operation in double-speed M-cycles:
+
+| Per frame | mean | median | p90 | p99 | max |
+|---|---|---|---|---|---|
+| Cells visited | 23 | 12 | 64 | 103 | 166 |
+| Edge pieces tested | 156 | 78 | 430 | 706 | 1249 |
+| Unique vertices projected | 39 | 32 | 78 | 120 | 152 |
+| Wall / portal ranges drawn | 12 / 13 | 10 / 6 | 25 / 38 | 35 / 76 | 41 / 107 |
+| Portal column steps | 104 | 80 | 232 | 382 | 536 |
+| Span transitions (raster events) | 230 | 208 | 411 | 606 | 722 |
+| **Renderer cost (k M-cycles)** | **81** | **66** | **153** | **209** | **306** |
+
+Compared with the paper estimate:
+
+* **Typical views are cheaper than guessed:** a median of 66 k against ≈94 k. Fewer vertices are visible than I assumed.
+* **The heavy tail is much heavier:** the worst views cost 2× the "heavy" guess. Long sightlines across the
+  courtyard cross 100–170 small cells through narrow windows. In the slowest 10 % of views the cost is spread evenly:
+  * portal range setup: 15 %
+  * portal column steps: 15 %
+  * vertex projection: 13 %
+  * raster: 12 %
+  * back-face tests: 17 %
+* Implicit (same-sector) portals change nothing on screen. They now pass the window straight through with no per-column work.
+
+**Frame rate** (renderer plus 25 k for game logic; the second figure applies a 1.5× hand-assembly reality factor):
+
+| Configuration | median fps | p10 fps | worst view |
+|---|---|---|---|
+| 80 columns | 23.0 → **16.9** | 11.8 → **8.2** | 6.3 → 4.3 |
+| 80 columns + fog at 1024 units | 23.1 → **17.0** | 13.7 → **9.6** | 7.2 → 5.0 |
+| 40 columns + fog (dynamic-resolution floor) | 25.7 → **19.1** | 16.0 → **11.4** | 8.5 → **5.8** |
+
+**Verdict.** The plan holds up. Typical E1M1 views come in around **17–19 fps**. With fog and dynamic
+resolution, 90 % of views stay at or above **~11 fps**. A few spots looking across the courtyard
+still drop to **~6 fps**, and timewarp turning is what keeps those spots tolerable. The remaining
+gap is concentrated, which gives the next optimisation targets:
+
+1. **A better convex partition** (e.g. Hertel–Mehlhorn per sector instead of BSP leftovers) to cut cell and piece
+   counts on long sightlines.
+2. **Back-face tests from cached projections:** compare two already-computed screen x values instead of
+   evaluating a line equation.
+3. **Window-width LOD:** stop recursing through portals narrower than one column at long range.
+
+The per-operation cycle weights are still hand estimates. Measuring them on SM83 code is the next validation step (Phase 3).
+
 ---
 
 ## 6. Plan
 
 | Phase | Deliverable | Exit criterion |
 |---|---|---|
-| 0 | This document | Agreed direction |
-| 1 | **Map compiler** (Python): WAD → E1M1 → convex cells, portals, PVS, colours, ROM blobs | Cells/portals verified visually (SVG dump) |
-| 2 | **PC reference renderer** (C) using the *exact* GBC algorithms & number formats, with an op-cost counter | Pixel-correct PNGs at 160×96; cycle estimates over thousands of sampled viewpoints (avg / p95 / max) |
+| 0 | This document | Agreed direction ✅ |
+| 1 | **Map compiler** (Python): WAD → E1M1 → convex cells, portals, PVS, colours, ROM blobs | Cells/portals verified visually (SVG dump). Cells and portals done ✅; ROM blobs to do |
+| 2 | **PC reference renderer** (C) using the *exact* GBC algorithms & number formats, with an op-cost counter | Pixel-correct PNGs at 160×96; cycle estimates over thousands of sampled viewpoints (avg / p95 / max). Algorithm and costs done ✅; fixed-point formats to do |
 | 3 | **GBC skeleton** (RGBDS): double-buffered tile framebuffer, HDMA, HUD window, input, timewarp; microbenchmarks of log lookup, column step and strip raster | Runs in a browser emulator (binjgb / SameBoy-web); measured cycles match the model |
 | 4 | Port the renderer to SM83 asm; profile in an emulator with cycle counters | Walk around E1M1 at the target frame rate |
 | 5 | Movement, collision, doors and lifts (16-bit sim at reduced tic rate) | Can complete E1M1 without monsters |
@@ -327,8 +415,14 @@ framebuffer format. Spend the cartridge's megabytes on tables and precomputed vi
 chances of a smooth, recognisable, untextured E1M1 walkthrough as good, and of a genuinely playable
 E1M1 with monsters as moderate.
 
+*Update after measuring the real map (§5.1):* the median view is cheaper than estimated, at around 17–19 fps.
+The worst views across the courtyard are about 2× heavier than estimated, at around 6 fps even with
+fog and dynamic resolution. The assessment stands, with the heavy tail as the main engineering target.
+
 ### Immediate next steps
-1. Obtain `DOOM1.WAD` (shareware). This container's network policy blocks the usual download hosts, so
-   either allow one of them or add the WAD to the repo or a release asset.
-2. Build the map compiler and dump E1M1's real statistics, replacing the guesses in §5.
-3. Build the PC reference renderer with the cost counter, then lock in the resolution and fps targets.
+1. ~~Obtain `DOOM1.WAD`.~~ Done. Place it at `wad/DOOM1.WAD` (git-ignored).
+2. ~~Map compiler and real statistics.~~ Done, see §5.1.
+3. Phase 3 microbenchmarks: assemble the log lookup, column step and strip raster for the SM83 and time
+   them in a cycle-accurate emulator, replacing the hand-estimated weights in the cost model.
+4. Switch the reference renderer to the exact GBC number formats (16-bit world, log tables, 8-bit screen).
+5. Implement optimisations 1–3 from §5.1 and re-measure the heavy tail.
