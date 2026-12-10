@@ -57,7 +57,8 @@ def plot(out):
     import matplotlib.pyplot as plt
     rows = load()
     # one blue ramp, oldest lightest: rounds are ordered, so colour carries order, not identity
-    ramp = ["#84b9f3", "#519ced", "#257de0", "#1b64be", "#0f4a96", "#0e3d7e"]
+    ramp = ["#84b9f3", "#6aabf1", "#519ced", "#338ced", "#257de0", "#2370cd", "#1b64be", "#1757ac",
+            "#0f4a96", "#0e3d7e"]
     rows = rows[:1] + rows[1:][-(len(ramp) - 1):]          # the first round and the latest ones
     k = len(rows)
     cols = [ramp[round(i * (len(ramp) - 1) / (k - 1))] if k > 1 else ramp[-1] for i in range(k)]
@@ -66,18 +67,22 @@ def plot(out):
         xs = [float(r[f"q{p}"]) for p in range(101)]
         ys = [p / 100 for p in range(101)]
         latest = r is rows[-1]
-        ax.step(xs, ys, where="post", color=c, lw=2.4 if latest else 1.6, label=r["round"], zorder=3 if latest else 2)
+        # a round marked * lacks later features (cheaper than a like-for-like run): dashed
+        ax.step(xs, ys, where="post", color=c, lw=2.4 if latest else 1.6, label=r["round"],
+                zorder=3 if latest else 2, ls="--" if r["round"].endswith("*") else "-")
     ax.axvline(CAP, color="#9c9c9c", lw=1, ls=":")
     ax.text(CAP - 0.15, 0.02, "19.9 fps cap\n(3-VBlank copy)", ha="right", va="bottom", fontsize=7, color="#555")
     ax.set_xlim(0, 20.5)
     ax.set_ylim(0, 1)
     ax.set_xlabel("fps")
     ax.set_ylabel("share of poses at or below")
-    ax.set_title("E1M1 frame rate over 8944 poses (64-unit grid × 8 facings), no fog", fontsize=9)
+    ax.set_title("E1M1 frame rate over every pose of a 64-unit grid × 8 facings, no fog", fontsize=9)
     ax.grid(color="#e6e6e6", lw=0.8)
     for s in ("top", "right"):
         ax.spines[s].set_visible(False)
-    ax.legend(loc="upper left", fontsize=7, frameon=False)
+    ax.legend(loc="upper left", fontsize=6.5, frameon=False)
+    if any(r["round"].endswith("*") for r in rows):
+        ax.text(10.3, 0.06, "* dashed: before sprites and doors,\n  so cheaper than a like-for-like run", fontsize=6.5, color="#555")
     fig.tight_layout()
     fig.savefig(out)
     print(f"wrote {out}")
