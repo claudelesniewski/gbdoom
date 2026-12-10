@@ -79,7 +79,7 @@ DEF wFpsT   EQU $B023
 DEF wDx     EQU $B024
 DEF wDy     EQU $B026
 DEF wDist   EQU $B028
-DEF wDt     EQU $B029
+DEF wDt     EQU $B029           ; (unused)
 DEF wPass   EQU $B02A
 DEF wPushed EQU $B02C
 DEF wAx     EQU $B02B           ; Cross: 1 if the line was axis-aligned
@@ -124,6 +124,28 @@ DEF wFogRun   EQU $B083         ; fast frames in a row (FogGovernor)
 DEF wLastPose EQU $B084         ; hPX, hPY, hViewAngle (6) and wViewCell of the last render
 DEF wLastDoor EQU $B08B         ; wDoorSt at the last render (NDOORS)
 DEF MAXPRED   EQU 54            ; longest predicted step: the longest real one (RUN * 3)
+DEF wMovePad  EQU $B0E0         ; pad bits the move uses: wPad, or wCoastPad while coasting
+DEF wCoastPad EQU $B0E1         ; pad bits of the last predicted view
+DEF wCoast    EQU $B0E2         ; units the player walks on after release, to the last view
+DEF wCoasting EQU $B0E3         ; 1 while this frame's move is a coast
+DEF wTLeft    EQU $B0E4         ; ticks still to move this frame
+DEF wPDist    EQU $B0E5         ; the predicted distance (wDist of the view)
+DEF wFrac     EQU $B0E6         ; TIMA at the snapshot: 1/256 ticks since the last tick
+DEF wSnapT    EQU $B0E8         ; time of the snapshot, wTicks * 256 + TIMA (ReadT)
+DEF wPendT    EQU $B0EA         ; ... of the frame being copied
+DEF wLatT     EQU $B0EC         ; expected snapshot-to-display time, 1/256 tick
+DEF wUsedLat  EQU $B0EE         ; wLatT as used by this frame's prediction (0: none)
+DEF wPendTgt  EQU $B0F0         ; ... by the frame being copied: its pacing target
+DEF wDoneT    EQU $B0F2         ; time this frame's render finished
+DEF wPendDone EQU $B0F4         ; ... for the frame being copied
+DEF wReadyT   EQU $B0F6         ; time the frame being copied was all in VRAM
+DEF wFlipT    EQU $B0F8         ; time of the last flip
+DEF wPrevReady EQU $B0FA        ; when the frame last flipped was ready
+DEF MOVEBITS  EQU %11110011     ; Down Up Left Right, B, A
+DEF MAXTICKS  EQU 8             ; most ticks moved in one frame
+DEF PSLACK    EQU 69            ; pacing: flip once the target is this close (half a VBlank, 1/256 tick)
+DEF LATEMA    EQU 1             ; latency estimate: moves 1/2^LATEMA of the way to each new one (0: the last)
+DEF PACE      EQU 0             ; hold an early frame until its predicted time
 ; The exit switch (E1M1 linedef 330, x = 2912, y -4800..-4736, facing east): touching it ends
 ; the level. The player's centre stays RADIUS away, so this box is "pressed against it".
 DEF EXIT_X0 EQU 2913
@@ -262,6 +284,15 @@ Start:
     ld [wVbl], a
     ld a, 6
     ld [wLat], a
+    ld a, LOW(823)              ; 6 VBlanks
+    ld [wLatT], a
+    ld a, HIGH(823)
+    ld [wLatT + 1], a
+    xor a
+    ld [wCoast], a
+    ld [wMoveAx], a
+    ld [wUsedLat], a
+    ld [wUsedLat + 1], a
     ld a, 1
     ld [wTW], a
     ld [wFogOn], a
@@ -299,6 +330,12 @@ MainLoop:
     di                          ; render at the angle the turn will have reached when shown
     ld a, [wVbl]
     ld [wSnap], a
+    call ReadT
+    ld a, e
+    ld [wSnapT], a
+    ld [wFrac], a
+    ld a, d
+    ld [wSnapT + 1], a
     ld a, [wLiveAng]
     ld l, a
     ld a, [wLiveAng + 1]
@@ -335,7 +372,7 @@ MainLoop:
     call LevelClock
     jp c, Complete
     call RestCheck              ; nothing changed and nothing left to refine: do not render
-    jr c, .idle
+    jp c, .idle
     ldh a, [hCell]              ; render from the (predicted) view cell
     ld [wSimCell], a
     ld a, [wViewCell]
@@ -352,6 +389,15 @@ MainLoop:
     call DrawThings             ; sprites over the frame, back to front
     ld a, 1
     ldh [rSVBK], a
+  IF PACE
+    di
+    call ReadT
+    ei
+    ld a, e
+    ld [wDoneT], a
+    ld a, d
+    ld [wDoneT + 1], a
+  ENDC
 .wait:                          ; wait for the last frame's copy to finish
     ld a, [wPend]
     and a
@@ -370,12 +416,127 @@ MainLoop:
     ld [wPendAng + 1], a
     ld a, [wSnap]
     ld [wPendSnap], a
+    ld hl, wSnapT
+    ld de, wPendT
+    ld a, [hl+]
+    ld [de], a
+    inc de
+    ld a, [hl]
+    ld [de], a
+    ld hl, wUsedLat
+    ld de, wPendTgt
+    ld a, [hl+]
+    ld [de], a
+    inc de
+    ld a, [hl]
+    ld [de], a
+  IF PACE
+    ld a, [wDoneT]
+    ld [wPendDone], a
+    ld a, [wDoneT + 1]
+    ld [wPendDone + 1], a
+  ENDC
     ld a, 1
     ld [wPend], a
     jp MainLoop
 .idle:
     halt
     jp MainLoop
+
+; DE = the time in 1/256 tick: wTicks * 256 + TIMA (interrupts off), counting an overflow
+; that the timer interrupt has not yet seen
+ReadT:
+    ldh a, [rTIMA]
+    ld e, a
+    ld a, [wTicks]
+    ld d, a
+    ldh a, [rIF]
+    and IEF_TIMER
+    ret z
+    ldh a, [rTIMA]
+    ld e, a
+    inc d
+    ret
+
+; DE = now: the frame being copied is ready. Update the snapshot-to-display estimate with its
+; snapshot-to-ready time, less the wait that holding the frame before it may have caused
+; (from when both were ready, that frame and this frame's render, to that frame's flip).
+LatMeasure:
+  IF PACE
+    ld a, e
+    ld [wReadyT], a
+    ld a, d
+    ld [wReadyT + 1], a
+    ld a, [wPrevReady]
+    ld c, a
+    ld a, [wPrevReady + 1]
+    ld b, a
+    ld a, [wPendDone]
+    sub c
+    ld a, [wPendDone + 1]
+    sbc b
+    bit 7, a
+    jr nz, .bc                  ; this render finished first
+    ld a, [wPendDone]
+    ld c, a
+    ld a, [wPendDone + 1]
+    ld b, a
+.bc:
+    ld a, [wFlipT]
+    sub c
+    ld l, a
+    ld a, [wFlipT + 1]
+    sbc b
+    ld h, a
+    bit 7, h
+    jr z, .held
+    ld hl, 0
+.held:
+    ld a, e
+    sub l
+    ld e, a
+    ld a, d
+    sbc h
+    ld d, a
+  ENDC
+    ld a, [wPendT]
+    ld b, a
+    ld a, e
+    sub b
+    ld e, a
+    ld a, [wPendT + 1]
+    ld b, a
+    ld a, d
+    sbc b
+    ld d, a                     ; DE = this frame's snapshot-to-ready time
+  IF LATEMA
+    ld a, [wLatT]
+    ld b, a
+    ld a, e
+    sub b
+    ld e, a
+    ld a, [wLatT + 1]
+    ld b, a
+    ld a, d
+    sbc b
+    ld d, a                     ; DE = that - estimate
+    REPT LATEMA
+    sra d
+    rr e
+    ENDR
+    ld a, [wLatT]
+    add e
+    ld [wLatT], a
+    ld a, [wLatT + 1]
+    adc d
+    ld [wLatT + 1], a
+  ELSE
+    ld a, e
+    ld [wLatT], a
+    ld a, d
+    ld [wLatT + 1], a
+  ENDC
+    ret
 
 ; ---------------------------------------------------------------- fog governor
 ; Portals farther than the fog distance are not entered (their window stays dark). After each
@@ -567,6 +728,10 @@ VBlankISR:
     ld a, [wPend]
     and a
     jp z, .turn
+  IF PACE
+    cp 4
+    jr z, .ready                ; copied, waiting for its time
+  ENDC
     ld a, [wBack]
     ldh [rVBK], a
     ldh a, [rSVBK]              ; buffer B is in WRAMX bank 3
@@ -598,8 +763,44 @@ VBlankISR:
     inc a
     ld [wPend], a
     cp 4
-    jr nz, .turn
-    ; all copied: HUD, flip
+    jp nz, .turn
+    call ReadT                  ; all copied
+    call LatMeasure
+  IF PACE
+.ready:                         ; flip once the predicted time is less than half a VBlank away
+    call ReadT
+    ld a, [wPendT]
+    ld b, a
+    ld a, e
+    sub b
+    ld l, a
+    ld a, [wPendT + 1]
+    ld b, a
+    ld a, d
+    sbc b
+    ld h, a
+    ld de, PSLACK
+    add hl, de
+    ld a, [wPendTgt]
+    ld b, a
+    ld a, l
+    sub b
+    ld a, [wPendTgt + 1]
+    ld b, a
+    ld a, h
+    sbc b
+    jp c, .turn
+    call ReadT
+    ld a, e
+    ld [wFlipT], a
+    ld a, d
+    ld [wFlipT + 1], a
+    ld a, [wReadyT]
+    ld [wPrevReady], a
+    ld a, [wReadyT + 1]
+    ld [wPrevReady + 1], a
+  ENDC
+    ; HUD, flip
     xor a
     ld [wPend], a
     ldh [rVBK], a
@@ -753,10 +954,16 @@ ReadPad:
     ld a, b
     ret
 
+; The move: every tick since the last frame (up to MAXTICKS), in steps of at most 3 ticks so
+; that no step is longer than the longest one TryMove was made for (RUN * 3).
 UpdatePlayer:
+    xor a
+    ld [wCoasting], a
+    ld [wUsedLat], a
+    ld [wUsedLat + 1], a
     ld a, [wLastT]
     ld b, a
-    ld a, [wTicks]
+    ld a, [wSnapT + 1]          ; the tick count at the snapshot (ReadT)
     ld [wLastT], a
     sub b
     cp 32
@@ -764,16 +971,41 @@ UpdatePlayer:
     ld a, 31
 .raw:
     ld [wDoorDt], a             ; doors keep real time
-    cp 4
+    cp MAXTICKS + 1             ; a long stall (a quarter second) is not made up
     jr c, .dt
-    ld a, 3
+    ld a, MAXTICKS
 .dt:
-    ld [wDt], a
-    and a
-    ret z
-    ld b, a
-    ld c, WALK
+    ld [wTLeft], a
     ld a, [wPad]
+    and MOVEBITS
+    ld [wMovePad], a
+    call HasMove
+    jr nz, .move
+    ; released: the player walks on until it reaches the view last predicted (wCoast units)
+    ld a, [wCoast]
+    and a
+    jp z, StopView
+    ld a, [wCoastPad]
+    ld [wMovePad], a
+    ld a, 1
+    ld [wCoasting], a
+    jr .step
+.move:
+    xor a
+    ld [wCoast], a
+.step:
+    ld a, [wTLeft]
+    and a
+    jp z, Predict               ; no tick since the last frame: predict from where it is
+    cp 4
+    jr c, .n
+    ld a, 3
+.n: ld b, a
+    ld a, [wTLeft]
+    sub b
+    ld [wTLeft], a
+    ld c, WALK
+    ld a, [wMovePad]
     bit 1, a
     jr z, .walk
     ld c, RUN
@@ -782,19 +1014,26 @@ UpdatePlayer:
 .d: add c
     dec b
     jr nz, .d
+    ld b, a
+    ld a, [wCoasting]
+    and a
+    ld a, b
+    jr z, .dist
+    ld a, [wCoast]              ; coasting: no further than the view
+    sub b
+    jr nc, .left
+    ld a, [wCoast]              ; the last of the coast
+    ld b, a
+    xor a
+    ld [wTLeft], a
+.left:
+    ld [wCoast], a
+    ld a, b
+    and a
+    jp z, Predict
+.dist:
     ld [wDist], a
     call Velocity
-    ld a, [wDx]
-    ld b, a
-    ld a, [wDx + 1]
-    or b
-    ld b, a
-    ld a, [wDy]
-    or b
-    ld b, a
-    ld a, [wDy + 1]
-    or b
-    jp z, StopView
     ld hl, wPosX
     ld de, wNPX
     ld bc, wDx
@@ -838,39 +1077,79 @@ UpdatePlayer:
     ld [wNearR], a
     ld a, [wNCell]
     ldh [hCell], a
-    ; fall through
+    jp .step
+
+; A = pad bits: NZ if they ask for a move (Up or Down, or A with Left or Right; not both of a pair)
+HasMove:
+    ld b, a
+    and %11000000
+    jr z, .s
+    cp %11000000
+    ret nz
+.s: bit 0, b
+    ret z
+    ld a, b
+    and %00110000
+    ret z
+    cp %00110000
+    ret
 
 ; ---------------------------------------------------------------- movement prediction
 ; Render from where the player will be when this frame is shown: the real position plus the
-; move held now, continued for the last frame's snapshot-to-display latency (wLat VBlanks,
-; 32/60 tick each), and along the axis the move slid on, if it slid. The predicted point is
-; checked with TryMove like a real move, which also finds its cell. If it is blocked (a wall
-; within reach), the last predicted view is kept while it is still ahead of the player; else
-; the real position is shown. The game itself (collision, pickups, doors, the exit) only ever
-; uses the real position, wPosX, wPosY and hCell.
+; move held now, continued for the time from the last tick to the display: the tick fraction
+; at the snapshot (wFrac) plus the expected snapshot-to-display time (wLatT, 1/256 tick).
+; Along the axis the move slid on, if it slid. While coasting, the view is where the coast
+; ends. The predicted point is checked with TryMove like a real move, which also finds its
+; cell. If it is blocked (a wall within reach), half the distance is tried, down to 8 units;
+; then the last predicted view is kept while it is still ahead of the player; else the real
+; position is shown. The game itself (collision,
+; pickups, doors, the exit) only ever uses the real position, wPosX, wPosY and hCell.
 Predict:
-    ld a, [wLat]
-    cp 13
-    jr c, .lat
-    ld a, 12
+    ld a, [wCoasting]
+    and a
+    jr z, .lat
+    ld a, [wCoast]
+    jr .dist
 .lat:
+    ld a, [wLatT]
+    ld [wUsedLat], a
     ld e, a
-    ld d, 0
-    ld hl, PredTab
-    add hl, de
-    ld a, [wPad]
+    ld a, [wLatT + 1]
+    ld [wUsedLat + 1], a
+    ld d, a
+    ld a, [wFrac]
+    add e
+    ld e, a
+    jr nc, .nc
+    inc d
+.nc:
+    ld a, d
+    cp 7                        ; 7 ticks or more: beyond MAXPRED anyway
+    jr nc, .cap
+    ld h, d
+    ld l, e
+    add hl, hl
+    add hl, hl
+    add hl, hl
+    add hl, de                  ; walk: 9 units per tick
+    ld a, h
+    ld b, a
+    ld a, [wMovePad]
     bit 1, a
-    ld a, [hl]
+    ld a, b
     jr z, .walk
     add a                       ; running: twice as far
+    jr c, .cap
 .walk:
     cp MAXPRED + 1
     jr c, .dist
+.cap:
     ld a, MAXPRED
 .dist:
     and a
     jp z, RealView
     ld [wDist], a
+    ld [wPDist], a
     call Velocity
     ld a, [wMoveAx]             ; a slide continues along its axis only
     and a
@@ -901,13 +1180,23 @@ Predict:
     jr c, .blocked
     ld a, 1
     ld [wPredOn], a
+    ld a, [wPDist]              ; on release, the player walks on to here
+    ld [wCoast], a
+    ld a, [wMovePad]
+    ld [wCoastPad], a
     ld a, [wNCell]
     ld [wViewCell], a
     ld a, [wNearP]
     and a
     jp nz, NudgeAt
-    jr SetView
+    jp SetView
 .blocked:
+    ld a, [wPDist]              ; a wall or a step within reach: try half as far
+    cp 16
+    jr c, .short
+    srl a
+    jp .dist
+.short:
     ld a, [wPredOn]
     and a
     jr z, RealView
@@ -953,13 +1242,37 @@ Predict:
     ld a, d
     xor b
     bit 7, a
-    ret z                       ; same sign: keep the view
-    ; fall through
+    jr nz, RealView             ; the player has passed it
+    ; same sign: keep the view
+    ; ... and on release walk on by that much (at most MAXPRED)
+    bit 7, d
+    jr z, .abs
+    xor a
+    sub e
+    ld e, a
+    ld a, 0
+    sbc d
+    ld d, a
+.abs:
+    ld a, d
+    and a
+    ld a, e
+    jr nz, .big
+    cp MAXPRED + 1
+    jr c, .keep
+.big:
+    ld a, MAXPRED
+.keep:
+    ld [wCoast], a
+    ld a, [wMovePad]
+    ld [wCoastPad], a
+    ret
 
 ; Show the real position (in hCell). wNearR: is it within NEAR of a portal line?
 RealView:
     xor a
     ld [wPredOn], a
+    ld [wCoast], a
     ldh a, [hCell]
     ld [wViewCell], a
     ld a, [wNearR]
@@ -989,6 +1302,9 @@ SetView:
 
 ; The player did not move (no move held, or blocked): show the real position again.
 StopView:
+    xor a
+    ld [wCoast], a
+    ld [wMoveAx], a
     ld a, [wPredOn]
     and a
     ret z
@@ -998,20 +1314,14 @@ StopView:
     ld [wViewCell], a
     jp NudgeView
 
-; Predicted walk per VBlank of latency: WALK * 32 / 59.73 units, latency 0..12
-PredTab:
-    FOR L, 0, 13
-        db (WALK * 32 * L * 100 + 5973 / 2) / 5973
-    ENDR
-
-; wDx, wDy = the move the pad asks for, wDist units in each direction pressed (8.8).
+; wDx, wDy = the move the pad bits wMovePad ask for, wDist units in each direction pressed (8.8).
 Velocity:
     xor a
     ld [wDx], a
     ld [wDx + 1], a
     ld [wDy], a
     ld [wDy + 1], a
-    ld a, [wPad]                ; (turning happens in the VBlank handler)
+    ld a, [wMovePad]            ; (turning happens in the VBlank handler)
     bit 0, a
     jr z, .fwd
     bit 5, a
@@ -1020,20 +1330,20 @@ Velocity:
     add 64
     call AddMove
 .sr:
-    ld a, [wPad]
+    ld a, [wMovePad]
     bit 4, a
     jr z, .fwd
     ldh a, [hViewAngle + 1]
     sub 64
     call AddMove
 .fwd:
-    ld a, [wPad]
+    ld a, [wMovePad]
     bit 6, a
     jr z, .back
     ldh a, [hViewAngle + 1]
     call AddMove
 .back:
-    ld a, [wPad]
+    ld a, [wMovePad]
     bit 7, a
     ret z
     ldh a, [hViewAngle + 1]
@@ -1694,7 +2004,7 @@ UpdateDoors:
     jr nz, .door
     ret
 
-; A = door slot: advance its state by wDt ticks; update its passable flag.
+; A = door slot: advance its state by wDoorDt ticks; update its passable flag.
 DoorStep:
     ld [wDSlot], a
     add a
