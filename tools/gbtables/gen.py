@@ -45,7 +45,37 @@ def tables():
         a = bam_to_rad(j - 8192)
         t["tan88"].append(max(0, min(0xFFFF, round((CX - FOCAL * math.tan(a)) * 256))))
         t["logcos"].append(round(math.log2(math.cos(a)) * FRAC) & 0xFFFF)
+    t["logsinq"] = logsinq()
     return t
+
+
+def logsinq():
+    """i -> log2(sin(i BAM)) * 2048 for i in 0..16383 (quarter wave), signed; i = 0 -> -32768."""
+    return [-32768 & 0xFFFF] + [round(math.log2(math.sin(bam_to_rad(i))) * FRAC) & 0xFFFF for i in range(1, 16384)]
+
+
+def colpsi():
+    """Per render column x (0..79): psi = atan((x + 0.5 - 40) / 40) in BAM (signed 16-bit) and
+    log2(cos psi) * 2048 (signed 16-bit), interleaved lo/hi: psi_lo, psi_hi, lcos_lo, lcos_hi."""
+    out = bytearray()
+    for x in range(80):
+        psi = math.atan((x + 0.5 - CX) / FOCAL)
+        a = round(psi / TAU * 65536) & 0xFFFF
+        lc = round(math.log2(math.cos(psi)) * FRAC) & 0xFFFF
+        out += bytes((a & 0xFF, a >> 8, lc & 0xFF, lc >> 8))
+    return bytes(out)
+
+
+def shade_of(light, z):
+    """DOOM-style light diminishing on 7 levels (0 black .. 6 white; odd = dither)."""
+    e = max(0.0, light - z * 0.10)
+    return min(6, int(e * 7 / 256.0))
+
+
+def shadetab():
+    """[l * 256 + b]: shade for light level l*8+4 (l = light >> 3, 0..31) at depth
+    z = 2^((b * 128 + 64) / 2048) (b = log2(z)*2048 >> 7, 0..255)."""
+    return bytes(shade_of(l * 8 + 4, 2 ** ((b * 128 + 64) / FRAC)) for l in range(32) for b in range(256))
 
 
 def vtab():
@@ -86,6 +116,13 @@ def pattab():
 
 
 def main(out):
+    with open(os.path.join(out, "consts.inc"), "w") as f:
+        for name, v in (("L80", 80), ("L40", 40), ("LOG100", 100)):
+            f.write(f"DEF {name} EQU {round(math.log2(v) * FRAC)}\n")
+    with open(os.path.join(out, "colpsi.bin"), "wb") as f:
+        f.write(colpsi())
+    with open(os.path.join(out, "shadetab.bin"), "wb") as f:
+        f.write(shadetab())
     with open(os.path.join(out, "pattab.bin"), "wb") as f:
         f.write(pattab())
     os.makedirs(out, exist_ok=True)

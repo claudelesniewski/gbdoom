@@ -1,0 +1,2048 @@
+; GB DOOM: walk around E1M1, rendered live on a Game Boy Color.
+;
+; Controls: Up/Down move, Left/Right turn, A + Left/Right strafe, hold B to run,
+; Select toggles timewarp.
+;
+; Each frame: read the pad, move the player (with collision against the map's convex cells),
+; RenderView (cell/portal traversal into per-column span lists), RasterFrame (span lists ->
+; 2bpp tiles in cartridge RAM), then the VBlank interrupt copies the 3840 bytes of tiles into
+; the back VRAM bank with general-purpose DMA over three VBlanks, writes the HUD and flips
+; the BG map. Rendering of the next frame overlaps the copy.
+;
+; Timewarp: turning is read and applied 60 times a second in the VBlank handler. Until the
+; next rendered frame arrives, the last one is shifted sideways with SCX by the angle turned
+; since it was rendered (about 102 BAM per pixel at the centre), revealing black at the edge.
+; Each frame is rendered at the angle predicted for when it will be shown (the turn held
+; now, continued for the last frame's snapshot-to-display latency), so a steady turn
+; needs almost no shift.
+;
+; Screen: BG map rows 6-17 = 160x96 view (tile index = strip*12 + row), shown with SCY = 48;
+; map $9800 shows VRAM bank 0, map $9C00 bank 1, so flipping LCDC bit 3 swaps buffers.
+; Columns 20-31 of the view rows are black. The HUD is the window (WY = 96), drawn from
+; rows 0-5 of map $9C00, which the view does not use; it does not scroll.
+DEF wStrips EQU $A100           ; (unused: the two buffers below are picked through hStripHi)
+DEF STRIPS_HRAM EQU 1
+; Two tile buffers, so the next frame can be rasterised while the last one is copied to VRAM.
+; Each has a free page below it for interrupt pushes during RasterFrameEI.
+DEF BUF_A EQU $A1               ; cartridge RAM $A100-$AFFF
+DEF BUF_B EQU $D1               ; WRAMX bank 3 $D100-$DFFF
+DEF BUF_BANK EQU 3
+
+INCLUDE "hardware.inc"
+INCLUDE "layout.inc"
+INCLUDE "lookup.inc"
+INCLUDE "map.inc"
+
+DEF COLBANK EQU 50
+DEF TURN    EQU 640             ; BAM per tick (32 ticks per second)
+DEF WALK    EQU 9               ; map units per tick
+DEF RUN     EQU 18
+DEF LCDC_BASE EQU LCDCF_ON | LCDCF_BGON | LCDCF_BG8000 | LCDCF_WINON | LCDCF_WIN9C00
+DEF TURN60  EQU 341             ; BAM per VBlank (TURN * 32 / 60)
+DEF TWMAX   EQU 2458            ; largest timewarp shift: 24 pixels
+DEF T_BORDER EQU 240            ; HUD tiles, bank 0
+DEF T_SPACE  EQU 241
+DEF T_ZERO   EQU 242
+DEF T_DOT    EQU 252
+DEF T_MINUS  EQU 253
+DEF L_F EQU 240                 ; HUD tiles, bank 1
+DEF L_P EQU 241
+DEF L_S EQU 242
+DEF L_X EQU 243
+DEF L_Y EQU 244
+DEF L_E EQU 250
+DEF L_1 EQU 251
+DEF L_M EQU 249
+
+; game variables, in cartridge RAM
+DEF wPosX   EQU $B000           ; 16.8 position (fraction, low, high)
+DEF wPosY   EQU $B003
+DEF wNPX    EQU $B006           ; candidate position
+DEF wNPY    EQU $B009
+DEF wNX     EQU $B00C           ; TryMove input: integer candidate position
+DEF wNY     EQU $B00E
+DEF wNCell  EQU $B010           ; TryMove output: the candidate's cell
+DEF wIter   EQU $B011
+DEF wCnt    EQU $B012
+DEF wRec    EQU $B013
+DEF wP1     EQU $B015
+DEF wEx     EQU $B019
+DEF wEy     EQU $B01B
+DEF wTicks  EQU $B01D           ; incremented 32 times a second by the timer interrupt
+DEF wLastT  EQU $B01E
+DEF wPend   EQU $B01F           ; 0 idle, 1-3: VBlank copies chunk n-1, then flips
+DEF wBack   EQU $B020           ; VRAM bank being drawn into
+DEF wPad    EQU $B021           ; Down Up Left Right Start Select B A
+DEF wFrames EQU $B022
+DEF wFpsT   EQU $B023
+DEF wDx     EQU $B024
+DEF wDy     EQU $B026
+DEF wDist   EQU $B028
+DEF wDt     EQU $B029
+DEF wPass   EQU $B02A
+DEF wPushed EQU $B02C
+DEF wAx     EQU $B02B           ; Cross: 1 if the line was axis-aligned
+DEF RADIUS  EQU 16
+DEF HEIGHT  EQU 56              ; headroom needed to pass under a door
+DEF NEAR    EQU 3
+DEF wLiveAng  EQU $B030         ; view angle, turned by the VBlank handler
+DEF wPendAng  EQU $B032         ; angle of the frame being copied
+DEF wShownAng EQU $B034         ; angle of the frame on screen
+DEF wTW       EQU $B036         ; timewarp on
+DEF wPadPrev  EQU $B037
+DEF wVbl      EQU $B038         ; VBlank counter
+DEF wSnap     EQU $B039         ; wVbl when this frame's angle was taken
+DEF wPendSnap EQU $B03A         ; ... and for the frame being copied
+DEF wLat      EQU $B03B         ; VBlanks from angle snapshot to display, last frame
+DEF wFogLv    EQU $B03C         ; fog level 0 (off) .. FOGMAX, set by the frame-time governor
+DEF wFogOn    EQU $B03D         ; Start toggles the governor
+DEF wRBuf     EQU $B03E         ; page of the buffer the next frame is rasterised into
+DEF wPendBuf  EQU $B03F         ; page of the buffer being copied
+DEF wHud    EQU $B040           ; 14 tiles: fps (4), x (5), y (5)
+DEF wDoorSt   EQU $B050         ; per door: 0 closed, 1 opening, 2 open, 3 closing
+DEF wDoorTm   EQU $B058         ; per door: ticks left before it closes
+DEF wDoorPass EQU $B060         ; per door: 1 while high enough to walk through
+DEF wBump     EQU $B068         ; door slot + 1 of a closed door that blocked a move
+DEF wDoorHit  EQU $B072         ; TryMove: slot + 1 of the shut door being tested
+DEF wDSlot    EQU $B069         ; door being stepped
+DEF wDShut    EQU $B06A         ; its closed ceiling (= floor)
+DEF wDOpen    EQU $B06C         ; its open ceiling
+DEF wDoorDt   EQU $B06E         ; ticks since the last frame, up to 31
+DEF wTimeT    EQU $B06F         ; ticks into the current second
+DEF wTimeS    EQU $B070         ; seconds since the start (2)
+; The exit switch (E1M1 linedef 330, x = 2912, y -4800..-4736, facing east): touching it ends
+; the level. The player's centre stays RADIUS away, so this box is "pressed against it".
+DEF EXIT_X0 EQU 2913
+DEF EXIT_W  EQU 32
+DEF EXIT_Y0 EQU -4800
+DEF EXIT_H  EQU 64
+DEF DOORSPEED EQU 2             ; units per tick (DOOM: 2 per 1/35 s)
+DEF DOORWAIT  EQU 137           ; ticks a door stays open (DOOM: 150/35 s)
+
+SECTION "vblank vector", ROM0[$0040]
+    jp VBlankISR
+
+SECTION "timer vector", ROM0[$0050]
+    push af
+    ld a, [wTicks]
+    inc a
+    ld [wTicks], a
+    pop af
+    reti
+
+SECTION "entry", ROM0[$0100]
+    nop
+    jp Start
+
+SECTION "main", ROM0[$0150]
+Start:
+    di
+    ld sp, wStackTop
+    call DoubleSpeed
+    ld a, $0A                   ; enable cartridge RAM
+    ld [$0000], a
+    xor a
+    ld [rRAMB], a
+    ld a, 1
+    ldh [rSVBK], a
+    call WaitVBlank
+    xor a
+    ldh [rLCDC], a
+    ; palettes: 0 = view, 1 = HUD
+    ld a, BCPSF_AUTOINC
+    ldh [rBCPS], a
+    ld hl, Palettes
+    ld b, 16
+.pal:
+    ld a, [hl+]
+    ldh [rBCPD], a
+    dec b
+    jr nz, .pal
+    ; VRAM: clear both banks, HUD tiles at 240-255 of each
+    ld a, 1
+    call ClearVRAM
+    ld hl, Font + 256
+    call CopyFont
+    xor a
+    call ClearVRAM
+    ld hl, Font
+    call CopyFont
+    ; tile maps (bank 0) and attributes (bank 1)
+    ld hl, $9800
+    call MapIndices
+    ld hl, $9C00
+    call MapIndices
+    call HudIndices
+    ld a, 1
+    ldh [rVBK], a
+    ld hl, $9800
+    ld b, 0                     ; view tiles from bank 0
+    call MapAttrs
+    ld hl, $9C00
+    ld b, $08                   ; view tiles from bank 1
+    call MapAttrs
+    call HudAttrs
+    xor a
+    ldh [rVBK], a
+    ldh [rSCX], a
+    ld a, 48
+    ldh [rSCY], a
+    ld a, 96
+    ldh [rWY], a
+    ld a, 7
+    ldh [rWX], a
+    ; game state
+    ld hl, wPosX
+    xor a
+    ld [hl+], a
+    ld a, LOW(START_X)
+    ld [hl+], a
+    ldh [hPX], a
+    ld a, HIGH(START_X)
+    ld [hl+], a
+    ldh [hPX + 1], a
+    xor a
+    ld [hl+], a
+    ld a, LOW(START_Y)
+    ld [hl+], a
+    ldh [hPY], a
+    ld a, HIGH(START_Y)
+    ld [hl], a
+    ldh [hPY + 1], a
+    ld a, LOW(START_ANG)
+    ldh [hViewAngle], a
+    ld [wLiveAng], a
+    ld [wPendAng], a
+    ld [wShownAng], a
+    ld a, HIGH(START_ANG)
+    ldh [hViewAngle + 1], a
+    ld [wLiveAng + 1], a
+    ld [wPendAng + 1], a
+    ld [wShownAng + 1], a
+    ld a, START_CELL
+    ldh [hCell], a
+    call InitDoors
+    call ThingsInit
+    xor a
+    ld [wTimeT], a
+    ld [wTimeS], a
+    ld [wTimeS + 1], a
+    call NudgeView
+    xor a
+    ldh [hFrame], a
+    ld [wTicks], a
+    ld [wLastT], a
+    ld [wPend], a
+    ld [wFrames], a
+    ld [wFpsT], a
+    ld [wPad], a
+    ld [wPadPrev], a
+    ld [wVbl], a
+    ld a, 6
+    ld [wLat], a
+    ld a, 1
+    ld [wTW], a
+    ld [wFogOn], a
+    ld a, BUF_A
+    ld [wRBuf], a
+    xor a
+    ld [wFogLv], a
+    dec a
+    ldh [hFog], a               ; fog off
+    ldh [hFog + 1], a
+    ld a, 1
+    ld [wBack], a               ; bank 0 is shown first
+    ld hl, wHud
+    ld b, 14
+    ld a, T_SPACE
+.hud:
+    ld [hl+], a
+    dec b
+    jr nz, .hud
+    ; 32 Hz timer, interrupts
+    xor a
+    ldh [rTMA], a
+    ldh [rTIMA], a
+    ld a, %100
+    ldh [rTAC], a
+    xor a
+    ldh [rIF], a
+    ld a, IEF_VBLANK | IEF_TIMER
+    ldh [rIE], a
+    ld a, LCDC_BASE
+    ldh [rLCDC], a
+    ei
+
+MainLoop:
+    di                          ; render at the angle the turn will have reached when shown
+    ld a, [wVbl]
+    ld [wSnap], a
+    ld a, [wLiveAng]
+    ld l, a
+    ld a, [wLiveAng + 1]
+    ld h, a
+    ld a, [wPad]
+    ei
+    ld de, TURN60
+    bit 0, a
+    jr nz, .snap                ; strafing
+    bit 5, a
+    jr nz, .pred
+    ld de, -TURN60
+    bit 4, a
+    jr z, .snap
+.pred:
+    ld a, [wLat]
+    cp 13
+    jr c, .lat
+    ld a, 12
+.lat:
+    and a
+    jr z, .snap
+.p: add hl, de
+    dec a
+    jr nz, .p
+.snap:
+    ld a, l
+    ldh [hViewAngle], a
+    ld a, h
+    ldh [hViewAngle + 1], a
+    call UpdatePlayer
+    call Pickups
+    call UpdateDoors
+    call LevelClock
+    jp c, Complete
+    call RenderView
+    call FogGovernor
+    ld a, [wRBuf]               ; rasterise into the buffer that is not being copied
+    ldh [hStripHi], a
+    ld a, BUF_BANK
+    ldh [rSVBK], a
+    call RasterFrameEI
+    call DrawThings             ; sprites over the frame, back to front
+    ld a, 1
+    ldh [rSVBK], a
+.wait:                          ; wait for the last frame's copy to finish
+    ld a, [wPend]
+    and a
+    jr z, .free
+    halt
+    jr .wait
+.free:
+    call UpdateHud
+    ld a, [wRBuf]
+    ld [wPendBuf], a
+    xor BUF_A ^ BUF_B
+    ld [wRBuf], a
+    ldh a, [hViewAngle]
+    ld [wPendAng], a
+    ldh a, [hViewAngle + 1]
+    ld [wPendAng + 1], a
+    ld a, [wSnap]
+    ld [wPendSnap], a
+    ld a, 1
+    ld [wPend], a
+    jp MainLoop
+
+; ---------------------------------------------------------------- fog governor
+; Portals farther than the fog distance are not entered (their window stays dark). After each
+; render, the level steps one way or the other by how many VBlanks the frame took.
+DEF FOGMAX EQU 3
+FogGovernor:
+    ld a, [wSnap]
+    ld b, a
+    ld a, [wVbl]
+    sub b                       ; VBlanks spent on movement and traversal
+    ld b, a
+    ld a, [wFogOn]
+    and a
+    ld a, [wFogLv]
+    jr z, .off
+    ld c, a
+    ld a, b
+    cp 6
+    jr c, .fast
+    ld a, c                     ; slow (under 10 fps): bring the fog in
+    cp FOGMAX
+    jr nc, .set
+    inc a
+    jr .set
+.fast:
+    cp 4
+    ld a, c
+    jr nc, .set
+    and a                       ; fast (15 fps or more): push the fog out
+    jr z, .set
+    dec a
+    jr .set
+.off:
+    xor a
+.set:
+    ld [wFogLv], a
+    add a
+    ld l, a
+    ld h, 0
+    ld de, FogTab
+    add hl, de
+    ld a, [hl+]
+    ldh [hFog], a
+    ld a, [hl]
+    ldh [hFog + 1], a
+    ret
+
+FogTab:                         ; log2(distance) * 2048, biased by $8000
+    dw $FFFF, $8000 + 21678, $8000 + 20480, $8000 + 19630   ; off, 1536, 1024, 768
+
+; ---------------------------------------------------------------- VBlank: copy, flip, turn
+VBlankISR:
+    push af
+    push bc
+    push de
+    push hl
+    ld a, [wVbl]
+    inc a
+    ld [wVbl], a
+    ldh a, [rLY]                ; a late interrupt (one that waited on a DI) may have
+    sub 144                     ; missed most of VBlank: wait for the next one
+    cp 4
+    jp nc, .out
+    ld a, [wPend]
+    and a
+    jp z, .turn
+    ld a, [wBack]
+    ldh [rVBK], a
+    ldh a, [rSVBK]              ; buffer B is in WRAMX bank 3
+    ld c, a
+    ld a, BUF_BANK
+    ldh [rSVBK], a
+    ld a, [wPend]
+    dec a                       ; chunk k = 0..2 of 1280 bytes
+    ld b, a
+    add a
+    add a
+    add b
+    ld b, a                     ; k * 5 pages
+    ld a, [wPendBuf]
+    add b
+    ldh [rHDMA1], a
+    xor a
+    ldh [rHDMA2], a
+    ld a, b
+    add $80
+    ldh [rHDMA3], a
+    xor a
+    ldh [rHDMA4], a
+    ld a, 79                    ; 80 blocks of 16 bytes
+    ldh [rHDMA5], a
+    ld a, c
+    ldh [rSVBK], a
+    ld a, [wPend]
+    inc a
+    ld [wPend], a
+    cp 4
+    jr nz, .turn
+    ; all copied: HUD, flip
+    xor a
+    ld [wPend], a
+    ldh [rVBK], a
+    ld bc, wHud
+    ld hl, $9C00 + 2 * 32 + 5
+    ld a, 4
+    call .copy
+    ld l, LOW(4 * 32 + 3)
+    ld a, 5
+    call .copy
+    ld l, LOW(4 * 32 + 12)
+    ld a, 5
+    call .copy
+    ld a, [wBack]
+    and a
+    ld a, LCDC_BASE
+    jr z, .f0
+    or LCDCF_BG9C00
+.f0:
+    ldh [rLCDC], a
+    ld a, [wBack]
+    xor 1
+    ld [wBack], a
+    ld a, [wPendAng]
+    ld [wShownAng], a
+    ld a, [wPendAng + 1]
+    ld [wShownAng + 1], a
+    ld a, [wPendSnap]
+    ld b, a
+    ld a, [wVbl]
+    sub b
+    ld [wLat], a
+.turn:
+    call ReadPad
+    ld b, a
+    ld a, [wPadPrev]            ; Select (newly pressed) toggles timewarp
+    cpl
+    and b
+    ld c, a
+    bit 2, a
+    jr z, .nosel
+    ld a, [wTW]
+    xor 1
+    ld [wTW], a
+.nosel:
+    bit 3, c                    ; Start (newly pressed) toggles the fog governor
+    jr z, .nostart
+    ld a, [wFogOn]
+    xor 1
+    ld [wFogOn], a
+.nostart:
+    ld a, b
+    ld [wPadPrev], a
+    bit 0, a                    ; A held: Left/Right strafe instead
+    jr nz, .scx
+    ld de, TURN60
+    bit 5, a
+    jr nz, .add
+    ld de, -TURN60
+    bit 4, a
+    jr z, .scx
+.add:
+    ld a, [wLiveAng]
+    add e
+    ld [wLiveAng], a
+    ld a, [wLiveAng + 1]
+    adc d
+    ld [wLiveAng + 1], a
+.scx:                           ; SCX = (shown - live) / 102.4, at most 24 pixels
+    xor a
+    ld h, a
+    ld a, [wTW]
+    and a
+    jr z, .set
+    ld a, [wLiveAng]
+    ld e, a
+    ld a, [wLiveAng + 1]
+    ld d, a
+    ld a, [wShownAng]
+    sub e
+    ld l, a
+    ld a, [wShownAng + 1]
+    sbc d
+    ld h, a
+    bit 7, h
+    jr nz, .neg
+    ld a, l
+    sub LOW(TWMAX)
+    ld a, h
+    sbc HIGH(TWMAX)
+    jr c, .mul
+    ld hl, TWMAX
+    jr .mul
+.neg:
+    ld a, l
+    add LOW(TWMAX)
+    ld a, h
+    adc HIGH(TWMAX)
+    bit 7, a
+    jr z, .mul
+    ld hl, -TWMAX
+.mul:
+    ld d, h
+    ld e, l
+    add hl, hl
+    add hl, hl
+    add hl, de
+    sra h
+.set:
+    ld a, h
+    ldh [rSCX], a
+.out:
+    pop hl
+    pop de
+    pop bc
+    pop af
+    reti
+.copy:                          ; A bytes from [BC] to [HL]
+    push af
+    ld a, [bc]
+    inc bc
+    ld [hl+], a
+    pop af
+    dec a
+    jr nz, .copy
+    ret
+
+; ---------------------------------------------------------------- input and movement
+ReadPad:
+    ld a, $20                   ; direction keys
+    ldh [rP1], a
+    ldh a, [rP1]
+    ldh a, [rP1]
+    cpl
+    and $0F
+    swap a
+    ld b, a
+    ld a, $10                   ; buttons
+    ldh [rP1], a
+    ldh a, [rP1]
+    ldh a, [rP1]
+    ldh a, [rP1]
+    ldh a, [rP1]
+    cpl
+    and $0F
+    or b
+    ld [wPad], a
+    ld b, a
+    ld a, $30
+    ldh [rP1], a
+    ld a, b
+    ret
+
+UpdatePlayer:
+    ld a, [wLastT]
+    ld b, a
+    ld a, [wTicks]
+    ld [wLastT], a
+    sub b
+    cp 32
+    jr c, .raw
+    ld a, 31
+.raw:
+    ld [wDoorDt], a             ; doors keep real time
+    cp 4
+    jr c, .dt
+    ld a, 3
+.dt:
+    ld [wDt], a
+    and a
+    ret z
+    ld b, a
+    ld c, WALK
+    ld a, [wPad]
+    bit 1, a
+    jr z, .walk
+    ld c, RUN
+.walk:
+    xor a
+.d: add c
+    dec b
+    jr nz, .d
+    ld [wDist], a
+    xor a
+    ld [wDx], a
+    ld [wDx + 1], a
+    ld [wDy], a
+    ld [wDy + 1], a
+    ld a, [wPad]                ; (turning happens in the VBlank handler)
+    bit 0, a
+    jr z, .fwd
+    bit 5, a
+    jr z, .sr
+    ldh a, [hViewAngle + 1]
+    add 64
+    call AddMove
+.sr:
+    ld a, [wPad]
+    bit 4, a
+    jr z, .fwd
+    ldh a, [hViewAngle + 1]
+    sub 64
+    call AddMove
+.fwd:
+    ld a, [wPad]
+    bit 6, a
+    jr z, .back
+    ldh a, [hViewAngle + 1]
+    call AddMove
+.back:
+    ld a, [wPad]
+    bit 7, a
+    jr z, .move
+    ldh a, [hViewAngle + 1]
+    add 128
+    call AddMove
+.move:
+    ld a, [wDx]
+    ld b, a
+    ld a, [wDx + 1]
+    or b
+    ld b, a
+    ld a, [wDy]
+    or b
+    ld b, a
+    ld a, [wDy + 1]
+    or b
+    ret z
+    ld hl, wPosX
+    ld de, wNPX
+    ld bc, wDx
+    call Add24
+    ld hl, wPosY
+    ld de, wNPY
+    ld bc, wDy
+    call Add24
+    ; try the full move, then each axis alone (sliding along walls)
+    ld hl, wNPX + 1
+    ld de, wNPY + 1
+    call TryAt
+    jr nc, .both
+    ld hl, wNPX + 1
+    ld de, wPosY + 1
+    call TryAt
+    jr nc, .xonly
+    ld hl, wPosX + 1
+    ld de, wNPY + 1
+    call TryAt
+    ret c
+    ld hl, wNPY
+    ld de, wPosY
+    call Copy3
+    jr .commit
+.both:
+    ld hl, wNPY
+    ld de, wPosY
+    call Copy3
+.xonly:
+    ld hl, wNPX
+    ld de, wPosX
+    call Copy3
+.commit:
+    ld a, [wNCell]
+    ldh [hCell], a
+    jp NudgeView
+
+; A = direction (256 steps): wDx += cos * wDist, wDy += sin * wDist (8.8)
+AddMove:
+    push af
+    add 64
+    call SinMul
+    ld a, [wDx]
+    add l
+    ld [wDx], a
+    ld a, [wDx + 1]
+    adc h
+    ld [wDx + 1], a
+    pop af
+    call SinMul
+    ld a, [wDy]
+    add l
+    ld [wDy], a
+    ld a, [wDy + 1]
+    adc h
+    ld [wDy + 1], a
+    ret
+
+SinMul:                         ; HL = SinTab[A] * wDist
+    ld l, a
+    ld h, 0
+    add hl, hl
+    ld de, SinTab
+    add hl, de
+    ld a, [hl+]
+    ld c, a
+    ld b, [hl]
+    ld a, [wDist]
+    ld e, a
+    ld d, 0
+    jp MulS16
+
+; [DE] (3 bytes) = [HL] (3 bytes) + sign-extended [BC] (2 bytes)
+Add24:
+    inc bc
+    ld a, [bc]
+    dec bc
+    rla
+    sbc a
+    push af                     ; sign extension
+    ld a, [bc]
+    add [hl]
+    ld [de], a
+    inc bc
+    inc hl
+    inc de
+    ld a, [bc]
+    adc [hl]
+    ld [de], a
+    inc hl
+    inc de
+    pop bc                      ; B = extension (POP AF would lose the carry, POP BC keeps it)
+    ld a, b
+    adc [hl]
+    ld [de], a
+    ret
+
+Copy3:                          ; [DE] = [HL], 3 bytes
+    ld a, [hl+]
+    ld [de], a
+    inc de
+    ld a, [hl+]
+    ld [de], a
+    inc de
+    ld a, [hl]
+    ld [de], a
+    ret
+
+; Try the integer position [HL], [DE] (2 bytes each).
+TryAt:
+    ld a, [hl+]
+    ld [wNX], a
+    ld a, [hl]
+    ld [wNX + 1], a
+    ld a, [de]
+    ld [wNY], a
+    inc de
+    ld a, [de]
+    ld [wNY + 1], a
+    ; fall through
+
+; Is (wNX, wNY) a legal position, starting from cell hCell? Carry clear: yes, and wNCell
+; is its cell. Per cell, first the passable portals: beyond one, continue in the neighbour.
+; Then the blocking lines (walls, shut doors): the point must not be beyond one, nor within
+; RADIUS of it, cross(b - a, p - a) + T > 0, except that an axis-aligned line only counts
+; alongside its segment (extended by RADIUS), so that a wall does not block the portal that
+; continues it in a straight line.
+TryMove::
+    ldh a, [hCell]
+    ld [wNCell], a
+    ld a, 8
+    ld [wIter], a
+.cell:
+    call CellPieces
+.ppiece:
+    ld a, [wCnt]
+    and a
+    jr z, .walls
+    dec a
+    ld [wCnt], a
+    call RecFlags
+    bit 0, [hl]
+    jr z, .pnext
+    bit 6, [hl]
+    jr z, .popen
+    call DoorShut
+    jr nz, .pnext               ; a shut door is a wall: second pass
+.popen:
+    call RecHL
+    call Cross
+    bit 7, d
+    jr nz, .pnext
+    ld a, d
+    or e
+    or b
+    or c
+    jr z, .pnext
+    inc hl                      ; beyond a passable portal: continue in the neighbour
+    inc hl
+    ld a, [hl]
+    ld [wNCell], a
+    ld a, [wIter]
+    dec a
+    ld [wIter], a
+    jr nz, .cell
+    scf
+    ret
+.pnext:
+    call NextRec
+    jr .ppiece
+.walls:
+    call CellPieces
+.wpiece:
+    ld a, [wCnt]
+    and a
+    ret z                       ; clear of every line: legal (carry clear)
+    dec a
+    ld [wCnt], a
+    xor a
+    ld [wDoorHit], a
+    call RecFlags
+    bit 0, [hl]
+    jr z, .wall
+    bit 6, [hl]
+    jr z, .wnext                ; an open portal: done in the first pass
+    call DoorShut
+    jr z, .wnext
+    ld [wDoorHit], a            ; a shut door
+.wall:
+    call RecHL
+    call Cross
+    bit 7, d
+    jr nz, .near
+    ld a, d
+    or e
+    or b
+    or c
+    jr nz, .blocked             ; beyond the line
+.near:
+    ld a, [wAx]
+    and a
+    jr z, .t
+    ld hl, RadiusT
+.t: call AddT
+    bit 7, d
+    jr nz, .wnext
+    ld a, d
+    or e
+    or b
+    or c
+    jr z, .wnext
+    ld a, [wAx]                 ; within RADIUS of the line
+    and a
+    jr z, .blocked
+    call Alongside
+    jr nc, .wnext
+.blocked:
+    ld a, [wDoorHit]            ; walking into a shut door opens it
+    and a
+    jr z, .b
+    ld [wBump], a
+.b: scf
+    ret
+.wnext:
+    call NextRec
+    jr .wpiece
+
+; HL = wRec
+RecHL:
+    ld a, [wRec]
+    ld l, a
+    ld a, [wRec + 1]
+    ld h, a
+    ret
+
+; HL = wRec + 11, the record's flags
+RecFlags:
+    ld a, [wRec]
+    add 11
+    ld l, a
+    ld a, [wRec + 1]
+    adc 0
+    ld h, a
+    ret
+
+; Axis-aligned record wRec: carry set if the point's coordinate along the line, t (from a),
+; is within RADIUS of the segment [0, d]: -RADIUS < t < d + RADIUS (d made positive).
+Alongside:
+    call RecFlags
+    ld b, [hl]
+    call RecHL
+    ld de, wNY                  ; vertical: along y, from ay with dy
+    bit 3, b
+    jr z, .h
+    inc hl
+    inc hl
+    jr .g
+.h: ld de, wNX                  ; horizontal: along x, from ax with dx
+.g: ld a, [de]
+    sub [hl]
+    ld c, a
+    inc de
+    inc hl
+    ld a, [de]
+    sbc [hl]
+    ld b, a                     ; BC = t
+    inc hl
+    inc hl
+    inc hl
+    ld a, [hl+]
+    ld e, a
+    ld d, [hl]                  ; DE = d
+    bit 7, d
+    jr z, .pos
+    xor a
+    sub c
+    ld c, a
+    ld a, 0
+    sbc b
+    ld b, a
+    xor a
+    sub e
+    ld e, a
+    ld a, 0
+    sbc d
+    ld d, a
+.pos:
+    ld hl, RADIUS
+    add hl, bc                  ; t + R must be > 0
+    bit 7, h
+    jr nz, .no
+    ld a, h
+    or l
+    jr z, .no
+    ld b, h
+    ld c, l
+    ld hl, 2 * RADIUS
+    add hl, de                  ; and below d + 2R
+    ld a, c
+    sub l
+    ld a, b
+    sbc h
+    ret
+.no:
+    and a
+    ret
+
+; The render position: (hPX, hPY) = the player's, stepped until it is at least NEAR units
+; inside cell hCell from every passable portal line (two passes over the cell's pieces).
+NudgeView:
+    ld a, [wPosX + 1]
+    ld [wNX], a
+    ld a, [wPosX + 2]
+    ld [wNX + 1], a
+    ld a, [wPosY + 1]
+    ld [wNY], a
+    ld a, [wPosY + 2]
+    ld [wNY + 1], a
+    ldh a, [hCell]
+    ld [wNCell], a
+    ld a, 2
+    ld [wPass], a
+.pass:
+    xor a
+    ld [wPushed], a
+    call CellPieces
+.piece:
+    ld a, [wCnt]
+    and a
+    jr z, .endpass
+    dec a
+    ld [wCnt], a
+    ld a, 8
+    ld [wIter], a
+.again:
+    ld a, [wRec]
+    ld l, a
+    ld a, [wRec + 1]
+    ld h, a
+    ld de, 11
+    add hl, de
+    bit 0, [hl]
+    jr z, .next                 ; blocking lines are at least RADIUS away already
+    ld a, [wRec]
+    ld l, a
+    ld a, [wRec + 1]
+    ld h, a
+    call Cross
+    push hl
+    ld a, [wAx]
+    and a
+    jr z, .t
+    ld hl, NearT
+.t: call AddT
+    pop hl
+    bit 7, d
+    jr nz, .next
+    ld a, d
+    or e
+    or b
+    or c
+    jr z, .next
+    inc hl                      ; closer than NEAR: one unit step inwards
+    inc hl
+    inc hl
+    ld a, [hl]
+    rra
+    and 3
+    ld hl, wNX
+    cp 2
+    jr c, .x
+    ld hl, wNY
+.x: rra
+    jr c, .minus
+    inc [hl]
+    jr nz, .stepped
+    inc hl
+    inc [hl]
+    jr .stepped
+.minus:
+    ld a, [hl]
+    sub 1
+    ld [hl+], a
+    jr nc, .stepped
+    dec [hl]
+.stepped:
+    ld a, 1
+    ld [wPushed], a
+    ld a, [wIter]
+    dec a
+    ld [wIter], a
+    jr nz, .again
+.next:
+    call NextRec
+    jr .piece
+.endpass:
+    ld a, [wPushed]             ; a second pass only if this one moved the view
+    and a
+    jr z, .done
+    ld a, [wPass]
+    dec a
+    ld [wPass], a
+    jp nz, .pass
+.done:
+    ld a, [wNX]
+    ldh [hPX], a
+    ld a, [wNX + 1]
+    ldh [hPX + 1], a
+    ld a, [wNY]
+    ldh [hPY], a
+    ld a, [wNY + 1]
+    ldh [hPY + 1], a
+    ret
+
+; HL = record + 11 (flags) of a door portal, COLBANK mapped. NZ if the door is shut, and then
+; A = its slot + 1. Keeps BC, DE, HL.
+DoorShut:
+    push hl
+    push de
+    ld a, [hl-]
+    ld e, [hl]                  ; neighbour cell
+    bit 7, a
+    jr nz, .cell
+    ld a, [wNCell]
+    ld e, a
+.cell:
+    ld l, e
+    ld h, 0
+    add hl, hl
+    add hl, hl
+    inc hl
+    ld a, h
+    add $40
+    ld h, a
+    ld a, [hl]                  ; door slot + 1 of that cell's sector
+    ld e, a
+    add LOW(wDoorPass) - 1
+    ld l, a
+    ld h, HIGH(wDoorPass)
+    ld a, [hl]
+    and a
+    jr nz, .open
+    ld a, e
+    or a
+    pop de
+    pop hl
+    ret
+.open:
+    xor a
+    pop de
+    pop hl
+    ret
+
+; ---------------------------------------------------------------- level clock and exit
+; Count real time; carry set if the player is at the exit switch.
+LevelClock:
+    ld a, [wDoorDt]
+    ld b, a
+    ld a, [wTimeT]
+    add b
+.s: cp 32
+    jr c, .t
+    sub 32
+    ld hl, wTimeS
+    inc [hl]
+    jr nz, .s
+    inc hl
+    inc [hl]
+    jr .s
+.t: ld [wTimeT], a
+    ld a, [wPosX + 1]           ; x - EXIT_X0 < EXIT_W (unsigned)
+    sub LOW(EXIT_X0)
+    ld c, a
+    ld a, [wPosX + 2]
+    sbc HIGH(EXIT_X0)
+    jr nz, .no
+    ld a, c
+    cp EXIT_W
+    ret nc
+    ld a, [wPosY + 1]           ; y - EXIT_Y0 < EXIT_H
+    sub LOW(EXIT_Y0)
+    ld c, a
+    ld a, [wPosY + 2]
+    sbc HIGH(EXIT_Y0)
+    jr nz, .no
+    ld a, c
+    cp EXIT_H
+    ret
+.no:
+    and a                       ; not there: carry clear
+    ret
+
+; Level done: let the last frame finish showing, then put the result in the HUD and stop.
+Complete:
+    ld a, [wPend]
+    and a
+    jr z, .shown
+    halt
+    jr Complete
+.shown:
+    xor a
+    ld [wTW], a                 ; no more timewarp scrolling
+    ld hl, wTimeS               ; minutes (at most 9) and seconds as digits
+    ld a, [hl+]
+    ld h, [hl]
+    ld l, a
+    ld c, 0
+.min:
+    ld a, l
+    sub 60
+    ld e, a
+    ld a, h
+    sbc 0
+    jr c, .sec
+    ld h, a
+    ld l, e
+    inc c
+    jr .min
+.sec:
+    ld a, c
+    cp 10
+    jr c, .m
+    ld a, 9
+    ld l, 59
+.m: add T_ZERO
+    ld [wHud], a                ; m, then the two digits of the seconds
+    ld a, l
+    ld c, -1
+.tens:
+    inc c
+    sub 10
+    jr nc, .tens
+    add 10 + T_ZERO
+    ld [wHud + 2], a
+    ld a, c
+    add T_ZERO
+    ld [wHud + 1], a
+    di
+    call WaitVBlank
+    ld a, [wItems]              ; items: two digits each, of NITEMS
+    call TwoDigits
+    ld [wHud + 3], a
+    ld a, b
+    ld [wHud + 4], a
+    ld a, NITEMS
+    call TwoDigits
+    ld [wHud + 5], a
+    ld a, b
+    ld [wHud + 6], a
+    di
+    call WaitVBlank
+    ld de, CompleteRows
+    ld hl, $9C00 + 2 * 32
+    call .row
+    ld hl, $9C00 + 3 * 32
+    call .row
+    ld hl, $9C00 + 4 * 32
+    call .row
+    xor a
+    ldh [rVBK], a
+    ld a, [wHud]
+    ld [$9C00 + 3 * 32 + 6], a
+    ld a, [wHud + 1]
+    ld [$9C00 + 3 * 32 + 8], a
+    ld a, [wHud + 2]
+    ld [$9C00 + 3 * 32 + 9], a
+    ld hl, wHud + 3
+    ld a, [hl+]
+    ld [$9C00 + 4 * 32 + 7], a
+    ld a, [hl+]
+    ld [$9C00 + 4 * 32 + 8], a
+    ld a, [hl+]
+    ld [$9C00 + 4 * 32 + 10], a
+    ld a, [hl]
+    ld [$9C00 + 4 * 32 + 11], a
+    ei
+.stop:
+    halt
+    jr .stop
+.row:                           ; 20 tiles (VRAM bank 0), then 20 attributes (bank 1)
+    push hl
+    xor a
+    ldh [rVBK], a
+    ld b, 20
+.ti: ld a, [de]
+    inc de
+    ld [hl+], a
+    dec b
+    jr nz, .ti
+    pop hl
+    ld a, 1
+    ldh [rVBK], a
+    ld b, 20
+.at: ld a, [de]
+    inc de
+    ld [hl+], a
+    dec b
+    jr nz, .at
+    ret
+
+CompleteRows:
+    INCBIN "complete.bin"
+
+; A = 0..99 -> A = tens digit tile, B = ones digit tile
+TwoDigits:
+    ld b, -1
+.t: inc b
+    sub 10
+    jr nc, .t
+    add 10 + T_ZERO
+    ld c, a
+    ld a, b
+    add T_ZERO
+    ld b, c
+    ret
+
+; ---------------------------------------------------------------- doors
+; Doors start closed. Walking into one opens it; it stays open DOORWAIT ticks, then closes,
+; reopening instead if the player would be inside it once it is too low to pass.
+InitDoors:
+    ld hl, DoorTab
+    ld de, wDoorC
+    ld b, NDOORS
+.c: ld a, [hl+]
+    ld [de], a
+    inc de
+    ld a, [hl+]
+    ld [de], a
+    inc de
+    inc hl
+    inc hl
+    dec b
+    jr nz, .c
+    ld hl, wDoorSt
+    ld b, wBump + 1 - wDoorSt
+    xor a
+.z: ld [hl+], a
+    dec b
+    jr nz, .z
+    ret
+
+UpdateDoors:
+    ld a, [wBump]               ; a closed or closing door that was walked into opens
+    and a
+    jr z, .steps
+    dec a
+    ld [wDSlot], a
+    ld a, LOW(wDoorSt)
+    call DoorVar
+    ld a, [hl]
+    and a
+    jr z, .open
+    cp 3
+    jr nz, .steps
+.open:
+    ld [hl], 1
+.steps:
+    xor a
+    ld [wBump], a
+.door:
+    push af
+    call DoorStep
+    pop af
+    inc a
+    cp NDOORS
+    jr nz, .door
+    ret
+
+; A = door slot: advance its state by wDt ticks; update its passable flag.
+DoorStep:
+    ld [wDSlot], a
+    add a
+    add a
+    ld l, a
+    ld h, 0
+    ld de, DoorTab
+    add hl, de
+    ld a, [hl+]
+    ld [wDShut], a
+    ld a, [hl+]
+    ld [wDShut + 1], a
+    ld a, [hl+]
+    ld [wDOpen], a
+    ld a, [hl]
+    ld [wDOpen + 1], a
+    call DoorCPtr
+    ld a, [hl+]
+    ld e, a
+    ld d, [hl]                  ; DE = ceiling
+    ld a, LOW(wDoorSt)
+    call DoorVar
+    ld a, [hl]
+    dec a
+    jr z, .opening
+    dec a
+    jr z, .open
+    dec a
+    jr z, .closing
+    jp .pass
+.opening:
+    ld a, [wDoorDt]
+    add a
+    add e
+    ld e, a
+    ld a, d
+    adc 0
+    ld d, a
+    ld a, [wDOpen]
+    ld c, a
+    ld a, [wDOpen + 1]
+    ld b, a
+    ld a, e
+    sub c
+    ld a, d
+    sbc b
+    bit 7, a
+    jp nz, .store
+    ld e, c                     ; fully open: wait
+    ld d, b
+    ld [hl], 2
+    ld a, LOW(wDoorTm)
+    call DoorVar
+    ld [hl], DOORWAIT
+    jr .store
+.open:
+    ld a, LOW(wDoorTm)
+    call DoorVar
+    ld a, [wDoorDt]
+    ld b, a
+    ld a, [hl]
+    sub b
+    ld [hl], a
+    jr z, .toclose
+    jr nc, .pass
+.toclose:
+    ld a, LOW(wDoorSt)
+    call DoorVar
+    ld [hl], 3
+    jr .pass
+.closing:
+    ld a, [wDoorDt]
+    add a
+    ld c, a
+    ld a, e
+    sub c
+    ld e, a
+    ld a, d
+    sbc 0
+    ld d, a
+    ld a, [wDShut]
+    ld c, a
+    ld a, [wDShut + 1]
+    ld b, a
+    ld a, e
+    sub c
+    ld a, d
+    sbc b
+    bit 7, a
+    jr z, .above
+    ld e, c
+    ld d, b
+.above:
+    call Passable
+    and a
+    jr nz, .store               ; still passable
+    ld a, LOW(wDoorPass)
+    call DoorVar
+    ld a, [hl]
+    and a
+    jr z, .shutting             ; already too low: the player was clear
+    ld [hl], 0                  ; would become impassable: is the player in the way?
+    push de
+    ld hl, wPosX + 1
+    ld de, wPosY + 1
+    call TryAt
+    pop de
+    ld a, 0
+    ld [wBump], a
+    jr nc, .shutting
+    ld a, LOW(wDoorSt)          ; yes: open again
+    call DoorVar
+    ld [hl], 1
+    jr .pass
+.shutting:
+    ld a, [wDShut]
+    cp e
+    jr nz, .store
+    ld a, [wDShut + 1]
+    cp d
+    jr nz, .store
+    ld a, LOW(wDoorSt)
+    call DoorVar
+    ld [hl], 0
+.store:
+    call DoorCPtr
+    ld a, e
+    ld [hl+], a
+    ld [hl], d
+.pass:
+    call DoorCPtr
+    ld a, [hl+]
+    ld e, a
+    ld d, [hl]
+    call Passable
+    push af
+    ld a, LOW(wDoorPass)
+    call DoorVar
+    pop af
+    ld [hl], a
+    ret
+
+; DE = ceiling of door wDSlot -> A = 1 if the gap under it is at least HEIGHT.
+Passable:
+    ld a, [wDShut]
+    ld c, a
+    ld a, [wDShut + 1]
+    ld b, a
+    ld a, e
+    sub c
+    ld c, a
+    ld a, d
+    sbc b
+    jr nz, .no                  ; negative, or far above (doors are lower than 256)
+    ld a, c
+    cp HEIGHT
+    ld a, 0
+    ret c
+    inc a
+    ret
+.no:
+    xor a
+    ret
+
+; HL = wDoorC entry of door wDSlot
+DoorCPtr:
+    ld a, [wDSlot]
+    add a
+    add LOW(wDoorC)
+    ld l, a
+    ld h, HIGH(wDoorC)
+    ret
+
+; A = low byte of a per-door table in $B0xx -> HL = its entry for door wDSlot. Uses B.
+DoorVar:
+    ld b, a
+    ld a, [wDSlot]
+    add b
+    ld l, a
+    ld h, HIGH(wDoorSt)
+    ret
+
+DoorTab:
+    DOORTAB
+
+; Map COLBANK; wCnt = pieces of cell wNCell, wRec and HL = its first record.
+CellPieces:
+    ld a, COLBANK
+    ld [rROMB0], a
+    ld a, [wNCell]
+    ld l, a
+    ld h, 0
+    add hl, hl
+    add hl, hl
+    ld a, h
+    add $40
+    ld h, a
+    ld a, [hl+]
+    ld [wCnt], a
+    inc hl
+    ld a, [hl+]
+    ld h, [hl]
+    ld l, a
+    ld a, l
+    ld [wRec], a
+    ld a, h
+    ld [wRec + 1], a
+    ret
+
+; wRec += 12; HL = wRec
+NextRec:
+    ld a, [wRec]
+    add 12
+    ld [wRec], a
+    ld l, a
+    ld a, [wRec + 1]
+    adc 0
+    ld [wRec + 1], a
+    ld h, a
+    ret
+
+RadiusT: dw RADIUS
+NearT:   dw NEAR
+
+; HL = wRec = record: DE:BC = cross(b - a, (wNX, wNY) - a); HL = record + 8 (T).
+; Axis-aligned lines (wAx = 1) return minus the inward distance instead, to be compared
+; with RADIUS or NEAR rather than T: the same test divided by the line's length.
+Cross:
+    push hl
+    ld de, 11
+    add hl, de
+    ld b, [hl]
+    pop hl
+    ld a, b
+    and %00011000
+    jr z, .general
+    ld a, 1
+    ld [wAx], a
+    ld de, wNX
+    bit 3, b
+    jr nz, .v
+    inc hl
+    inc hl
+    ld de, wNY
+.v: ld a, [de]                  ; diff = coordinate - line
+    sub [hl]
+    ld c, a
+    inc de
+    inc hl
+    ld a, [de]
+    sbc [hl]
+    ld d, a
+    bit 5, b                    ; result = -inward distance
+    jr z, .pos
+    xor a
+    sub c
+    ld c, a
+    ld a, 0
+    sbc d
+    ld d, a
+.pos:
+    ld b, d
+    ld a, d
+    rla
+    sbc a
+    ld d, a
+    ld e, a
+    ld a, [wRec]
+    add 8
+    ld l, a
+    ld a, [wRec + 1]
+    adc 0
+    ld h, a
+    ret
+.general:
+    xor a
+    ld [wAx], a
+    ld a, [wNX]                 ; ex = x - ax
+    sub [hl]
+    ld [wEx], a
+    inc hl
+    ld a, [wNX + 1]
+    sbc [hl]
+    ld [wEx + 1], a
+    inc hl
+    ld a, [wNY]                 ; ey = y - ay
+    sub [hl]
+    ld [wEy], a
+    inc hl
+    ld a, [wNY + 1]
+    sbc [hl]
+    ld [wEy + 1], a
+    inc hl
+    ld a, [hl+]                 ; dx * ey
+    ld c, a
+    ld a, [hl+]
+    ld b, a
+    push hl
+    ld a, [wEy]
+    ld e, a
+    ld a, [wEy + 1]
+    ld d, a
+    call MulS16
+    ld a, l
+    ld [wP1], a
+    ld a, h
+    ld [wP1 + 1], a
+    ld a, e
+    ld [wP1 + 2], a
+    ld a, d
+    ld [wP1 + 3], a
+    pop hl
+    ld a, [hl+]                 ; dy * ex
+    ld c, a
+    ld a, [hl+]
+    ld b, a
+    push hl
+    ld a, [wEx]
+    ld e, a
+    ld a, [wEx + 1]
+    ld d, a
+    call MulS16
+    ld a, [wP1]
+    sub l
+    ld c, a
+    ld a, [wP1 + 1]
+    sbc h
+    ld b, a
+    ld a, [wP1 + 2]
+    sbc e
+    ld e, a
+    ld a, [wP1 + 3]
+    sbc d
+    ld d, a
+    pop hl
+    ret
+
+; DE:BC += [HL] (16 bits, unsigned); HL += 1
+AddT:
+    ld a, c
+    add [hl]
+    ld c, a
+    inc hl
+    ld a, b
+    adc [hl]
+    ld b, a
+    ld a, e
+    adc 0
+    ld e, a
+    ld a, d
+    adc 0
+    ld d, a
+    ret
+
+; DE:HL = BC * DE, signed 16 x 16 -> 32
+MulS16::
+    ld a, b
+    xor d
+    push af                     ; sign of the product in bit 7
+    bit 7, b
+    jr z, .bpos
+    xor a
+    sub c
+    ld c, a
+    ld a, 0
+    sbc b
+    ld b, a
+.bpos:
+    bit 7, d
+    jr z, .dpos
+    xor a
+    sub e
+    ld e, a
+    ld a, 0
+    sbc d
+    ld d, a
+.dpos:
+    ld hl, 0
+    ld a, 16
+.loop:
+    add hl, hl
+    rl e
+    rl d
+    jr nc, .skip
+    add hl, bc
+    jr nc, .skip
+    inc de
+.skip:
+    dec a
+    jr nz, .loop
+    pop af
+    bit 7, a
+    ret z
+    xor a
+    sub l
+    ld l, a
+    ld a, 0
+    sbc h
+    ld h, a
+    ld a, 0
+    sbc e
+    ld e, a
+    ld a, 0
+    sbc d
+    ld d, a
+    ret
+
+; ---------------------------------------------------------------- HUD
+UpdateHud:
+    ld a, [wFrames]
+    inc a
+    ld [wFrames], a
+    ld a, [wFpsT]
+    ld b, a
+    ld a, [wTicks]
+    sub b
+    cp 64
+    jr c, .pos
+    ld a, [wTicks]              ; every 2 s: fps = frames / 2, shown as dd.d
+    ld [wFpsT], a
+    ld a, [wFrames]
+    ld l, a
+    ld h, 0
+    ld d, h
+    ld e, l
+    add hl, hl
+    add hl, hl
+    add hl, de                  ; frames * 5 = fps * 10
+    xor a
+    ld [wFrames], a
+    ld de, wHud
+    ld bc, -100
+    call DecDigit
+    ld bc, -10
+    call DecDigit
+    ld a, T_DOT
+    ld [de], a
+    inc de
+    ld a, l
+    add T_ZERO
+    ld [de], a
+.pos:
+    ld de, wHud + 4
+    ldh a, [hPX]
+    ld l, a
+    ldh a, [hPX + 1]
+    ld h, a
+    call Signed4
+    ldh a, [hPY]
+    ld l, a
+    ldh a, [hPY + 1]
+    ld h, a
+    ; fall through
+
+; HL = signed value (|HL| < 10000) -> sign and 4 digits at DE
+Signed4:
+    ld a, T_SPACE
+    bit 7, h
+    jr z, .pos
+    xor a
+    sub l
+    ld l, a
+    ld a, 0
+    sbc h
+    ld h, a
+    ld a, T_MINUS
+.pos:
+    ld [de], a
+    inc de
+    ld bc, -1000
+    call DecDigit
+    ld bc, -100
+    call DecDigit
+    ld bc, -10
+    call DecDigit
+    ld a, l
+    add T_ZERO
+    ld [de], a
+    inc de
+    ret
+
+; [DE++] = digit tile of HL / -BC; HL = HL mod -BC
+DecDigit:
+    ld a, T_ZERO - 1
+.d: inc a
+    add hl, bc
+    jr c, .d
+    push af
+    ld a, c
+    cpl
+    ld c, a
+    ld a, b
+    cpl
+    ld b, a
+    inc bc
+    add hl, bc
+    pop af
+    ld [de], a
+    inc de
+    ret
+
+; ---------------------------------------------------------------- setup helpers
+; A = VRAM bank to clear
+ClearVRAM:
+    ldh [rVBK], a
+    ld hl, $8000
+    ld bc, $2000
+.c: xor a
+    ld [hl+], a
+    dec bc
+    ld a, b
+    or c
+    jr nz, .c
+    ret
+
+CopyFont:                       ; 256 bytes from HL to tiles 240-255 of the current bank
+    ld de, $8F00
+    ld b, 0
+.c: ld a, [hl+]
+    ld [de], a
+    inc de
+    dec b
+    jr nz, .c
+    ret
+
+; HL = map (VBK = 0): blank tiles everywhere, the view's tile indices in rows 6-17
+MapIndices:
+    push hl
+    ld bc, 32 * 32
+.clr:
+    ld a, T_SPACE
+    ld [hl+], a
+    dec bc
+    ld a, b
+    or c
+    jr nz, .clr
+    pop hl
+    ld de, 6 * 32
+    add hl, de
+    ld c, 0                     ; row
+.row:
+    ld e, c                     ; index = col*12 + row
+    ld b, 20
+.v: ld a, e
+    ld [hl+], a
+    add 12
+    ld e, a
+    dec b
+    jr nz, .v
+    ld de, 32 - 20
+    add hl, de
+    inc c
+    ld a, c
+    cp 12
+    jr nz, .row
+    ret
+
+; HUD rows 0-5 of map $9C00 (VBK = 0): border on row 0, labels
+HudIndices:
+    ld hl, $9C00
+    ld b, 20
+    ld a, T_BORDER
+.b: ld [hl+], a
+    dec b
+    jr nz, .b
+    ld de, Labels
+.lab:
+    ld a, [de]
+    inc de
+    ld c, a
+    ld a, [de]
+    inc de
+    ld b, a
+    inc a
+    ret z                       ; offset $FFxx ends the list
+    ld hl, $9C00
+    add hl, bc
+    ld a, [de]
+    ld [hl], a
+    inc de
+    jr .lab
+
+; HL = map (VBK = 1), B = attribute of the view tiles; everything else palette 0, bank 0
+MapAttrs:
+    push hl
+    push bc
+    ld bc, 32 * 32
+.clr:
+    xor a
+    ld [hl+], a
+    dec bc
+    ld a, b
+    or c
+    jr nz, .clr
+    pop bc
+    pop hl
+    ld de, 6 * 32
+    add hl, de
+    ld c, 12
+.row:
+    ld e, 20
+    ld a, b
+.a: ld [hl+], a
+    dec e
+    jr nz, .a
+    ld de, 32 - 20
+    add hl, de
+    dec c
+    jr nz, .row
+    ret
+
+; HUD attributes (VBK = 1): palette 1, labels from tile bank 1
+HudAttrs:
+    ld hl, $9C00
+    ld c, 6
+.row:
+    ld b, 20
+    ld a, 1
+.a: ld [hl+], a
+    dec b
+    jr nz, .a
+    ld de, 32 - 20
+    add hl, de
+    dec c
+    jr nz, .row
+    ld de, Labels
+.lab:
+    ld a, [de]
+    inc de
+    ld c, a
+    ld a, [de]
+    inc de
+    ld b, a
+    inc a
+    ret z
+    inc de
+    ld hl, $9C00
+    add hl, bc
+    ld [hl], $09                ; palette 1, tile bank 1
+    jr .lab
+
+; HUD labels: window map offset (row * 32 + column), tile in bank 1
+MACRO LABEL
+    dw \1 * 32 + \2
+    db \3
+ENDM
+Labels:
+    LABEL 2, 1, L_F
+    LABEL 2, 2, L_P
+    LABEL 2, 3, L_S
+    LABEL 2, 15, L_E
+    LABEL 2, 16, L_1
+    LABEL 2, 17, L_M
+    LABEL 2, 18, L_1
+    LABEL 4, 1, L_X
+    LABEL 4, 10, L_Y
+    dw $FFFF
+
+WaitVBlank:
+    ldh a, [rLY]
+    cp 144
+    jr nz, WaitVBlank
+    ret
+
+DoubleSpeed:
+    ldh a, [rKEY1]
+    bit 7, a
+    ret nz
+    ld a, 1
+    ldh [rKEY1], a
+    xor a
+    ldh [rIE], a
+    ld a, $30
+    ldh [rP1], a
+    stop
+    ret
+
+MACRO RGB
+    dw (\1 >> 3) | ((\2 >> 3) << 5) | ((\3 >> 3) << 10)
+ENDM
+Palettes:
+    RGB 16, 12, 8
+    RGB 92, 66, 42
+    RGB 168, 136, 96
+    RGB 236, 214, 172
+    RGB 12, 8, 8
+    RGB 64, 24, 16
+    RGB 150, 40, 24
+    RGB 240, 196, 72
+
+Font:
+    INCBIN "font.bin"
+SinTab:
+    INCBIN "sin.bin"
+
+INCLUDE "hram.asm"
+INCLUDE "tables.asm"
+INCLUDE "vertex.asm"
+INCLUDE "column.asm"
+INCLUDE "raster.asm"
+INCLUDE "render.asm"
+
+SECTION "map", ROMX[$4000], BANK[MAPBANK]
+    INCBIN "map.bin"
+SECTION "collision", ROMX[$4000], BANK[COLBANK]
+    INCBIN "col.bin"

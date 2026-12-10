@@ -441,6 +441,162 @@ python3 tools/gbasm/asm.py gb/demo/demo.asm -I gb/include -I gb/src -I build/tab
 (cd tools/gbasm && python3 demo_run.py ../../build/demo.gbc 13 ../../build/demo)
 ```
 
+### 5.3 Live on the GBC (Phase 4)
+
+The whole renderer now runs in SM83 assembly. It covers cell/portal traversal, angle-space clipping, range setup, the column loops and the raster.
+`gb/game/game.asm` is a playable ROM: you walk E1M1 with collision, a HUD and 60 Hz turning.
+
+![E1M1 on the GBC, live](img/gbc-game.png)
+
+**Correctness.** `tools/gbmodel/gbrender.py` is a bit-exact Python model of the renderer, and it is the spec.
+`tools/gbmodel/rcheck.py` runs `RenderView` in the cycle-counting simulator and compares every column's span list with the model.
+All 1500 views tested are identical. The model in turn matches the C reference renderer on 99.96 % of cells. The remainder are log-table rounding at silhouette edges.
+
+**Cost over 1000 random E1M1 views** (doors open, 80 columns, double-speed M-cycles; the game adds about 15 k for input, collision, the HUD and the DMA interrupts):
+
+| | mean | p50 | p90 | p99 | max |
+|---|---|---|---|---|---|
+| `RenderView` | 164 k | 113 k | 386 k | 608 k | 804 k |
+| `RasterFrame` | 31 k | 29 k | 46 k | 61 k | 72 k |
+| frame total | 210 k | 162 k | 441 k | 669 k | 864 k |
+
+That is **12.9 fps median, 4.8 fps at p10 and 2.4 fps in the worst view**. 61 % of views reach 10 fps. Scripted walks in PyBoy show 10–14 fps on average, with 7–20 fps on the HUD counter.
+This is below the 16.7 fps that §5.2 predicted. The miss comes from the two parts §5.2 had not measured: traversal and range setup.
+
+A typical view examines 173 wall pieces in 26 cells and sets up 38 ranges. A profile by routine:
+
+| Item | Share of `RenderView` |
+|---|---|
+| `DoPiece`: back-face and window tests, record fetch | 33 % |
+| Column loops (wall and portal) | 22 % |
+| `GetVertex` + `VertexAngle` | 15 % |
+| `MakeEdge`: per-column edge steps | 9 % |
+
+Three cuts brought `DoPiece` down by about 5 % in total:
+
+* An axis-aligned early cull. It is a coordinate compare, using flag bits set by the map compiler.
+* Reuse of the shared vertex of chained pieces. In E1M1, every piece's start is the previous piece's end.
+* Copying the record to HRAM only for pieces that pass the window test.
+
+The per-piece code is now close to minimal. Big further gains need fewer pieces examined, not cheaper ones (see the next steps).
+
+**Game loop.** The renderer writes tiles to SRAM at `$A000`. Four VBlank-time GDMAs of 1280 bytes then copy them into the hidden VRAM bank, and LCDC bit 3 flips the BG map.
+The HUD lives in the window layer, so a flip never touches it. A 32 Hz timer drives movement, so speed does not depend on frame rate.
+
+**Collision** uses the convex cells directly, with no blockmap.
+
+* For each line of the player's cell, a half-plane test gives the signed distance. Walls block within 16 units.
+* Passable portals (step ≤ 24, headroom ≥ 56) hand the player to the neighbour cell.
+* Blocked moves retry along x and along y, which gives wall sliding.
+* Axis-aligned lines use a compare instead of two multiplies.
+
+`TryMove` costs about 4.6 k cycles. `tools/gbgame/movecheck.py` checks it bit-exact against Python over 20 000 random moves.
+
+**Collision order.** At first, walls were tested as infinite half-planes. Where a wall continues in a straight line as a portal, the wall's line blocked the portal: on y = −2880 near the start, a wall runs from x 968 to 1216 and a portal continues from 1216 to 1344.
+`TryMove` now works in two passes per cell:
+
+1. Passable portals: if the point is beyond one, continue in the neighbour cell.
+2. Blocking lines: the point must not be beyond one. Within RADIUS of an axis-aligned line, it is blocked only alongside the segment, ± RADIUS (a coordinate compare).
+
+Pieces that round to zero length are dropped from the collision data. With the axis flag, they had acted as invisible infinite lines in the nukage room.
+
+**Doors and the exit.** The four door sectors of E1M1 (closed in the WAD) get a slot in the sector record's spare byte.
+The renderer reads a door's current ceiling from RAM, and draws a closed door as a wall. Both are bit-exact against the model with random door heights: `rcheck.py ... 768 random`.
+Door portal lines carry a collision flag:
+
+* A shut door blocks like a wall, and walking into it opens it.
+* After about 4 s open, it closes. If the player would be caught under it once it is too low to pass, it reopens.
+
+Touching the exit switch (linedef 330) stops the game and shows the time in the HUD.
+`tools/gbgame/autoplay.py` plays the real ROM in PyBoy. It plans a breadth-first path of cells and walks from portal midpoint to portal midpoint, setting the angle directly. It goes from the start to the exit switch, through three doors, in **25 s** of level time. This meets the Phase 5 exit criterion, without the lift, which the route does not need.
+
+**NudgeView.** When the eye is exactly on a portal line, the portal is culled edge-on and the view breaks.
+Measured against the reference, that leaves 4187 wrong cells per view on the line, 174 at 1 unit away, 34 at 2 and 7 at 3.
+The render position is therefore pushed at least 3 units inside the cell. The collision position stays where it is. This costs about 4.5 k cycles.
+
+**Timewarp turning (§3.6).** The VBlank interrupt reads the pad and turns the *live* angle every VBlank. It then scrolls the shown frame by SCX = (shown − live) / 102.4 px, so the view pans at 60 Hz, whatever the render rate.
+On its own, this hit its ±24 px clamp during a steady turn. The time from snapshot to display is about 7 VBlanks.
+So each frame is now rendered at a predicted angle: the live angle plus the current turn rate times the last measured latency. With that, steady turns stay close to centred. Select toggles timewarp, to compare.
+
+**Floors and ceilings** are shaded as if at fixed depths, 512 for floors and 128 for ceilings. This replaces a single shared depth, so the floor and the ceiling contrast with each other and with the walls (`LOG_FLOOR_Z`, `LOG_CEIL_Z`).
+
+**Fog culling (§3.7).** A portal whose line lies farther than the fog distance is not entered, so its window stays black.
+The test is one compare of the line's log distance, which the range setup has already computed. It is bit-exact in the model and in `rcheck.py` (pass the fog distance as a 7th argument).
+At these distances, DOOM's light diminishing has already taken far walls to one of the darkest shades, so the change is barely visible.
+
+| Fog | median fps | p10 fps | worst | ≥ 10 fps |
+|---|---|---|---|---|
+| off | 12.9 | 4.8 | 2.4 | 61 % |
+| 1024 | 13.0 | 5.6 | 2.9 | 62 % |
+| 768 | 13.2 | 6.1 | 3.0 | 64 % |
+
+The game sets the distance with a governor. After each render it steps between off, 1536, 1024 and 768 units, depending on whether the frame took 6 or more VBlanks, or 3 or fewer. Start turns the governor off.
+
+**Double-buffered tiles.** The raster can run with interrupts enabled:
+
+* It fills strips from the highest address down, so an interrupt's pushes land only on bytes not yet written.
+* There is a free page below each buffer.
+
+It alternates between two buffers: one in cartridge RAM and one in WRAMX bank 3. So frame N+1 is rasterised while frame N is copied to VRAM.
+This helps only light views. Most frames are CPU-bound: the median frame needs about 4.6 VBlanks of work against the 3-VBlank copy.
+
+**Web demo.** `tools/gbgame/mkpage.py` wraps the ROM and the WasmBoy 0.7.1 core (GPL-3.0) into one self-contained HTML page, with keyboard and touch controls.
+
+Reproduce with (after the §5.1 map compile):
+
+```
+sh tools/gbgame/build.sh                                       # build/game.gbc
+python3 tools/gbgame/play.py build/game.gbc build/shots        # scripted walk in PyBoy, fps
+python3 tools/gbasm/asm.py gb/rtest/rtest.asm -I gb/include -I gb/src -I build/tables -I build/map -o build/rtest.gbc --sym build/rtest.sym
+python3 tools/gbmodel/rcheck.py build/rtest.gbc build/rtest.sym build/tables build/maps/E1M1.cells build/s_doors.csv 300
+python3 tools/gbgame/movecheck.py build/game.gbc build/game.sym build/map/col.bin build/maps/E1M1.cells 4000 1500 -2496
+python3 tools/gbgame/autoplay.py build/game.gbc build/game.sym build/map/col.bin build/maps/E1M1.cells
+python3 tools/gbgame/mkpage.py path/to/wasmboy/dist/core/getWasmBoyWasmCore.umd.js build/game.gbc build/web/index.html
+```
+
+### 5.4 Things (Phase 6, first part)
+
+E1M1's 110 things are now drawn: items, decorations, bodies, and the zombies, which do not move yet. The pictures below are the ROM's own output, from the simulator.
+
+![Things in E1M1 on the GBC](img/gbc-things.png)
+
+**Sprites.** `tools/gbmodel/mkthings.py` reduces each sprite to texels of 2 × 2 map units in 4 colours. Each texel column is stored as runs. The 20 sprites, the thing table and the per-cell lists fill 7.8 KB of one ROM bank.
+
+**Clipping by cell windows instead of drawsegs.** DOOM clips each sprite against every wall segment saved during the frame (§2.5). The portal renderer already has what is needed.
+* When traversal enters a cell, `wClip` over the cell's column window is exactly the part of the screen through which the cell is seen.
+* Each thing is listed in every cell its footprint touches: a disc with the sprite's half width.
+* When a cell is entered, its things are projected once per frame. The cell's window is then merged (as a union) into each thing's own clip window.
+* After the raster, `DrawThings` draws the visible things back to front into the strip buffer. Each is clipped to its window.
+
+There is no per-wall work, and occlusion is exact for a thing inside one cell.
+
+The union can be wrong only where a sprite straddles cells that are also separated by a step. There it may draw over the lip of a lower wall.
+
+**Drawing.** A run's colour sets or clears each bitplane bit of its 2-pixel column, never a mix. So each colour has its own unrolled row writer of 6 bytes per row, entered by a computed jump, and a row costs 10 cycles.
+
+**Correctness.** The model's `Things` class is the spec. `tools/gbmodel/tcheck.py` compares the ROM's final 2bpp strips with it, pixel for pixel: 300 random views and 150 views close to things, all identical.
+
+**Cost** (double-speed M-cycles):
+
+| | random views | views near things |
+|---|---|---|
+| visible things | 4.1 | 5.4 |
+| `DrawThings` | 12 k mean, 101 k max | 21 k mean, 169 k max |
+| projection and window merges, inside `RenderView` | | 20 k mean (1.85 k per projected thing) |
+
+The scripted walk drops from 15.8 to 15.3 fps, and the autopilot still finishes the level. Most of a projection is `VertexAngle` and the texel-row table, at 25 cycles per row.
+
+**Rotations.** Monster sprites carry DOOM's 5 rotation lumps. Projection picks the rotation from the angle between the viewer and the monster's facing, as `R_ProjectSprite` does, and rotations 6–8 are drawn as 4–2 mirrored. The thing table is copied to WRAMX bank 4 at level start, so things can move.
+
+**Pickups.** Things in the player's cell whose centre is within 31 units on both axes disappear if they are pickups. Health and armour bonuses count towards DOOM's items tally, shown on the complete screen ("ITEMS nn/38").
+
+Reproduce with:
+
+```
+python3 tools/gbmodel/tcheck.py build/rtest.gbc build/rtest.sym build/tables build/maps/E1M1.cells build/map/things.bin build/s_doors.csv 300
+python3 tools/gbmodel/tcheck.py build/rtest.gbc build/rtest.sym build/tables build/maps/E1M1.cells build/map/things.bin x 150 near
+```
+
 ---
 
 ## 6. Plan
@@ -450,10 +606,10 @@ python3 tools/gbasm/asm.py gb/demo/demo.asm -I gb/include -I gb/src -I build/tab
 | 0 | This document | Agreed direction ✅ |
 | 1 | **Map compiler** (Python): WAD → E1M1 → convex cells, portals, PVS, colours, ROM blobs | Cells/portals verified visually (SVG dump). Cells and portals done ✅; ROM blobs to do |
 | 2 | **PC reference renderer** (C) using the *exact* GBC algorithms & number formats, with an op-cost counter | Pixel-correct PNGs at 160×96; cycle estimates over thousands of sampled viewpoints (avg / p95 / max). Algorithm and costs done ✅; fixed-point formats to do |
-| 3 | **GBC skeleton** (RGBDS): double-buffered tile framebuffer, HDMA, HUD window, input, timewarp; microbenchmarks of log lookup, column step and strip raster | Runs in an emulator; measured cycles match the model. Microbenchmarks, cost model and double-buffered display done ✅ (§5.2); input, HUD and timewarp to do |
-| 4 | Port the renderer to SM83 asm; profile in an emulator with cycle counters | Walk around E1M1 at the target frame rate |
-| 5 | Movement, collision, doors and lifts (16-bit sim at reduced tic rate) | Can complete E1M1 without monsters |
-| 6 | Things: items and monsters (prescaled silhouettes), weapon sprites, simple AI, sound effects | Playable E1M1 |
+| 3 | **GBC skeleton** (RGBDS): double-buffered tile framebuffer, HDMA, HUD window, input, timewarp; microbenchmarks of log lookup, column step and strip raster | Runs in an emulator; measured cycles match the model. Done ✅ (§5.2, §5.3) |
+| 4 | Port the renderer to SM83 asm; profile in an emulator with cycle counters | Walk around E1M1 at the target frame rate. Walkable, bit-exact against the model, 12.9 fps median (§5.3) ✅; heavy tail still below target |
+| 5 | Movement, collision, doors and lifts (16-bit sim at reduced tic rate) | Can complete E1M1 without monsters ✅ (§5.3: doors and the exit switch; the autopilot finishes in 25 s). The lift is not needed on the route and is still to do |
+| 6 | Things: items and monsters (prescaled silhouettes), weapon sprites, simple AI, sound effects | Playable E1M1. Things are drawn and clipped, bit-exact, and items can be picked up (§5.4); monsters do not move or fight yet |
 | 7 | Polish: CGB palette hues per material, floor shade bands, cheap procedural "textures" (stripes and panels from the wall u-coordinate) | Looks like DOOM, squinting |
 
 Toolchain: RGBDS for the renderer core (cycle-critical), optionally GBDK-2020/SDCC for non-critical game
@@ -496,12 +652,23 @@ fog and dynamic resolution. The assessment stands, with the heavy tail as the ma
 earlier pessimistic estimate: about 17 fps median at 80 columns and 22 fps at 40 columns. At 40 columns with fog, 90 % of views run at 13 fps or better, and the worst view runs at about 7 fps.
 Most of a median frame's cost is now measured rather than guessed. The assessment stands.
 
+*Update after the live port (§5.3):* every cycle is now real. Traversal and range setup cost more than the model assumed.
+The live ROM runs at 12.9 fps median and 4.8 fps at p10, at 80 columns with no fog. It is a smooth, recognisable walk through E1M1, with 60 Hz turning.
+Closing the gap to the §5.2 targets now depends on the heavy-tail work: fog, dynamic resolution and examining fewer pieces.
+
 ### Immediate next steps
 1. ~~Obtain `DOOM1.WAD`.~~ Done. Place it at `wad/DOOM1.WAD` (git-ignored).
 2. ~~Map compiler and real statistics.~~ Done, see §5.1.
 3. ~~Phase 3 microbenchmarks.~~ Done, see §5.2.
-4. Write the range setup in SM83 (end projection, edge steps via log tables) and the cell/portal traversal.
-   These are the last unmeasured pieces of the renderer. Then render E1M1 live on the GBC from the cell data instead of pre-packed span lists.
-5. Implement optimisations 1–3 from §5.1 and re-measure the heavy tail. Also cut raster events: flats in one shade per
-   span rather than distance bands, and 40 columns as the dynamic-resolution floor.
-6. Input, HUD in the window layer, and timewarp turning on the display skeleton.
+4. ~~SM83 traversal and range setup; render E1M1 live.~~ Done, see §5.3.
+5. ~~Input, HUD in the window layer, timewarp turning.~~ Done, see §5.3.
+6. **Heavy tail.** p90 views are 3.4× the median: the courtyard views walk many cells that add few columns.
+   * ~~Fog culling (§3.7).~~ Done, with a governor: p10 rises from 4.8 to 6.1 fps.
+   * Two things were measured and set aside:
+     * Per-viewer-cell back-face sets would skip only about 14 pieces per view, about 2 %. Most back-facing pieces are axis-aligned, and those are already culled by one compare.
+     * Merging portals between sectors that look the same: there are none in E1M1.
+   * What is left is dynamic resolution, at 40 columns (§3.8). By the fitted cost model (cycles ≈ 544·cells + 158·pieces + 250·front-facing + 496·vertices + 1.6–1.9 k·ranges + about 200·columns, R² = 0.999), it would save about 15 % on a median view.
+7. ~~Doors and the exit.~~ Done, see §5.3.
+8. ~~Things: sprites clipped by cell windows, pickups.~~ Done, see §5.4. Next steps:
+   * Monsters that wake, walk and shoot, with a RAM thing table that moves things between cells' lists.
+   * A weapon on OAM sprites.

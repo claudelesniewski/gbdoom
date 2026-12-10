@@ -1,0 +1,207 @@
+"""Things of a map (items, decorations, monsters) as one 16 KB ROM bank for the GBC renderer.
+
+Sprites are the WAD's patches reduced to 2x2-unit texels in 4 colours (0 dark .. 3 light),
+stored per texel column as runs. A thing is listed in every cell its footprint (a disc of
+the sprite's half width) touches, so the renderer can clip it against the windows of those
+cells (gb/src/things.asm, Things in gbrender.py).
+
+Layout (bank-relative addresses, bank mapped at $4000):
+  $4000 per cell: pointer to its thing list (2), $0000 = none
+  $4400 things, 16 bytes: x(2) y(2) floor(2) sprite lightrow facing (256ths of a turn) cell,
+        6 spare (the game copies this table to RAM, where things can move)
+  $4C00 sprites, 8 bytes: texel columns, texel rows, left offset (units), top offset (2,
+        units above the floor), pointer to the column table (2), kind: bit 0 picked up when
+        touched, bit 1 counted in the level's items tally, bit 2 rotates: the next 4 sprites
+        are its rotations 2-5 (DOOM's A2A8, A3A7, A4A6, A5; 6-8 are 4-2 mirrored)
+  $4D00 thing lists: count, thing ids; column tables: per texel column a pointer to its
+        runs: count, then (first texel row, end texel row, colour) per run
+usage: mkthings.py WAD CELLS OUTDIR [PREVIEW.ppm]
+"""
+import math
+import os
+import struct
+import sys
+
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "mapcomp"))
+import wad as wadlib                     # noqa: E402
+from gbrender import World               # noqa: E402
+
+CELLTAB, THINGS, SPRITES, DATA = 0x4000, 0x4400, 0x4C00, 0x4D00
+ROTATIONS = ("A1", "A2A8", "A3A7", "A4A6", "A5")
+
+# doomednum -> sprite lump (first frame); monsters: the lump prefix of their 5 rotations
+SPRITE = {
+    9: "SPOS", 3004: "POSS", 2035: "BAR1A0",
+    2014: "BON1A0", 2015: "BON2A0", 2011: "STIMA0", 2012: "MEDIA0", 2007: "CLIPA0",
+    2008: "SHELA0", 2018: "ARM1A0", 2019: "ARM2A0", 2001: "SHOTA0", 2002: "MGUNA0",
+    2003: "LAUNA0", 2046: "BROKA0", 2048: "AMMOA0", 2049: "SBOXA0",
+    2028: "COLUA0", 48: "ELECA0", 35: "CBRAA0", 24: "POL5A0", 10: "PLAYW0", 12: "PLAYW0",
+    15: "PLAYN0",
+}
+PICKUP = {2014, 2015, 2011, 2012, 2007, 2008, 2018, 2019, 2001, 2002, 2003, 2046, 2048, 2049}
+COUNTED = {2014, 2015}                   # DOOM's "items" tally: the bonuses
+GAIN = 1.7                               # luminance -> colour: sprites are dark, lift them
+
+
+def patch(w, name):
+    d = w.lump_by_name(name)
+    wd, ht, lo, to = struct.unpack_from("<hhhh", d)
+    px = [[None] * wd for _ in range(ht)]
+    for x in range(wd):
+        p = struct.unpack_from("<I", d, 8 + 4 * x)[0]
+        while d[p] != 0xFF:
+            top, n = d[p], d[p + 1]
+            for i in range(n):
+                if top + i < ht:
+                    px[top + i][x] = d[p + 3 + i]
+            p += n + 4
+    return px, lo, to
+
+
+def quantise(px, pal):
+    """2x2 texels: opaque if at least 2 of 4 pixels are; colour from the mean luminance."""
+    ht, wd = len(px), len(px[0])
+    tw, th = (wd + 1) // 2, (ht + 1) // 2
+    tex = [[None] * tw for _ in range(th)]
+    for j in range(th):
+        for k in range(tw):
+            lum = [pal[px[y][x]] for y in (2 * j, 2 * j + 1) for x in (2 * k, 2 * k + 1)
+                   if y < ht and x < wd and px[y][x] is not None]
+            if len(lum) >= 2:
+                tex[j][k] = min(3, int(sum(lum) / len(lum) / 256 * 4 * GAIN))
+    return tex
+
+
+def runs(tex, k):
+    out, j = [], 0
+    while j < len(tex):
+        c = tex[j][k]
+        if c is None:
+            j += 1
+            continue
+        j0 = j
+        while j < len(tex) and tex[j][k] == c:
+            j += 1
+        out.append((j0, j, c))
+    return out
+
+
+def disc_cells(W, x, y, r):
+    """Cells whose polygon is within r of (x, y)."""
+    out = []
+    for c, (_, ps) in enumerate(W.cells):
+        inside, near = True, False
+        for p in ps:
+            ax, ay, bx, by = W.vx[p.va], W.vy[p.va], W.vx[p.vb], W.vy[p.vb]
+            dx, dy = bx - ax, by - ay
+            if dx * (y - ay) - dy * (x - ax) > 0:
+                inside = False
+            L2 = dx * dx + dy * dy
+            t = 0 if L2 == 0 else max(0, min(1, ((x - ax) * dx + (y - ay) * dy) / L2))
+            if math.hypot(ax + t * dx - x, ay + t * dy - y) < r:
+                near = True
+        if inside or near:
+            out.append(c)
+    return out
+
+
+def build(w, m, W):
+    pl = w.lump_by_name("PLAYPAL")
+    pal = [0.299 * pl[3 * i] + 0.587 * pl[3 * i + 1] + 0.114 * pl[3 * i + 2] for i in range(256)]
+    rom = bytearray(0x4000)
+    names, sprites, things = [], [], []
+    for t in m.things:
+        if t.type not in SPRITE or not t.flags & 4 or t.flags & 16:
+            continue
+        name = SPRITE[t.type]
+        if name not in names:
+            kind = (1 if t.type in PICKUP else 0) | (2 if t.type in COUNTED else 0)
+            lumps = [name] if len(name) > 4 else [name + r for r in ROTATIONS]
+            if len(lumps) > 1:
+                kind |= 4                        # rotates: the next 4 sprites are rotations 2-5
+            for k, lump in enumerate(lumps):
+                names.append(name if k == 0 else lump)
+                px, lo, to = patch(w, lump)
+                sprites.append((quantise(px, pal), lo, to, kind if k == 0 else 0))
+        c = W.locate(t.x, t.y)
+        if c < 0:                        # on a cell boundary after rounding: nearest cell
+            c = next(iter(disc_cells(W, t.x, t.y, 2)), -1)
+            if c < 0:
+                print("skipped: outside the map", t)
+                continue
+        sec = W.sectors[W.cells[c][0]]
+        things.append((t.x, t.y, sec[0], names.index(name), min(max(sec[2], 0), 255) >> 3, c,
+                       round(t.angle / 360 * 256) & 0xFF))
+    assert len(things) <= 128 and len(sprites) <= 32
+    ptr = DATA
+    lists = {}
+    for i, (x, y, _, s, _, c, _) in enumerate(things):
+        tex, lo, to, _ = sprites[s]
+        r = max(lo, 2 * len(tex[0]) - lo)
+        for cc in disc_cells(W, x, y, r):
+            lists.setdefault(cc, []).append(i)
+    for c in sorted(lists):
+        struct.pack_into("<H", rom, CELLTAB - 0x4000 + 2 * c, ptr)
+        ids = lists[c]
+        rom[ptr - 0x4000] = len(ids)
+        rom[ptr - 0x4000 + 1:ptr - 0x4000 + 1 + len(ids)] = bytes(ids)
+        ptr += 1 + len(ids)
+    for i, (x, y, fl, s, lr, c, ang) in enumerate(things):
+        struct.pack_into("<hhhBBBB", rom, THINGS - 0x4000 + 16 * i, x, y, fl, s, lr, ang, c)
+    for s, (tex, lo, to, kind) in enumerate(sprites):
+        tw, th = len(tex[0]), len(tex)
+        ctab = ptr
+        ptr += 2 * tw
+        for k in range(tw):
+            struct.pack_into("<H", rom, ctab - 0x4000 + 2 * k, ptr)
+            rs = runs(tex, k)
+            rom[ptr - 0x4000] = len(rs)
+            ptr += 1
+            for r in rs:
+                rom[ptr - 0x4000:ptr - 0x4000 + 3] = bytes(r)
+                ptr += 3
+        struct.pack_into("<BBBhHB", rom, SPRITES - 0x4000 + 8 * s, tw, th, lo, to, ctab, kind)
+    assert ptr <= 0x8000
+    return bytes(rom), ptr, names, sprites, things, lists
+
+
+def preview(sprites, path):
+    """Contact sheet of the quantised sprites, 2x2 pixels per texel (magenta = transparent)."""
+    pal = [(16, 12, 8), (92, 66, 42), (168, 136, 96), (236, 214, 172)]
+    W_, H_ = 400, 200
+    img = [[(255, 0, 255)] * W_ for _ in range(H_)]
+    x0 = y0 = 0
+    rowh = 0
+    for tex, *_ in sprites:
+        tw, th = len(tex[0]) * 2, len(tex) * 2
+        if x0 + tw > W_:
+            x0, y0, rowh = 0, y0 + rowh + 2, 0
+        for j, row in enumerate(tex):
+            for k, c in enumerate(row):
+                if c is not None:
+                    for dy in (0, 1):
+                        for dx in range(2):
+                            if y0 + 2 * j + dy < H_:
+                                img[y0 + 2 * j + dy][x0 + 2 * k + dx] = pal[c]
+        x0 += tw + 2
+        rowh = max(rowh, th)
+    with open(path, "wb") as f:
+        f.write(f"P6\n{W_} {H_}\n255\n".encode())
+        for row in img:
+            f.write(bytes(v for p in row for v in p))
+
+
+if __name__ == "__main__":
+    w = wadlib.Wad(sys.argv[1])
+    m = wadlib.Map(w, "E1M1")
+    W = World(sys.argv[2])
+    rom, end, names, sprites, things, lists = build(w, m, W)
+    os.makedirs(sys.argv[3], exist_ok=True)
+    open(os.path.join(sys.argv[3], "things.bin"), "wb").write(rom[:end - 0x4000])
+    with open(os.path.join(sys.argv[3], "things.inc"), "w") as f:
+        f.write(f"DEF NTHINGS EQU {len(things)}\nDEF NSPRITES EQU {len(sprites)}\n"
+                f"DEF NITEMS EQU {sum(1 for t in things if sprites[t[3]][3] & 2)}\n")
+    if len(sys.argv) > 4:
+        preview(sprites, sys.argv[4])
+    print(f"{len(things)} things, {len(sprites)} sprites, {sum(map(len, lists.values()))} cell entries "
+          f"in {len(lists)} cells; bank used up to ${end:04X}")

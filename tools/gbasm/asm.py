@@ -655,7 +655,7 @@ class Assembler:
             key = (s["region"], s["bank"])
             for a, b in used.get(key, []):
                 if s["org"] < b and a < s["org"] + len(s["data"]) and len(s["data"]):
-                    raise AsmError(f"section {s['name']} overlaps another in {s['region']} bank {s['bank']}")
+                    raise AsmError(f"section {s['name']} ${s['org']:04X}+{len(s['data'])} overlaps ${a:04X}-${b:04X} in {s['region']} bank {s['bank']}")
             used.setdefault(key, []).append((s["org"], s["org"] + len(s["data"])))
             if s["region"] == "ROMX":
                 maxbank = max(maxbank, s["bank"])
