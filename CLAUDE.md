@@ -18,3 +18,10 @@ python3 tools/gbmodel/poseplot.py build/maps/E1M1.cells build/poses.csv docs/img
 ```
 
 The survey takes about 25 minutes on 4 cores. Run it in the background and do not pipe it through `head`.
+
+Then record the round in `docs/optimization-log.md`: one bullet on what changed, and the fps CDF. `fpscdf.py` stores the round in `docs/data/fps-cdf.csv`, prints the table to paste into the log, and redraws `docs/img/gbc-fps-cdf.png`:
+
+```
+python3 tools/gbmodel/fpscdf.py add "N. Short name" build/poses.csv
+python3 tools/gbmodel/fpscdf.py plot
+```
