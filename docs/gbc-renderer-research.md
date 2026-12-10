@@ -518,6 +518,13 @@ The render position is therefore pushed at least 3 units inside the cell. The co
 On its own, this hit its ±24 px clamp during a steady turn. The time from snapshot to display is about 7 VBlanks.
 So each frame is now rendered at a predicted angle: the live angle plus the current turn rate times the last measured latency. With that, steady turns stay close to centred. Select toggles timewarp, to compare.
 
+**Movement prediction.** Walking is predicted the same way. After the real move, `Predict` adds the move held now, continued for the last measured latency at 32/60 tick per VBlank. That is 34 units when walking with the usual latency of 7 VBlanks, capped at 54, the longest real step. If the real move slid along a wall, only that axis is predicted.
+The predicted point is checked with `TryMove`, like a real move, which also finds its cell. `hCell` holds that cell only while `RenderView` runs.
+If the point is blocked, the last predicted view is kept while it is still ahead of the player; otherwise the real position is shown.
+Collision, pickups, doors, the exit and the HUD use only the real position, so the game plays exactly as before. Over 8000 random simulated frames, the old and new `UpdatePlayer` give identical positions, and every view lies inside its cell, at least 3 units from its portals.
+`TryMove` now also reports whether `NudgeView` would move the point; `movecheck.py` checks this flag. Only about 3 % of points need the nudge, so it is usually skipped. That pays for most of the extra `TryMove`: `UpdatePlayer` costs 11.0 k cycles on average instead of 8.6 k.
+Scripted walks run at the same frame rate within noise (15.2 → 15.4 fps on the default `play.py` walk). When the player stops, the view pulls back by the predicted distance, because the frames already rendered ran ahead. There is no warp to hide this, as SCX does for turning.
+
 **Floors and ceilings** are shaded as if at fixed depths, 512 for floors and 128 for ceilings. This replaces a single shared depth, so the floor and the ceiling contrast with each other and with the walls (`LOG_FLOOR_Z`, `LOG_CEIL_Z`).
 
 **Fog culling (§3.7).** A portal whose line lies farther than the fog distance is not entered, so its window stays black.
@@ -710,7 +717,7 @@ Closing the gap to the §5.2 targets now depends on the heavy-tail work: fog, dy
 
 1. **Walk each cell once per frame.** Heavy views make about 3× more cell visits than they enter distinct cells (§5.5). Instead, collect each cell's column windows and walk its pieces once, against the union of the windows.
    Front-to-back order must still hold: a cell can run only after every cell in front of it in any of its windows.
-2. **Latency prediction for movement.** Render the position the player will be at when the frame is shown, as is already done for turning. It is nearly free.
+2. ~~**Latency prediction for movement.**~~ Done, see §5.3. Frames are rendered from where the player will be when shown, checked with `TryMove`. It costs about 2.5 k cycles a frame, and the frame rate is unchanged within noise.
 3. **Walk only the visible arc of a cell.** A cell's pieces form one closed chain, so the ones inside the window are a contiguous arc. Walk outward from the entry portal and stop at the window edges.
 4. **A better fog test.** Test the segment distance, not the infinite line, and test it at internal portals too. Use a per-(cell, octant) table of fog distances to set the budget before rendering, instead of reacting a frame late.
 5. **Prune or merge cells** that add almost nothing to the view. Make portal ranges cheaper: they cost about 1.9 k cycles each, the costliest term in the cost model.

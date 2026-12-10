@@ -1,4 +1,5 @@
-"""Random walks through E1M1 with the game ROM's TryMove, checked against a Python version.
+"""Random walks through E1M1 with the game ROM's TryMove, checked against a Python version
+(also its wNearP flag, which says whether NudgeView would move the point).
 Doors are set open or shut at random every step.
 usage: movecheck.py ROM SYM COL.BIN CELLS STEPS [X Y]   (start position, default the player start)"""
 import os
@@ -86,7 +87,7 @@ rnd = random.Random(5)
 RADIUS, NDOORS, DOORPASS = 16, max(col[4 * c + 1] for c in range(len(W.cells))), 0xB060
 x, y = (int(sys.argv[6]), int(sys.argv[7])) if len(sys.argv) > 7 else (1056, -3616)
 cell = W.locate(x, y)
-moves = blocked = 0
+moves = blocked = nears = 0
 cells = set()
 cyc, ncyc, mind = [], [], 1e9
 for step in range(int(sys.argv[5])):
@@ -105,6 +106,9 @@ for step in range(int(sys.argv[5])):
     if got is None:
         blocked += 1
         continue
+    near = cpu.rd(0xB073)                          # wNearP: would NudgeView move this point?
+    assert near == (nudge(got, nx, ny) != (nx, ny)), (step, nx, ny, got, near)
+    nears += near
     moves += 1
     x, y, cell = nx, ny, got
     cpu.wr(0xB001, x & 0xFF); cpu.wr(0xB002, (x >> 8) & 0xFF)
@@ -123,7 +127,7 @@ for step in range(int(sys.argv[5])):
         ax, ay, bx, by = W.vx[p.va], W.vy[p.va], W.vx[p.vb], W.vy[p.vb]
         assert (bx - ax) * (y - ay) - (by - ay) * (x - ax) <= 0, (x, y, cell)
 cyc.sort()
-print(f"{moves} moves, {blocked} blocked, {len(cells)} cells visited; TryMove mean "
+print(f"{moves} moves ({nears} within NEAR of a portal), {blocked} blocked, {len(cells)} cells visited; TryMove mean "
       f"{sum(cyc) / len(cyc):.0f} max {cyc[-1]} M-cycles; final ({x},{y}) cell {cell}")
 print(f"NudgeView mean {sum(ncyc) / len(ncyc):.0f} max {max(ncyc)} M-cycles; "
       f"closest render position to a portal line {mind:.2f}")
