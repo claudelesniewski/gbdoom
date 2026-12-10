@@ -8,6 +8,55 @@
 
 SECTION "column", ROM0
 
+; A = row of edge \1 (0 top, 1 bottom, 2 back top, 3 back bottom) at the current column.
+; Fast: 8.8 in HRAM (hTopF + 4*\1). Slow (\2 = 1): 16.8 in wSE + 6*\1, saturated to 0..255.
+MACRO EROW
+IF \2
+    ld a, [wSE + 6 * \1 + 2]
+    and a
+    jr z, .mid\@
+    rla
+    sbc a
+    cpl
+    jr .done\@
+.mid\@:
+    ld a, [wSE + 6 * \1 + 1]
+.done\@:
+ELSE
+    ldh a, [hTopF + 4 * \1 + 1]
+ENDC
+ENDM
+
+; Advance edge \1 by one column.
+MACRO ESTEP
+IF \2
+    ld hl, wSE + 6 * \1
+    ld a, [wSE + 6 * \1 + 3]
+    add [hl]
+    ld [hl+], a
+    ld a, [wSE + 6 * \1 + 4]
+    adc [hl]
+    ld [hl+], a
+    ld a, [wSE + 6 * \1 + 5]
+    adc [hl]
+    ld [hl], a
+ELSE
+    STEP88 hTopF + 4 * \1
+ENDC
+ENDM
+
+; Step the 8.8 value at HRAM \1 by the 8.8 step stored right after it.
+MACRO STEP88
+    ld hl, \1
+    ldh a, [\1 + 2]
+    add [hl]
+    ld [hl+], a
+    ldh a, [\1 + 3]
+    adc [hl]
+    ld [hl], a
+ENDM
+
+
 ; Append to the top list of column C/2: row in B, shade in HRAM \1. If the entry above
 ; has the same shade the span just continues. When the column's slots are full the
 ; entry is dropped (the span above extends down). Destroys A, HL.
@@ -61,17 +110,17 @@ MACRO BOT_EMIT
 .done\@:
 ENDM
 
-; Solid wall over columns hX .. hXEnd-1.
-; hTopF/hBotF: 8.8 rows (biased) of the ceiling and floor edges at the first column,
-; hTopS/hBotS: per-column steps; hShadeC/W/F: shades.
-DrawWall::
+; Solid wall over columns hX .. hXEnd-1 (\1 = slow: 24-bit edges in wSE).
+; Edges: rows (8.8 fast / 16.8 slow, biased) of the ceiling and floor edges at the first
+; column plus per-column steps; hShadeC/W/F: shades.
+MACRO WALL_LOOP
     ldh a, [hXEnd]
     add a
     ldh [hXEnd2], a
     ldh a, [hX]
     add a
     ld c, a                 ; C = 2x
-.col:
+.col\@:
     ld h, HIGH(wClip)
     ld l, c
     ld a, [hl+]
@@ -79,91 +128,84 @@ DrawWall::
     ld e, [hl]              ; E = b
     ld a, e
     cp d
-    jp c, .next             ; column already closed
+    jp c, .next\@             ; column already closed
     ; yc = clamp(topF, t, b+1)
-    ldh a, [hTopF+1]
+    EROW 0, \1
     cp d
-    jr nc, .yc_lo_ok
+    jr nc, .yc_lo_ok\@
     ld a, d
-.yc_lo_ok:
+.yc_lo_ok\@:
     ld b, a
     ld a, e
     inc a
     cp b
-    jr nc, .yc_hi_ok
+    jr nc, .yc_hi_ok\@
     ld b, a
-.yc_hi_ok:
+.yc_hi_ok\@:
     ld a, b
     ldh [hYC], a
     ; yf = clamp(botF, t-1, b)
-    ldh a, [hBotF+1]
+    EROW 1, \1
     cp e
-    jr c, .yf_hi_ok
+    jr c, .yf_hi_ok\@
     ld a, e
-.yf_hi_ok:
+.yf_hi_ok\@:
     ld b, a
     ld a, d
     dec a
     cp b
-    jr c, .yf_lo_ok
+    jr c, .yf_lo_ok\@
     ld b, a
-.yf_lo_ok:
+.yf_lo_ok\@:
     ld a, b
     ldh [hYF], a
     ; ceiling span [t, yc-1]
     ldh a, [hYC]
     cp d
-    jr z, .noceil
+    jr z, .noceil\@
     ld b, d
     TOP_EMIT hShadeC
-.noceil:
+.noceil\@:
     ; wall span [yc, yf]
     ldh a, [hYF]
     ld b, a
     ldh a, [hYC]
     dec a
     cp b
-    jr nc, .nowall          ; yc-1 >= yf  <=>  yc > yf
+    jr nc, .nowall\@          ; yc-1 >= yf  <=>  yc > yf
     inc a
     ld b, a
     TOP_EMIT hShadeW
-.nowall:
+.nowall\@:
     ; floor span [yf+1, b]
     ldh a, [hYF]
     cp e
-    jr z, .nofloor
+    jr z, .nofloor\@
     inc a
     ld b, a
     BOT_EMIT hShadeF
-.nofloor:
+.nofloor\@:
     ; close the column
     ld h, HIGH(wClip)
     ld l, c
     ld [hl], $FF
     inc l
     ld [hl], 0
-.next:
-    ; step the edges
-    ld hl, hTopF
-    ldh a, [hTopS]
-    add [hl]
-    ld [hl+], a
-    ldh a, [hTopS+1]
-    adc [hl]
-    ld [hl], a
-    ld hl, hBotF
-    ldh a, [hBotS]
-    add [hl]
-    ld [hl+], a
-    ldh a, [hBotS+1]
-    adc [hl]
-    ld [hl], a
+.next\@:
+    ESTEP 0, \1
+    ESTEP 1, \1
     inc c
     inc c
     ldh a, [hXEnd2]
     cp c
-    jp nz, .col
+    jp nz, .col\@
     ret
+ENDM
+
+DrawWall::
+    WALL_LOOP 0
+DrawWallS::
+    WALL_LOOP 1
 
 ; Reset clip windows and span lists for a new frame.
 ClearColumns::
@@ -187,16 +229,6 @@ ClearColumns::
     jr nz, .p
     ret
 
-; Step the 8.8 value at HRAM \1 by the 8.8 step stored right after it.
-MACRO STEP88
-    ld hl, \1
-    ldh a, [\1 + 2]
-    add [hl]
-    ld [hl+], a
-    ldh a, [\1 + 3]
-    adc [hl]
-    ld [hl], a
-ENDM
 
 ; Portal column loop body, specialised by \1 = has upper wall, \2 = has lower wall.
 ; As DrawWall, plus the back sector's edges (hBTopF/hBBotF, steps hBTopS/hBBotS stored
@@ -221,7 +253,7 @@ MACRO PORTAL_LOOP
     cp d
     jp c, .next\@
     ; yc = clamp(topF, t, b+1)
-    ldh a, [hTopF+1]
+    EROW 0, \3
     cp d
     jr nc, .a\@
     ld a, d
@@ -236,7 +268,7 @@ MACRO PORTAL_LOOP
     ld a, b
     ldh [hYC], a
     ; yf = clamp(botF, t-1, b)
-    ldh a, [hBotF+1]
+    EROW 1, \3
     cp e
     jr c, .c\@
     ld a, e
@@ -271,7 +303,7 @@ MACRO PORTAL_LOOP
     ld e, a
 IF \1
     ; ybc = clamp(btopF, nt, nb+1); upper wall [nt, ybc-1]
-    ldh a, [hBTopF+1]
+    EROW 2, \3
     cp d
     jr nc, .e\@
     ld a, d
@@ -293,7 +325,7 @@ IF \1
 ENDC
 IF \2
     ; ybf = clamp(bbotF, nt-1, nb); lower wall [ybf+1, nb]
-    ldh a, [hBBotF+1]
+    EROW 3, \3
     cp e
     jr c, .g\@
     ld a, e
@@ -330,13 +362,13 @@ ENDC
     ld a, c
     ldh [hFirst], a
 .next\@:
-    STEP88 hTopF
-    STEP88 hBotF
+    ESTEP 0, \3
+    ESTEP 1, \3
 IF \1
-    STEP88 hBTopF
+    ESTEP 2, \3
 ENDC
 IF \2
-    STEP88 hBBotF
+    ESTEP 3, \3
 ENDC
     inc c
     inc c
@@ -347,10 +379,18 @@ ENDC
 ENDM
 
 DrawPortal::                ; no upper or lower wall
-    PORTAL_LOOP 0, 0
+    PORTAL_LOOP 0, 0, 0
 DrawPortalU::               ; upper wall only
-    PORTAL_LOOP 1, 0
+    PORTAL_LOOP 1, 0, 0
 DrawPortalL::               ; lower wall only
-    PORTAL_LOOP 0, 1
+    PORTAL_LOOP 0, 1, 0
 DrawPortalUL::              ; both
-    PORTAL_LOOP 1, 1
+    PORTAL_LOOP 1, 1, 0
+DrawPortalS::               ; slow (24-bit edge) variants
+    PORTAL_LOOP 0, 0, 1
+DrawPortalUS::
+    PORTAL_LOOP 1, 0, 1
+DrawPortalLS::
+    PORTAL_LOOP 0, 1, 1
+DrawPortalULS::
+    PORTAL_LOOP 1, 1, 1

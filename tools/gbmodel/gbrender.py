@@ -1,0 +1,401 @@
+"""Bit-exact Python model of the GBC renderer.
+
+Everything here uses the integer formats and ROM tables of the SM83 code, so the asm
+routines can be checked against it exactly (span lists, clip windows, output pixels).
+tools/refrender/ref.c stays the floating-point oracle for the geometry.
+
+Conventions
+  world      16-bit signed integer map units (cell vertices rounded to integers)
+  angles     BAM, 65536 = 360 degrees, counter-clockwise, 0 = east
+  logs       5.11 fixed point: round(log2(v) * 2048)
+  rows       biased by +64 so rows -64..191 fit a byte; screen rows 0..95 -> 64..159
+  edges      16.8 fixed point (biased rows * 256), clamped per column to 0..255
+  columns    80 render columns of 2 pixels; column x has centre x + 0.5
+"""
+import math
+import os
+
+YBIAS, NROWS, NCOLS, NE = 64, 96, 80, 13
+EYE = 41
+L80 = round(math.log2(80) * 2048)
+L40 = round(math.log2(40) * 2048)
+LOG_FLAT_Z = 8 * 2048            # flats are shaded as if at depth 256
+LOG100 = round(math.log2(100) * 2048)
+VCAP, SCAP = 0x200000, 0x10000   # edge offset and per-column step limits (16.8)
+LOGC_MIN = -16384                # line distances below 1/256 unit are clamped
+MAXDEPTH = 28                    # recursion limit (stack space on the GBC)
+
+
+def satadd(B, L):
+    """Saturating add of a signed log L to a biased (L + $8000) unsigned 16-bit log B."""
+    return min(B + L, 0xFFFF) if L >= 0 else max(B + L, 0)
+
+
+def s16(v):
+    v &= 0xFFFF
+    return v - 0x10000 if v & 0x8000 else v
+
+
+class Tables:
+    def __init__(self, d):
+        def tab(name, signed=False):
+            lo = open(os.path.join(d, f"{name}_lo.bin"), "rb").read()
+            hi = open(os.path.join(d, f"{name}_hi.bin"), "rb").read()
+            v = [a | (b << 8) for a, b in zip(lo, hi)]
+            return [s16(x) for x in v] if signed else v
+        self.log = tab("log")
+        self.exp88 = tab("exp88")
+        self.atan = tab("atan")
+        self.ldist = tab("ldist")
+        self.tan88 = tab("tan88")
+        self.logsinq = tab("logsinq", True)
+        cp = open(os.path.join(d, "colpsi.bin"), "rb").read()
+        self.psi = [s16(cp[4 * x] | cp[4 * x + 1] << 8) for x in range(NCOLS)]
+        self.lcpsi = [s16(cp[4 * x + 2] | cp[4 * x + 3] << 8) for x in range(NCOLS)]
+        self.shadetab = open(os.path.join(d, "shadetab.bin"), "rb").read()
+
+    def logsin(self, a):
+        """(log2|sin a| * 2048, sign) for a 16-bit BAM angle."""
+        a &= 0xFFFF
+        sign = 1
+        if a >= 0x8000:
+            a -= 0x8000
+            sign = -1
+        if a == 0:
+            return -32768, 0
+        if a > 0x4000:
+            a = 0x8000 - a
+        return self.logsinq[min(a, 0x3FFF)], sign
+
+    def logcos(self, a):
+        return self.logsin(a + 0x4000)
+
+    def exp24(self, B):
+        """2^((B - $8000)/2048) as 16.8 fixed point for a biased log B, capped at $7FFFFF."""
+        v = self.exp88[B] if B < 0xC000 else self.exp88[B - 0x4000] << 8
+        return min(v, 0x7FFFFF)
+
+    def shade(self, light, bucket):
+        return self.shadetab[(min(max(light, 0), 255) >> 3) * 256 + bucket]
+
+    def vertex_angle(self, px, py, vx, vy):
+        """Mirror of gb/src/vertex.asm VertexAngle: (theta BAM, log2 dist 5.11) or None."""
+        dx, dy = s16(vx - px), s16(vy - py)
+        oct_ = 0
+        if dx < 0:
+            dx, oct_ = -dx, oct_ | 1
+        if dy < 0:
+            dy, oct_ = -dy, oct_ | 2
+        big, small = dx, dy
+        if dx < dy:
+            big, small, oct_ = dy, dx, oct_ | 4
+        big &= 0xFFFF
+        small &= 0xFFFF
+        if big == 0:
+            return None
+        lb = self.log[big]
+        if small == 0:
+            t, ld = 0, lb
+        else:
+            idx = (lb - self.log[small]) & 0xFFFF
+            if idx & 0x8000:
+                idx = 0x7FFF
+            ld = (lb + self.ldist[idx]) & 0xFFFF
+            t = self.atan[idx]
+        if oct_ & 4:
+            t = (0x4000 - t) & 0xFFFF
+        if oct_ & 1:
+            t = (0x8000 - t) & 0xFFFF
+        if oct_ & 2:
+            t = (-t) & 0xFFFF
+        return t, ld
+
+    def screen_x(self, a):
+        """8.8 screen x of a view-relative angle a in [-8192, 8192]."""
+        return 0 if a >= 8192 else self.tan88[a + 8192]
+
+
+class Piece:
+    __slots__ = ("va", "vb", "phi", "kind", "nbr", "back", "isseg", "axis")
+
+
+class World:
+    def __init__(self, path, doors=True):
+        lines = open(path).read().split("\n")
+        it = iter(lines)
+        n = int(next(it).split()[1])
+        self.sectors = [list(map(int, next(it).split())) for _ in range(n)]  # floor ceil light sky fmat cmat
+        nc = int(next(it).split()[1])
+        self.vx, self.vy, vid = [], [], {}
+        self.cells = []                          # (sector, [pieces])
+        for _ in range(nc):
+            _, sec, np_ = next(it).split()
+            ps = []
+            for _ in range(int(np_)):
+                f = next(it).split()
+                ax, ay, bx, by = (round(float(v)) for v in f[:4])
+                p = Piece()
+                for attr, (x, y) in (("va", (ax, ay)), ("vb", (bx, by))):
+                    if (x, y) not in vid:
+                        vid[(x, y)] = len(self.vx)
+                        self.vx.append(x)
+                        self.vy.append(y)
+                    setattr(p, attr, vid[(x, y)])
+                p.phi = round(math.atan2(by - ay, bx - ax) / (2 * math.pi) * 65536) & 0xFFFF
+                p.kind, p.nbr, front, p.back, p.isseg = int(f[4]), int(f[5]), int(f[6]), int(f[7]), int(f[8])
+                p.axis = 16 if ax == bx else (-16 if ay == by else 0)
+                ps.append(p)
+            self.cells.append((int(sec), ps))
+        if doors:
+            self.open_doors()
+
+    def open_doors(self):
+        for s, sec in enumerate(self.sectors):
+            if sec[1] > sec[0]:
+                continue
+            lowest = None
+            for cs, ps in self.cells:
+                if cs != s:
+                    continue
+                for p in ps:
+                    if p.kind == 1 and p.back != s:
+                        c = self.sectors[p.back][1]
+                        lowest = c if lowest is None else min(lowest, c)
+            if lowest is not None:
+                sec[1] = lowest - 4
+
+    def locate(self, x, y):
+        for c, (_, ps) in enumerate(self.cells):
+            if all((self.vx[p.vb] - self.vx[p.va]) * (y - self.vy[p.va])
+                   - (self.vy[p.vb] - self.vy[p.va]) * (x - self.vx[p.va]) <= 0 for p in ps):
+                return c
+        return -1
+
+
+class Frame:
+    """Per-column span lists and clip windows, with the exact append rules of column.asm."""
+    def __init__(self):
+        self.top = [[] for _ in range(NCOLS)]    # [row, shade] in append order (downwards)
+        self.bot = [[] for _ in range(NCOLS)]    # [row, shade] in append order (upwards)
+        self.clip = [[YBIAS, YBIAS + NROWS - 1] for _ in range(NCOLS)]
+
+    def top_emit(self, x, row, sh):
+        t, b = self.top[x], self.bot[x]
+        if len(t) + len(b) >= NE or (t and t[-1][1] == sh):
+            return
+        t.append([row, sh])
+
+    def bot_emit(self, x, row, sh):
+        t, b = self.top[x], self.bot[x]
+        if len(t) + len(b) >= NE:
+            return
+        if b and b[-1][1] == sh:
+            b[-1][0] = row
+        else:
+            b.append([row, sh])
+
+    def image(self):
+        img = [[None] * NCOLS for _ in range(NROWS)]
+        for x in range(NCOLS):
+            end = YBIAS + NROWS
+            for row, sh in self.bot[x] + self.top[x][::-1]:
+                for r in range(max(row, YBIAS), end):
+                    img[r - YBIAS][x] = sh
+                end = min(end, row)
+        return img
+
+
+def edge_row(e, i):
+    start, step = e
+    return min(max((start + i * step) >> 8, 0), 255)
+
+
+class Renderer:
+    def __init__(self, tables, world):
+        self.T, self.W = tables, world
+
+    # ---- column loops (mirror of DrawWall / DrawPortal*)
+    def draw_wall(self, f, x1, x2, top, bot, sc, sw, sf):
+        for i, x in enumerate(range(x1, x2)):
+            t, b = f.clip[x]
+            if b < t:
+                continue
+            yc = min(max(edge_row(top, i), t), b + 1)
+            yf = max(min(edge_row(bot, i), b), t - 1)
+            if yc != t:
+                f.top_emit(x, t, sc)
+            if yc <= yf:
+                f.top_emit(x, yc, sw)
+            if yf != b:
+                f.bot_emit(x, yf + 1, sf)
+            f.clip[x] = [0xFF, 0]
+
+    def draw_portal(self, f, x1, x2, top, bot, btop, bbot, sc, sw, sf):
+        first = last = None
+        for i, x in enumerate(range(x1, x2)):
+            t, b = f.clip[x]
+            if b < t:
+                continue
+            yc = min(max(edge_row(top, i), t), b + 1)
+            yf = max(min(edge_row(bot, i), b), t - 1)
+            if yc != t:
+                f.top_emit(x, t, sc)
+            if yf != b:
+                f.bot_emit(x, yf + 1, sf)
+            nt, nb = yc, yf
+            if btop is not None:
+                ybc = min(max(edge_row(btop, i), nt), nb + 1)
+                if ybc != nt:
+                    f.top_emit(x, nt, sw)
+                    nt = ybc
+            if bbot is not None:
+                ybf = max(min(edge_row(bbot, i), nb), nt - 1)
+                if ybf != nb:
+                    f.bot_emit(x, ybf + 1, sw)
+                    nb = ybf
+            f.clip[x] = [nt, nb]
+            if nt <= nb:
+                first = x if first is None else first
+                last = x
+        return first, last
+
+    # ---- range setup (mirrors the saturating log arithmetic of render.asm)
+    def edge(self, h, BA1, s1, BA2, s2, top):
+        """16.8 biased edge (start at the range's first column, step) for height h."""
+        rnd = 255 if top else 0
+        if h == 0:
+            return ((48 + YBIAS) * 256 + rnd, 0)
+        sh = 1 if h > 0 else -1
+        lh = self.T.log[abs(h)]
+        v = min(self.T.exp24(satadd(BA1, lh)), VCAP) if s1 else 0
+        st = min(self.T.exp24(satadd(BA2, lh)), SCAP) if s2 else 0
+        return ((48 + YBIAS) * 256 - sh * s1 * v + rnd, sh * s2 * st)
+
+    def render(self, px, py, view, cell=None):
+        T, W = self.T, self.W
+        self.px, self.py, self.view = px, py, view & 0xFFFF
+        if cell is None:
+            cell = W.locate(px, py)
+        self.eye = W.sectors[W.cells[cell][0]][0] + EYE
+        self.vcache = {}
+        self.stats = dict(cells=0, pieces=0, front=0, verts=0, ranges_wall=0, ranges_portal=0,
+                          ranges_implicit=0, cols_wall=0, cols_portal=0, recursions=0, maxdepth=0)
+        f = Frame()
+        self.cell_(f, cell, 0, NCOLS, 0)
+        for x in range(NCOLS):                       # holes (should not happen): fill black
+            t, b = f.clip[x]
+            if t <= b:
+                f.top_emit(x, t, 0)
+                f.clip[x] = [0xFF, 0]
+        self.frame = f
+        return f
+
+    def vert(self, v):
+        if v not in self.vcache:
+            self.stats["verts"] += 1
+            self.vcache[v] = self.T.vertex_angle(self.px, self.py, self.W.vx[v], self.W.vy[v])
+        return self.vcache[v]
+
+    def cell_(self, f, c, xl, xr, depth):
+        T, W, st = self.T, self.W, self.stats
+        st["cells"] += 1
+        st["maxdepth"] = max(st["maxdepth"], depth)
+        sec_i, pieces = W.cells[c]
+        F = W.sectors[sec_i]
+        for p in pieces:
+            st["pieces"] += 1
+            A, B = self.vert(p.va), self.vert(p.vb)
+            if A is None or B is None:
+                continue
+            d = s16(A[0] - B[0])                     # angle swept from b (right) to a (left)
+            if d <= 0:
+                continue                             # back-facing (or edge-on)
+            st["front"] += 1
+            r = s16(B[0] - self.view)
+            e = r + d
+            if r >= 0 and e >= 65536 - 8192:
+                r -= 65536
+                e -= 65536
+            lo, hi = max(r, -8192), min(e, 8192)
+            if lo >= hi:
+                continue
+            c1 = (T.screen_x(hi) + 127) >> 8
+            c2 = (T.screen_x(lo) + 127) >> 8
+            c1, c2 = max(c1, xl), min(c2, xr)
+            if c1 >= c2:
+                continue
+            Bs = W.sectors[p.back] if p.kind == 1 else None
+            if Bs is not None and not p.isseg and p.back == sec_i:
+                st["ranges_implicit"] += 1
+                if depth + 1 < MAXDEPTH:
+                    st["recursions"] += 1
+                    self.cell_(f, p.nbr, c1, c2, depth + 1)
+                continue
+            # line distance and orientation
+            ls, sg = T.logsin(A[0] - p.phi)
+            if not sg:
+                continue
+            logc = max(s16(A[1] + ls), LOGC_MIN)
+            logK0 = L80 - logc
+            gamma = (self.view - p.phi) & 0xFFFF
+            Ls1, s1 = T.logsin(gamma - T.psi[c1])
+            BA1 = satadd(satadd(satadd(0x8000, logK0), Ls1), -T.lcpsi[c1])
+            logcg, s2 = T.logcos(gamma)
+            BA2 = satadd(satadd(satadd(0x8000, logK0), logcg), -L40)
+            fceil = F[1]
+            if Bs is not None and F[3] and Bs[3]:
+                fceil = Bs[1]
+            # wall shade from the depth at the middle column
+            xm = (c1 + c2) >> 1
+            lsm, sm = T.logsin(gamma - T.psi[xm])
+            if sm:
+                Bz = satadd(satadd(satadd(0x8000, logc), -lsm), T.lcpsi[xm])
+                bucket = 0 if Bz < 0x8000 else (Bz - 0x8000) >> 7
+            else:
+                bucket = 255
+            sw = T.shade(F[2] + p.axis, bucket)
+            sc = 5 if F[3] else T.shade(F[2], LOG_FLAT_Z >> 7)
+            sf = T.shade(F[2] + (48 if F[4] == 1 else 0), LOG_FLAT_Z >> 7)
+            top = self.edge(fceil - self.eye, BA1, s1, BA2, s2, True)
+            bot = self.edge(F[0] - self.eye, BA1, s1, BA2, s2, False)
+            if Bs is None:
+                st["ranges_wall"] += 1
+                st["cols_wall"] += c2 - c1
+                self.draw_wall(f, c1, c2, top, bot, sc, sw, sf)
+                continue
+            st["ranges_portal"] += 1
+            st["cols_portal"] += c2 - c1
+            btop = self.edge(Bs[1] - self.eye, BA1, s1, BA2, s2, True) if Bs[1] < fceil else None
+            bbot = self.edge(Bs[0] - self.eye, BA1, s1, BA2, s2, False) if Bs[0] > F[0] else None
+            if Bs[1] <= Bs[0]:                       # closed door: the back is never visible
+                btop = ((48 + YBIAS) * 256, 0) if btop is None else btop
+                bbot = (-(1 << 20), 0)
+            first, last = self.draw_portal(f, c1, c2, top, bot, btop, bbot, sc, sw, sf)
+            if first is not None and depth + 1 < MAXDEPTH:
+                st["recursions"] += 1
+                self.cell_(f, p.nbr, first, last + 1, depth + 1)
+
+
+def write_ppm(img, path):
+    pal = [(16, 12, 8), (92, 66, 42), (168, 136, 96), (236, 214, 172)]
+    with open(path, "wb") as fo:
+        fo.write(b"P6\n160 96\n255\n")
+        for y in range(NROWS):
+            for X in range(160):
+                v = img[y][X // 2]
+                if v is None:
+                    fo.write(bytes((255, 0, 255)))
+                    continue
+                idx = ((v >> 1) + ((X + y) & 1)) if v & 1 else v >> 1
+                fo.write(bytes(pal[idx]))
+
+
+if __name__ == "__main__":
+    import sys
+    T = Tables(sys.argv[1])
+    W = World(sys.argv[2])
+    x, y, a = float(sys.argv[3]), float(sys.argv[4]), float(sys.argv[5])
+    R = Renderer(T, W)
+    f = R.render(round(x), round(y), round(a / 360 * 65536))
+    write_ppm(f.image(), sys.argv[6])
+    print(R.stats)

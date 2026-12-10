@@ -130,8 +130,20 @@ static int shade(int light, double z, int bonus) {
     int s = (int)(e * 7 / 256.0);
     return s > 6 ? 6 : s;
 }
+/* -gbshade: the GBC renderer's quantised shading (tools/gbtables shadetab): walls take one
+   shade per range from the depth at its middle column, flats one shade per sector. */
+static int gbshade;
+static int gb_shade(int light, double z) {
+    if (light < 0) light = 0;
+    if (light > 255) light = 255;
+    int b = (int)floor(log2(z) * 2048) >> 7;
+    if (b < 0) b = 0;
+    if (b > 255) b = 255;
+    return shade((light >> 3) * 8 + 4, pow(2, (b * 128 + 64) / 2048.0), 0);
+}
 static int flat_shade(const Sector *s, int row, int ceiling) {
     if (ceiling && s->sky) return 5;
+    if (gbshade) return gb_shade(s->light + (s->fmat == 1 && !ceiling ? 48 : 0), 256);
     double h = ceiling ? (s->ceil - eye) : (eye - s->floor);
     double dy = ceiling ? (CY - (row + 0.5)) : ((row + 0.5) - CY);
     double z = dy > 0.01 ? h * FY / dy : 1e4;
@@ -212,6 +224,11 @@ static void render_cell(int c, int xl, int xr, int depth) {
             int yct = (int)ceil(CY - (fceil - eye) * FY * iz);     /* first row of wall below ceiling */
             int yfb = (int)floor(CY - (F->floor - eye) * FY * iz); /* last row of wall above floor */
             int wallshade = shade(F->light, 1.0 / iz, axis);
+            if (gbshade) {
+                int xm = (c1 + c2) / 2;
+                double um = dsx > 1e-9 ? ((xm + 0.5) - sxa) / dsx : 0;
+                wallshade = gb_shade(F->light + axis, 1.0 / (iza + um * (izb - iza)));
+            }
             if (yct > t) put_flat(x, t, (yct - 1 < b ? yct - 1 : b), F, 1);
             if (yfb < b) put_flat(x, (yfb + 1 > t ? yfb + 1 : t), b, F, 0);
             int nt = yct > t ? yct : t, nb = yfb < b ? yfb : b;
@@ -378,6 +395,7 @@ int main(int argc, char **argv) {
     load(argv[1]);
     for (int i = 3; i < argc; i++) {
         if (!strcmp(argv[i], "-doors")) open_doors();
+        if (!strcmp(argv[i], "-gbshade")) gbshade = 1;
         if (!strcmp(argv[i], "-fog") && i + 1 < argc) fog = atof(argv[++i]);
         if (!strcmp(argv[i], "-cols") && i + 1 < argc) W = atoi(argv[++i]);
     }

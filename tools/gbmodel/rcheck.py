@@ -1,0 +1,66 @@
+"""Run RenderView of build/rtest.gbc in the simulator and compare its span lists with the model.
+usage: rcheck.py ROM SYM TABLES CELLS SAMPLES.csv N"""
+import csv
+import os
+import statistics
+import sys
+
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "gbasm"))
+from sm83 import SM83, load_sym          # noqa: E402
+from gbrender import Tables, World, Renderer, NE, NCOLS   # noqa: E402
+
+LP0, WPTR, WCLIP = 0xC1, 0xCE00, 0xC000
+
+
+def lists(cpu, x):
+    bot, top = cpu.rd(WPTR + 2 * x), cpu.rd(WPTR + 2 * x + 1)
+    b = [[cpu.rd(p * 256 + 2 * x), cpu.rd(p * 256 + 2 * x + 1)] for p in range(LP0, bot)]
+    t = [[cpu.rd(p * 256 + 2 * x), cpu.rd(p * 256 + 2 * x + 1)] for p in range(LP0 + NE - 1, top - 1, -1)]
+    return t, b
+
+
+def main():
+    rom = open(sys.argv[1], "rb").read()
+    sym = load_sym(sys.argv[2])
+    T, W = Tables(sys.argv[3]), World(sys.argv[4])
+    R = Renderer(T, W)
+    rows = list(csv.DictReader(open(sys.argv[5])))[:int(sys.argv[6])]
+    cpu = SM83(rom, sym)
+    cyc, bad = [], 0
+    for i, r in enumerate(rows):
+        x, y = round(float(r["x"])), round(float(r["y"]))
+        ang = round(float(r["ang"]) / 360 * 65536) & 0xFFFF
+        cell = W.locate(x, y)
+        if cell < 0:
+            continue
+        f = R.render(x, y, ang, cell)
+        cpu.sp = 0xD000
+        cpu.wram_bank = 1
+        cpu.wr16(sym["hPX"], x & 0xFFFF)
+        cpu.wr16(sym["hPY"], y & 0xFFFF)
+        cpu.wr16(sym["hViewAngle"], ang)
+        cpu.wr(sym["hCell"], cell)
+        try:
+            c = cpu.call("RenderView", max_cycles=3_000_000)
+        except RuntimeError as e:
+            print(f"view {i} ({x},{y},{ang}): {e}")
+            bad += 1
+            continue
+        cyc.append(c)
+        diff = [col for col in range(NCOLS) if lists(cpu, col) != (f.top[col], f.bot[col])]
+        if diff:
+            bad += 1
+            if bad <= 5:
+                col = diff[0]
+                print(f"view {i} ({x},{y},{ang}) cell {cell}: {len(diff)} columns differ, e.g. {col}:")
+                print("   gb   ", lists(cpu, col))
+                print("   model", (f.top[col], f.bot[col]))
+    n = len(cyc)
+    print(f"{len(rows)} views, {bad} differ")
+    if cyc:
+        cyc.sort()
+        print(f"RenderView M-cycles: mean {statistics.mean(cyc):.0f} p50 {cyc[n // 2]} "
+              f"p90 {cyc[int(n * .9)]} max {cyc[-1]}  (= {2097152 / statistics.mean(cyc):.1f} fps traversal only)")
+
+
+main()

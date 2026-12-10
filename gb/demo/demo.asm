@@ -12,7 +12,7 @@ INCLUDE "hardware.inc"
 INCLUDE "layout.inc"
 
 DEF FRAMEBANK EQU 45
-DEF wTicks    EQU $C0A0      ; per view: raster time in timer ticks (256 M-cycles each)
+DEF wTicks    EQU wMisc      ; per view: raster time in timer ticks (256 M-cycles each)
 DEF HUDTILE   EQU 240
 
 MACRO RGB

@@ -42,3 +42,16 @@ SECTION "logcos_lo", ROMX[$4000], BANK[LOGCOS_LO]
     INCBIN "logcos_lo.bin"
 SECTION "logcos_hi", ROMX[$4000], BANK[LOGCOS_HI]
     INCBIN "logcos_hi.bin"
+DEF LOGSINQ_LO EQU 47
+DEF LOGSINQ_HI EQU 48
+DEF SHADEBANK  EQU 49
+SECTION "logsinq_lo", ROMX[$4000], BANK[LOGSINQ_LO]
+    INCBIN "logsinq_lo.bin"
+SECTION "logsinq_hi", ROMX[$4000], BANK[LOGSINQ_HI]
+    INCBIN "logsinq_hi.bin"
+SECTION "shadetab", ROMX[$4000], BANK[SHADEBANK]
+ShadeTab:
+    INCBIN "shadetab.bin"
+SECTION "colpsi", ROM0
+ColPsi::                    ; per column: psi (BAM, 2 bytes), log2(cos psi) (2 bytes)
+    INCBIN "colpsi.bin"

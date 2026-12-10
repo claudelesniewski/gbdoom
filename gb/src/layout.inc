@@ -14,3 +14,6 @@ DEF wStrips   EQU $D000   ; WRAMX bank 1: 20 strips x 192 bytes of 2bpp tile dat
 DEF YBIAS     EQU 64      ; rows are stored +64 so that rows -64..191 are unsigned
 DEF NCOLS     EQU 80
 DEF NROWS     EQU 96
+DEF wSE       EQU $C0A0   ; slow-path edges: 4 x (16.8 start, 16.8 step), 24 bytes
+DEF wRange    EQU $C0B8   ; range-setup temporaries, up to $C0FF
+DEF wMisc     EQU $CEA0   ; $CEA0-$CEBF free for demos; stack grows down from $D000 to $CEC0

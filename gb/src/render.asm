@@ -1,0 +1,1120 @@
+; Cell/portal traversal and range setup: from the player's view to per-column span lists.
+;
+; Bit-exact with tools/gbmodel/gbrender.py (Renderer.render). All products and quotients
+; are additions of logarithms from ROM tables; log sums are kept "biased" (L + $8000,
+; unsigned) and saturate instead of overflowing.
+;
+; Memory: map data in ROM bank MAPBANK (tools/gbmodel/mkmap.py); vertex cache in WRAMX
+; bank 2 (selected while traversing); span lists and clip windows in WRAM0.
+INCLUDE "consts.inc"
+
+DEF MAPBANK   EQU 46
+DEF MAXDEPTH  EQU 28
+DEF EYE       EQU 41
+DEF VXL       EQU $40           ; map bank pages: vertex x low/high, y low/high (+0..2 by id)
+DEF VXH       EQU $43
+DEF VYL       EQU $46
+DEF VYH       EQU $49
+DEF SECTORS   EQU $4C00
+DEF CELLS     EQU $4F00
+DEF wVStamp   EQU $D000         ; vertex cache pages: +0 stamp, +3 theta lo, +6 theta hi,
+                                ; +9 log dist lo, +12 log dist hi ($80 = degenerate)
+
+; WRAM0 range-setup temporaries
+DEF wTA    EQU wRange + 0       ; theta of vertex a
+DEF wLA    EQU wRange + 2       ; log distance of vertex a
+DEF wC1    EQU wRange + 4
+DEF wC2    EQU wRange + 5
+DEF wLogc  EQU wRange + 6       ; log of the line's distance from the viewer
+DEF wK0b   EQU wRange + 8       ; biased log(80 / c)
+DEF wGam   EQU wRange + 10      ; view - phi
+DEF wBA1   EQU wRange + 12      ; biased log(80/c * sin(gam - psi1) / cos psi1)
+DEF wS1    EQU wRange + 14
+DEF wBA2   EQU wRange + 15      ; biased log(80/c * cos gam / 40)
+DEF wS2    EQU wRange + 17
+DEF wBA1e  EQU wRange + 18      ; as wBA1 at the last column (fast-path test only)
+DEF wMaxLh EQU wRange + 20
+DEF wTmpL  EQU wRange + 22
+DEF wBackF EQU wRange + 24      ; back sector floor - eye
+DEF wBackC EQU wRange + 26      ; back sector ceiling - eye
+DEF wFCeil EQU wRange + 28      ; front ceiling - eye, after the sky hack
+DEF wVar   EQU wRange + 30      ; portal variant: bit0 upper wall, bit1 lower wall
+
+SECTION "render hram", HRAM
+hFrame::    ds 1
+hEye::      ds 2
+hCell::     ds 1        ; in: the viewer's cell
+hDepth:     ds 1
+hXL:        ds 1        ; current window [hXL, hXR)
+hXR:        ds 1
+hPCnt:      ds 1        ; pieces left in the current cell
+hPPtr:      ds 2        ; next piece record
+hSec:       ds 1        ; current cell's sector
+hFH:        ds 2        ; floor - eye
+hCH:        ds 2        ; ceiling - eye
+hSC:        ds 1        ; ceiling and floor shades
+hSF:        ds 1
+hSky:       ds 1
+hPc:                    ; copy of the current piece record
+hPVa:       ds 2
+hPVb:       ds 2
+hPPhi:      ds 2
+hPNbr:      ds 1
+hPBack:     ds 1
+hPFlags:    ds 1
+hPLight:    ds 1
+hEi:        ds 1
+hSh:        ds 1
+
+SECTION "render", ROM0
+
+; HL += DE (DE signed), saturating to $0000..$FFFF. Destroys A.
+MACRO SATADD
+    ld a, d
+    add hl, de
+    bit 7, a
+    jr nz, .neg\@
+    jr nc, .done\@
+    ld hl, $FFFF
+    jr .done\@
+.neg\@:
+    jr c, .done\@
+    ld hl, 0
+.done\@:
+ENDM
+
+; HL = address of the record of cell A
+MACRO CELLADDR
+    ld l, a
+    ld h, 0
+    add hl, hl
+    add hl, hl
+    ld a, h
+    add HIGH(CELLS)
+    ld h, a
+ENDM
+
+; HL = address of the record of sector A
+MACRO SECTADDR
+    ld l, a
+    ld h, 0
+    add hl, hl
+    add hl, hl
+    add hl, hl
+    ld a, h
+    add HIGH(SECTORS)
+    ld h, a
+ENDM
+
+; Render the view from hPX, hPY, hViewAngle in cell hCell into the span lists.
+RenderView::
+    call ClearColumns
+    ld a, 2
+    ldh [rSVBK], a
+    ldh a, [hFrame]
+    inc a
+    jr nz, .stamp
+    ld hl, wVStamp              ; stamp wrapped: invalidate the whole cache
+    ld bc, 3 * 256
+.clr:
+    xor a
+    ld [hl+], a
+    dec bc
+    ld a, b
+    or c
+    jr nz, .clr
+    inc a
+.stamp:
+    ldh [hFrame], a
+    ld a, MAPBANK
+    ld [rROMB0], a
+    ldh a, [hCell]
+    CELLADDR
+    ld a, [hl]
+    SECTADDR
+    ld a, [hl+]
+    add EYE
+    ldh [hEye], a
+    ld a, [hl]
+    adc 0
+    ldh [hEye + 1], a
+    xor a
+    ldh [hDepth], a
+    ldh a, [hCell]
+    ld bc, NCOLS
+    call RenderCell
+    call FillHoles
+    ld a, 1
+    ldh [rSVBK], a
+    ret
+
+; Close any column the traversal left open (should not happen) with a black span.
+FillHoles:
+    xor a
+    ldh [hShadeC], a
+    ld c, 0
+.col:
+    ld h, HIGH(wClip)
+    ld l, c
+    ld a, [hl+]
+    ld b, a
+    ld a, [hl]
+    cp b
+    jr c, .next
+    TOP_EMIT hShadeC
+    ld h, HIGH(wClip)
+    ld l, c
+    ld [hl], $FF
+    inc l
+    ld [hl], 0
+.next:
+    inc c
+    inc c
+    ld a, c
+    cp 2 * NCOLS
+    jr nz, .col
+    ret
+
+; A = cell, B = xl, C = xr
+RenderCell:
+    ld e, a
+    ld a, b
+    ldh [hXL], a
+    ld a, c
+    ldh [hXR], a
+    ld a, MAPBANK
+    ld [rROMB0], a
+    ld a, e
+    CELLADDR
+    ld a, [hl+]
+    ldh [hSec], a
+    ld a, [hl+]
+    ldh [hPCnt], a
+    ld a, [hl+]
+    ldh [hPPtr], a
+    ld a, [hl]
+    ldh [hPPtr + 1], a
+    call LoadSector
+.piece:
+    ldh a, [hPCnt]
+    and a
+    ret z
+    dec a
+    ldh [hPCnt], a
+    call DoPiece
+    jr .piece
+
+; Front sector variables from hSec. MAPBANK must be mapped.
+LoadSector:
+    ldh a, [hSec]
+    SECTADDR
+    ldh a, [hEye]
+    ld c, a
+    ldh a, [hEye + 1]
+    ld b, a
+    ld a, [hl+]
+    sub c
+    ldh [hFH], a
+    ld a, [hl+]
+    sbc b
+    ldh [hFH + 1], a
+    ld a, [hl+]
+    sub c
+    ldh [hCH], a
+    ld a, [hl+]
+    sbc b
+    ldh [hCH + 1], a
+    ld a, [hl+]
+    ldh [hSC], a
+    ld a, [hl+]
+    ldh [hSF], a
+    ld a, [hl]
+    ldh [hSky], a
+    ret
+
+; Recurse into cell A with window [B, C), saving and restoring this level's state.
+Recurse:
+    ld e, a
+    ldh a, [hDepth]
+    inc a
+    cp MAXDEPTH
+    ret nc
+    ldh [hDepth], a
+    ldh a, [hPPtr]
+    ld l, a
+    ldh a, [hPPtr + 1]
+    ld h, a
+    push hl
+    ldh a, [hPCnt]
+    ld h, a
+    ldh a, [hSec]
+    ld l, a
+    push hl
+    ldh a, [hXL]
+    ld h, a
+    ldh a, [hXR]
+    ld l, a
+    push hl
+    ld a, e
+    call RenderCell
+    pop hl
+    ld a, h
+    ldh [hXL], a
+    ld a, l
+    ldh [hXR], a
+    pop hl
+    ld a, h
+    ldh [hPCnt], a
+    ld a, l
+    ldh [hSec], a
+    pop hl
+    ld a, l
+    ldh [hPPtr], a
+    ld a, h
+    ldh [hPPtr + 1], a
+    ldh a, [hDepth]
+    dec a
+    ldh [hDepth], a
+    ld a, MAPBANK
+    ld [rROMB0], a
+    jp LoadSector
+
+; HL = vertex id -> DE = theta, BC = log distance; carry set if the vertex is at the viewer.
+GetVertex:
+    ld a, h
+    add HIGH(wVStamp)
+    ld h, a
+    ldh a, [hFrame]
+    cp [hl]
+    jr z, .cached
+    ld [hl], a
+    push hl
+    ld a, MAPBANK
+    ld [rROMB0], a
+    ld a, h
+    sub HIGH(wVStamp) - VXL
+    ld h, a
+    ld a, [hl]
+    ldh [hVX], a
+    ld a, h
+    add VXH - VXL
+    ld h, a
+    ld a, [hl]
+    ldh [hVX + 1], a
+    ld a, h
+    add VYL - VXH
+    ld h, a
+    ld a, [hl]
+    ldh [hVY], a
+    ld a, h
+    add VYH - VYL
+    ld h, a
+    ld a, [hl]
+    ldh [hVY + 1], a
+    call VertexAngle
+    sbc a
+    ld c, a                     ; C = $FF if degenerate
+    pop hl
+    ld a, h
+    add 3
+    ld h, a
+    ldh a, [hVTheta]
+    ld [hl], a
+    ld a, h
+    add 3
+    ld h, a
+    ldh a, [hVTheta + 1]
+    ld [hl], a
+    ld a, h
+    add 3
+    ld h, a
+    ldh a, [hVLdist]
+    ld [hl], a
+    ld a, h
+    add 3
+    ld h, a
+    ldh a, [hVLdist + 1]
+    bit 0, c
+    jr z, .ok
+    ld a, $80
+.ok:
+    ld [hl], a
+    ld a, h
+    sub 12
+    ld h, a
+.cached:
+    ld a, h
+    add 3
+    ld h, a
+    ld e, [hl]
+    add 3
+    ld h, a
+    ld d, [hl]
+    add 3
+    ld h, a
+    ld c, [hl]
+    add 3
+    ld h, a
+    ld b, [hl]
+    ld a, b
+    rla                         ; carry = degenerate marker
+    ret
+
+; DE = angle -> DE = log2|sin| (5.11, signed), A = sign (1, $FF, 0 when sin = 0). Uses HL, B.
+LogCos:
+    ld a, d
+    add $40
+    ld d, a
+LogSin:
+    ld b, 1
+    bit 7, d
+    jr z, .pos
+    res 7, d
+    ld b, $FF
+.pos:
+    ld a, d
+    or e
+    jr nz, .nz
+    ld de, $8000
+    xor a
+    ret
+.nz:
+    ld a, d
+    cp $40
+    jr c, .look                 ; < $4000
+    jr nz, .fold
+    ld a, e
+    and a
+    jr nz, .fold
+    ld de, $3FFF                ; exactly 90 degrees
+    jr .look
+.fold:
+    xor a                       ; DE = $8000 - DE
+    sub e
+    ld e, a
+    ld a, $80
+    sbc d
+    ld d, a
+.look:
+    ld h, d
+    ld l, e
+    LOOKUP16 LOGSINQ_LO, LOGSINQ_HI, e, d
+    ld a, b
+    ret
+
+; HL = biased log B -> CDE = 2^((B - $8000)/2048) in 16.8, capped at $7FFFFF.
+Exp24:
+    ld a, h
+    cp $C0
+    jr nc, .big
+    LOOKUP64 EXP88_LO, EXP88_HI, e, d
+    ld c, 0
+    ret
+.big:
+    sub $40
+    ld h, a
+    LOOKUP64 EXP88_LO, EXP88_HI, d, c
+    ld e, 0
+    bit 7, c
+    ret z
+    ld c, $7F
+    ld de, $FFFF
+    ret
+
+; HL = j (0..$4000, view angle + 8192) -> A = first column whose centre is right of it.
+ScreenCol:
+    bit 6, h
+    jr nz, .edge
+    LOOKUP16 TAN88_LO, TAN88_HI, c, b
+    ld a, c
+    add 127
+    ld a, b
+    adc 0
+    ret
+.edge:
+    xor a
+    ret
+
+; A = column -> HL = biased log of 80/c * |sin(gam - psi)| / cos psi, A = sign of the sine.
+BAForColumn:
+    ld l, a
+    ld h, 0
+    add hl, hl
+    add hl, hl
+    ld de, ColPsi
+    add hl, de
+    ld a, [hl+]
+    ld c, a
+    ld a, [hl+]
+    ld b, a
+    ld a, [hl+]
+    ld [wTmpL], a
+    ld a, [hl]
+    ld [wTmpL + 1], a
+    ld a, [wGam]
+    sub c
+    ld e, a
+    ld a, [wGam + 1]
+    sbc b
+    ld d, a
+    call LogSin
+    push af
+    ld a, [wK0b]
+    ld l, a
+    ld a, [wK0b + 1]
+    ld h, a
+    SATADD
+    ld a, [wTmpL]
+    cpl
+    ld e, a
+    ld a, [wTmpL + 1]
+    cpl
+    ld d, a
+    inc de
+    SATADD
+    pop af
+    ret
+
+; Edge A (0 top, 1 bottom, 2 back top, 3 back bottom) for height DE (relative to the eye)
+; -> wSE + 6*A: 16.8 start at the first column and 16.8 step.
+MakeEdge:
+    ldh [hEi], a
+    ld a, d
+    or e
+    jr nz, .nz
+    call EdgePtr
+    ldh a, [hEi]
+    rra
+    ld a, $FF
+    jr nc, .r0
+    xor a
+.r0:
+    ld [hl+], a
+    ld a, (48 + YBIAS)
+    ld [hl+], a
+    xor a
+    ld [hl+], a
+    ld [hl+], a
+    ld [hl+], a
+    ld [hl], a
+    ret
+.nz:
+    ld a, d
+    ldh [hSh], a
+    bit 7, d
+    jr z, .pos
+    xor a
+    sub e
+    ld e, a
+    sbc a
+    sub d
+    ld d, a
+.pos:
+    ld h, d
+    ld l, e
+    LOOKUP64 LOG_LO, LOG_HI, e, d       ; DE = log|h|
+    ld hl, wMaxLh                       ; track the largest log|h| for the fast-path test
+    ld a, e
+    sub [hl]
+    inc l
+    ld a, d
+    sbc [hl]
+    jr c, .nomax
+    ld [hl], d
+    dec l
+    ld [hl], e
+.nomax:
+    push de
+    ; v = min(exp(BA1 + lh), VCAP) * sign
+    ld a, [wS1]
+    and a
+    jr z, .v0
+    ld a, [wBA1]
+    ld l, a
+    ld a, [wBA1 + 1]
+    ld h, a
+    SATADD
+    call Exp24
+    ld a, c
+    cp $20
+    jr c, .vok
+    ld c, $20
+    ld de, 0
+    jr .vok
+.v0:
+    ld c, 0
+    ld de, 0
+.vok:
+    ; start = base - sh*s1*v: subtract when the signs agree
+    ld a, [wS1]
+    ld b, a
+    ldh a, [hSh]
+    xor b
+    bit 7, a
+    jr nz, .vadd
+    xor a
+    sub e
+    ld e, a
+    ld a, 0
+    sbc d
+    ld d, a
+    ld a, 0
+    sbc c
+    ld c, a
+.vadd:
+    ldh a, [hEi]
+    rra
+    ld b, $FF
+    jr nc, .r1
+    ld b, 0
+.r1:
+    ld a, e
+    add b
+    ld e, a
+    ld a, d
+    adc 48 + YBIAS
+    ld d, a
+    ld a, c
+    adc 0
+    ld c, a
+    call EdgePtr
+    ld [hl], e
+    inc l
+    ld [hl], d
+    inc l
+    ld [hl], c
+    ; step = sh*s2*min(exp(BA2 + lh), SCAP)
+    pop de
+    ld a, [wS2]
+    and a
+    jr z, .s0
+    ld a, [wBA2]
+    ld l, a
+    ld a, [wBA2 + 1]
+    ld h, a
+    SATADD
+    call Exp24
+    ld a, c
+    and a
+    jr z, .sok
+    ld c, 1
+    ld de, 0
+    jr .sok
+.s0:
+    ld c, 0
+    ld de, 0
+.sok:
+    ld a, [wS2]
+    ld b, a
+    ldh a, [hSh]
+    xor b
+    bit 7, a
+    jr z, .spos
+    xor a
+    sub e
+    ld e, a
+    ld a, 0
+    sbc d
+    ld d, a
+    ld a, 0
+    sbc c
+    ld c, a
+.spos:
+    call EdgePtr
+    inc l
+    inc l
+    inc l
+    ld [hl], e
+    inc l
+    ld [hl], d
+    inc l
+    ld [hl], c
+    ret
+
+; HL = wSE + 6 * hEi
+EdgePtr:
+    ldh a, [hEi]
+    ld l, a
+    add a
+    add l
+    add a
+    add LOW(wSE)
+    ld l, a
+    ld h, HIGH(wSE)
+    ret
+
+; Copy edge \1 from wSE (16.8) to the fast-path HRAM edge (8.8).
+MACRO EDGE_FAST
+    ld a, [wSE + 6 * \1]
+    ldh [hTopF + 4 * \1], a
+    ld a, [wSE + 6 * \1 + 1]
+    ldh [hTopF + 4 * \1 + 1], a
+    ld a, [wSE + 6 * \1 + 3]
+    ldh [hTopF + 4 * \1 + 2], a
+    ld a, [wSE + 6 * \1 + 4]
+    ldh [hTopF + 4 * \1 + 3], a
+ENDM
+
+; One piece of the current cell: back-face test, column range, then wall or portal.
+DoPiece:
+    ld a, MAPBANK
+    ld [rROMB0], a
+    ldh a, [hPPtr]
+    ld l, a
+    ldh a, [hPPtr + 1]
+    ld h, a
+    ld c, LOW(hPc)
+    ld b, 10
+.copy:
+    ld a, [hl+]
+    ldh [c], a
+    inc c
+    dec b
+    jr nz, .copy
+    ld a, l
+    ldh [hPPtr], a
+    ld a, h
+    ldh [hPPtr + 1], a
+    ; vertices
+    ldh a, [hPVa]
+    ld l, a
+    ldh a, [hPVa + 1]
+    ld h, a
+    call GetVertex
+    ret c
+    ld a, e
+    ld [wTA], a
+    ld a, d
+    ld [wTA + 1], a
+    ld a, c
+    ld [wLA], a
+    ld a, b
+    ld [wLA + 1], a
+    ldh a, [hPVb]
+    ld l, a
+    ldh a, [hPVb + 1]
+    ld h, a
+    call GetVertex
+    ret c
+    ; back-face test: d = theta_a - theta_b must be in 1..32767
+    ld a, [wTA]
+    sub e
+    ld c, a
+    ld a, [wTA + 1]
+    sbc d
+    ld b, a
+    bit 7, b
+    ret nz
+    or c
+    ret z
+    ; R = (theta_b - view) biased by $8000; HL = R + d
+    ld hl, hViewAngle
+    ld a, e
+    sub [hl]
+    ld e, a
+    inc l
+    ld a, d
+    sbc [hl]
+    xor $80
+    ld d, a
+    ld h, d
+    ld l, e
+    add hl, bc
+    jr nc, .nowrap
+    ld a, h                     ; wrapped past +180 degrees
+    cp $60
+    jr c, .w2
+    jr nz, .w1
+    ld a, l
+    and a
+    jr z, .w2
+.w1:
+    ld de, $6000                ; the visible part is the wrapped end
+    jr .clamped
+.w2:
+    ld hl, $A000
+    jr .clamped
+.nowrap:
+    ld a, d
+    cp $60
+    jr nc, .lok
+    ld de, $6000
+.lok:
+    ld a, h
+    cp $A0
+    jr c, .clamped
+    ld hl, $A000
+.clamped:
+    ld a, e                     ; visible iff lo (DE) < hi (HL)
+    sub l
+    ld a, d
+    sbc h
+    ret nc
+    ld a, d
+    sub $60
+    ld d, a
+    ld a, h
+    sub $60
+    ld h, a
+    push de
+    call ScreenCol              ; left end (hi angle)
+    ld [wC1], a
+    pop hl
+    call ScreenCol              ; right end (lo angle)
+    ld b, a
+    ldh a, [hXR]
+    cp b
+    jr nc, .c2ok
+    ld b, a
+.c2ok:
+    ld a, [wC1]
+    ld c, a
+    ldh a, [hXL]
+    cp c
+    jr c, .c1ok
+    ld c, a
+.c1ok:
+    ld a, c
+    cp b
+    ret nc
+    ld [wC1], a
+    ld a, b
+    ld [wC2], a
+    ldh a, [hPFlags]
+    and 3
+    cp 2
+    jr nz, .notimplicit
+    ld a, b
+    ld b, c
+    ld c, a
+    ldh a, [hPNbr]
+    jp Recurse                  ; same-sector split: nothing to draw, pass the window on
+.notimplicit:
+    ; log c = log dist(a) + log|sin(theta_a - phi)|, clamped to >= -16384
+    ld hl, hPPhi
+    ld a, [wTA]
+    sub [hl]
+    ld e, a
+    inc l
+    ld a, [wTA + 1]
+    sbc [hl]
+    ld d, a
+    call LogSin
+    and a
+    ret z
+    ld a, [wLA]
+    add e
+    ld e, a
+    ld a, [wLA + 1]
+    adc d
+    ld d, a
+    bit 7, d
+    jr z, .cok
+    cp $C0
+    jr nc, .cok
+    ld de, $C000
+.cok:
+    ld a, e
+    ld [wLogc], a
+    ld a, d
+    ld [wLogc + 1], a
+    ld a, LOW(L80)              ; K0b = (L80 - logc) ^ $8000
+    sub e
+    ld [wK0b], a
+    ld a, HIGH(L80)
+    sbc d
+    xor $80
+    ld [wK0b + 1], a
+    ld hl, hViewAngle           ; gamma = view - phi
+    ldh a, [hPPhi]
+    ld b, a
+    ld a, [hl+]
+    sub b
+    ld [wGam], a
+    ldh a, [hPPhi + 1]
+    ld b, a
+    ld a, [hl]
+    sbc b
+    ld [wGam + 1], a
+    ; BA1 at the first column, BA1e at the last
+    ld a, [wC1]
+    call BAForColumn
+    ld [wS1], a
+    ld a, l
+    ld [wBA1], a
+    ld a, h
+    ld [wBA1 + 1], a
+    ld a, [wC2]
+    dec a
+    call BAForColumn
+    ld a, l
+    ld [wBA1e], a
+    ld a, h
+    ld [wBA1e + 1], a
+    ; BA2 = K0b + log|cos gam| - L40
+    ld a, [wGam]
+    ld e, a
+    ld a, [wGam + 1]
+    ld d, a
+    call LogCos
+    ld [wS2], a
+    ld a, [wK0b]
+    ld l, a
+    ld a, [wK0b + 1]
+    ld h, a
+    SATADD
+    ld de, -L40
+    SATADD
+    ld a, l
+    ld [wBA2], a
+    ld a, h
+    ld [wBA2 + 1], a
+    ; wall shade from the depth at the middle column
+    ld a, [wC1]
+    ld b, a
+    ld a, [wC2]
+    add b
+    rra
+    ld l, a
+    ld h, 0
+    add hl, hl
+    add hl, hl
+    ld de, ColPsi
+    add hl, de
+    ld a, [hl+]
+    ld c, a
+    ld a, [hl+]
+    ld b, a
+    ld a, [hl+]
+    ld [wTmpL], a
+    ld a, [hl]
+    ld [wTmpL + 1], a
+    ld a, [wGam]
+    sub c
+    ld e, a
+    ld a, [wGam + 1]
+    sbc b
+    ld d, a
+    call LogSin
+    and a
+    ld a, 255
+    jr z, .bucket
+    ld a, [wLogc]               ; Bz = (logc ^ $8000) - lsm + lcpsi
+    ld l, a
+    ld a, [wLogc + 1]
+    xor $80
+    ld h, a
+    xor a
+    sub e
+    ld e, a
+    ld a, 0
+    sbc d
+    ld d, a
+    SATADD
+    ld a, [wTmpL]
+    ld e, a
+    ld a, [wTmpL + 1]
+    ld d, a
+    SATADD
+    xor a
+    bit 7, h
+    jr z, .bucket
+    ld a, l
+    rla
+    ld a, h
+    rla                         ; A = ((HL - $8000) >> 7) & $FF
+.bucket:
+    ld l, a
+    ldh a, [hPLight]
+    add HIGH(ShadeTab)
+    ld h, a
+    ld a, SHADEBANK
+    ld [rROMB0], a
+    ld a, [hl]
+    ldh [hShadeW], a
+    ldh a, [hSC]
+    ldh [hShadeC], a
+    ldh a, [hSF]
+    ldh [hShadeF], a
+    ld a, [wC1]
+    ldh [hX], a
+    ld a, [wC2]
+    ldh [hXEnd], a
+    xor a
+    ld [wMaxLh], a
+    ld [wMaxLh + 1], a
+    ld [wVar], a
+    ; heights: front ceiling (sky hack for portals between two sky sectors), front floor
+    ldh a, [hCH]
+    ld [wFCeil], a
+    ldh a, [hCH + 1]
+    ld [wFCeil + 1], a
+    ldh a, [hPFlags]
+    and 3
+    jp z, .heights
+    ld a, MAPBANK               ; back sector heights
+    ld [rROMB0], a
+    ldh a, [hPBack]
+    SECTADDR
+    ldh a, [hEye]
+    ld c, a
+    ldh a, [hEye + 1]
+    ld b, a
+    ld a, [hl+]
+    sub c
+    ld [wBackF], a
+    ld a, [hl+]
+    sbc b
+    ld [wBackF + 1], a
+    ld a, [hl+]
+    sub c
+    ld [wBackC], a
+    ld a, [hl]
+    sbc b
+    ld [wBackC + 1], a
+    ldh a, [hPFlags]
+    bit 2, a
+    jr z, .nosky
+    ld a, [wBackC]
+    ld [wFCeil], a
+    ld a, [wBackC + 1]
+    ld [wFCeil + 1], a
+.nosky:
+    ; upper wall if back ceiling < front ceiling
+    ld a, [wFCeil]
+    ld e, a
+    ld a, [wFCeil + 1]
+    ld d, a
+    ld a, [wBackC]
+    sub e
+    ld a, [wBackC + 1]
+    sbc d
+    bit 7, a
+    jr z, .noup
+    ld a, 1
+    ld [wVar], a
+    ld a, [wBackC]
+    ld e, a
+    ld a, [wBackC + 1]
+    ld d, a
+    ld a, 2
+    call MakeEdge
+.noup:
+    ; lower wall if back floor > front floor
+    ldh a, [hFH]
+    ld e, a
+    ldh a, [hFH + 1]
+    ld d, a
+    ld a, [wBackF]
+    ld c, a
+    ld a, [wBackF + 1]
+    ld b, a
+    ld a, e
+    sub c
+    ld a, d
+    sbc b
+    bit 7, a
+    jr z, .heights
+    ld a, [wVar]
+    or 2
+    ld [wVar], a
+    ld e, c
+    ld d, b
+    ld a, 3
+    call MakeEdge
+.heights:
+    ld a, [wFCeil]
+    ld e, a
+    ld a, [wFCeil + 1]
+    ld d, a
+    xor a
+    call MakeEdge
+    ldh a, [hFH]
+    ld e, a
+    ldh a, [hFH + 1]
+    ld d, a
+    ld a, 1
+    call MakeEdge
+    ; fast path when every edge stays well inside 0..255 at both ends of the range
+    ld a, [wBA1]
+    ld e, a
+    ld a, [wBA1 + 1]
+    ld d, a
+    ld a, [wBA1e]
+    ld l, a
+    ld a, [wBA1e + 1]
+    ld h, a
+    ld a, e
+    sub l
+    ld a, d
+    sbc h
+    jr c, .maxok
+    ld h, d
+    ld l, e
+.maxok:
+    ld a, [wMaxLh]
+    ld e, a
+    ld a, [wMaxLh + 1]
+    ld d, a
+    SATADD
+    ld a, l
+    sub LOW($8000 + LOG100)
+    ld a, h
+    sbc HIGH($8000 + LOG100)
+    ld a, [wVar]
+    jr nc, .slow
+    ld b, a
+    EDGE_FAST 0
+    EDGE_FAST 1
+    ldh a, [hPFlags]
+    and 3
+    jp z, DrawWall
+    bit 0, b
+    jr z, .f1
+    EDGE_FAST 2
+.f1:
+    bit 1, b
+    jr z, .f2
+    EDGE_FAST 3
+.f2:
+    ld a, b
+    add a
+    ld e, a
+    ld d, 0
+    ld hl, PortalFast
+    jr .portal
+.slow:
+    ld b, a
+    ldh a, [hPFlags]
+    and 3
+    jp z, DrawWallS
+    ld a, b
+    add a
+    ld e, a
+    ld d, 0
+    ld hl, PortalSlow
+.portal:
+    add hl, de
+    ld a, [hl+]
+    ld h, [hl]
+    ld l, a
+    rst $00                     ; call HL (rst $00 = jp hl)
+    ldh a, [hFirst]
+    cp $FF
+    ret z
+    srl a
+    ld b, a
+    ldh a, [hLast]
+    srl a
+    inc a
+    ld c, a
+    ldh a, [hPNbr]
+    jp Recurse
+
+PortalFast:
+    dw DrawPortal, DrawPortalU, DrawPortalL, DrawPortalUL
+PortalSlow:
+    dw DrawPortalS, DrawPortalUS, DrawPortalLS, DrawPortalULS
+
+SECTION "rst00", ROM0[$0000]
+    jp hl
