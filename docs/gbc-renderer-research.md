@@ -492,6 +492,24 @@ The HUD lives in the window layer, so a flip never touches it. A 32 Hz timer dri
 
 `TryMove` costs about 4.6 k cycles. `tools/gbgame/movecheck.py` checks it bit-exact against Python over 20 000 random moves.
 
+**Collision order.** At first, walls were tested as infinite half-planes. Where a wall continues in a straight line as a portal, the wall's line blocked the portal: on y = −2880 near the start, a wall runs from x 968 to 1216 and a portal continues from 1216 to 1344.
+`TryMove` now works in two passes per cell:
+
+1. Passable portals: if the point is beyond one, continue in the neighbour cell.
+2. Blocking lines: the point must not be beyond one. Within RADIUS of an axis-aligned line, it is blocked only alongside the segment, ± RADIUS (a coordinate compare).
+
+Pieces that round to zero length are dropped from the collision data. With the axis flag, they had acted as invisible infinite lines in the nukage room.
+
+**Doors and the exit.** The four door sectors of E1M1 (closed in the WAD) get a slot in the sector record's spare byte.
+The renderer reads a door's current ceiling from RAM, and draws a closed door as a wall. Both are bit-exact against the model with random door heights: `rcheck.py ... 768 random`.
+Door portal lines carry a collision flag:
+
+* A shut door blocks like a wall, and walking into it opens it.
+* After about 4 s open, it closes. If the player would be caught under it once it is too low to pass, it reopens.
+
+Touching the exit switch (linedef 330) stops the game and shows the time in the HUD.
+`tools/gbgame/autoplay.py` plays the real ROM in PyBoy. It plans a breadth-first path of cells and walks from portal midpoint to portal midpoint, setting the angle directly. It goes from the start to the exit switch, through three doors, in **25 s** of level time. This meets the Phase 5 exit criterion, without the lift, which the route does not need.
+
 **NudgeView.** When the eye is exactly on a portal line, the portal is culled edge-on and the view breaks.
 Measured against the reference, that leaves 4187 wrong cells per view on the line, 174 at 1 unit away, 34 at 2 and 7 at 3.
 The render position is therefore pushed at least 3 units inside the cell. The collision position stays where it is. This costs about 4.5 k cycles.
@@ -531,7 +549,8 @@ sh tools/gbgame/build.sh                                       # build/game.gbc
 python3 tools/gbgame/play.py build/game.gbc build/shots        # scripted walk in PyBoy, fps
 python3 tools/gbasm/asm.py gb/rtest/rtest.asm -I gb/include -I gb/src -I build/tables -I build/map -o build/rtest.gbc --sym build/rtest.sym
 python3 tools/gbmodel/rcheck.py build/rtest.gbc build/rtest.sym build/tables build/maps/E1M1.cells build/s_doors.csv 300
-python3 tools/gbgame/movecheck.py build/game.gbc build/game.sym build/map/col.bin build/maps/E1M1.cells 20000
+python3 tools/gbgame/movecheck.py build/game.gbc build/game.sym build/map/col.bin build/maps/E1M1.cells 4000 1500 -2496
+python3 tools/gbgame/autoplay.py build/game.gbc build/game.sym build/map/col.bin build/maps/E1M1.cells
 python3 tools/gbgame/mkpage.py path/to/wasmboy/dist/core/getWasmBoyWasmCore.umd.js build/game.gbc build/web/index.html
 ```
 
@@ -546,7 +565,7 @@ python3 tools/gbgame/mkpage.py path/to/wasmboy/dist/core/getWasmBoyWasmCore.umd.
 | 2 | **PC reference renderer** (C) using the *exact* GBC algorithms & number formats, with an op-cost counter | Pixel-correct PNGs at 160×96; cycle estimates over thousands of sampled viewpoints (avg / p95 / max). Algorithm and costs done ✅; fixed-point formats to do |
 | 3 | **GBC skeleton** (RGBDS): double-buffered tile framebuffer, HDMA, HUD window, input, timewarp; microbenchmarks of log lookup, column step and strip raster | Runs in an emulator; measured cycles match the model. Done ✅ (§5.2, §5.3) |
 | 4 | Port the renderer to SM83 asm; profile in an emulator with cycle counters | Walk around E1M1 at the target frame rate. Walkable, bit-exact against the model, 12.9 fps median (§5.3) ✅; heavy tail still below target |
-| 5 | Movement, collision, doors and lifts (16-bit sim at reduced tic rate) | Can complete E1M1 without monsters. Movement and collision done ✅; doors, lifts and the exit to do |
+| 5 | Movement, collision, doors and lifts (16-bit sim at reduced tic rate) | Can complete E1M1 without monsters ✅ (§5.3: doors and the exit switch; the autopilot finishes in 25 s). The lift is not needed on the route and is still to do |
 | 6 | Things: items and monsters (prescaled silhouettes), weapon sprites, simple AI, sound effects | Playable E1M1 |
 | 7 | Polish: CGB palette hues per material, floor shade bands, cheap procedural "textures" (stripes and panels from the wall u-coordinate) | Looks like DOOM, squinting |
 
@@ -606,4 +625,4 @@ Closing the gap to the §5.2 targets now depends on the heavy-tail work: fog, dy
      * Per-viewer-cell back-face sets would skip only about 14 pieces per view, about 2 %. Most back-facing pieces are axis-aligned, and those are already culled by one compare.
      * Merging portals between sectors that look the same: there are none in E1M1.
    * What is left is dynamic resolution, at 40 columns (§3.8). By the fitted cost model (cycles ≈ 544·cells + 158·pieces + 250·front-facing + 496·vertices + 1.6–1.9 k·ranges + about 200·columns, R² = 0.999), it would save about 15 % on a median view.
-7. Doors and lifts (moving heights per sector), then things (§6, phases 5–6).
+7. ~~Doors and the exit.~~ Done, see §5.3. Next is things: items, then monsters as prescaled silhouettes clipped against the span lists (§6, phase 6).

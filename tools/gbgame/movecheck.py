@@ -26,19 +26,32 @@ def door_of(cell):
 
 
 def try_move(cell, x, y, shut):
+    """Portals first; then blocking lines, axis-aligned ones only alongside their segment."""
     for _ in range(8):
-        for ax, ay, dx, dy, T, nbr, _f in recs(cell):
-            cross = dx * (y - ay) - dy * (x - ax)
-            if _f & 0x40 and door_of(nbr if _f & 0x80 else cell) in shut:
-                if cross + RADIUS * (abs(dx) + abs(dy)) > 0:     # door lines are axis-aligned
-                    return None
-            elif _f & 1:
-                if cross > 0:
+        rs = recs(cell)
+        for ax, ay, dx, dy, T, nbr, f in rs:
+            if f & 1 and not (f & 0x40 and door_of(nbr if f & 0x80 else cell) in shut):
+                if dx * (y - ay) - dy * (x - ax) > 0:
                     cell = nbr
                     break
-            elif cross + T > 0:
-                return None
         else:
+            for ax, ay, dx, dy, T, nbr, f in rs:
+                door = f & 0x40 and door_of(nbr if f & 0x80 else cell) in shut
+                if f & 1 and not door:
+                    continue
+                if door:
+                    T = RADIUS * (abs(dx) + abs(dy))         # door lines are axis-aligned
+                cross = dx * (y - ay) - dy * (x - ax)
+                if cross > 0:
+                    return None
+                if cross + T > 0:
+                    if not f & 0x18:
+                        return None
+                    t, d = (y - ay, dy) if f & 8 else (x - ax, dx)
+                    if d < 0:
+                        t, d = -t, -d
+                    if -RADIUS < t < d + RADIUS:
+                        return None
             return cell
     return None
 

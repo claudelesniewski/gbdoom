@@ -90,6 +90,8 @@ def build_col(W, doors=()):
     ptr = 0x4400
     assert len(W.cells) * 4 <= 0x400
     for c, (sec, ps) in enumerate(W.cells):
+        # pieces that rounded to zero length bound nothing (and would read as axis-aligned lines)
+        ps = [p for p in ps if (W.vx[p.va], W.vy[p.va]) != (W.vx[p.vb], W.vy[p.vb])]
         rom[4 * c:4 * c + 4] = struct.pack("<BBH", len(ps), doors.index(sec) + 1 if sec in doors else 0, ptr)
         F = W.sectors[sec]
         for p in ps:

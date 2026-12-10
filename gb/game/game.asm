@@ -103,6 +103,7 @@ DEF wDoorSt   EQU $B050         ; per door: 0 closed, 1 opening, 2 open, 3 closi
 DEF wDoorTm   EQU $B058         ; per door: ticks left before it closes
 DEF wDoorPass EQU $B060         ; per door: 1 while high enough to walk through
 DEF wBump     EQU $B068         ; door slot + 1 of a closed door that blocked a move
+DEF wDoorHit  EQU $B072         ; TryMove: slot + 1 of the shut door being tested
 DEF wDSlot    EQU $B069         ; door being stepped
 DEF wDShut    EQU $B06A         ; its closed ceiling (= floor)
 DEF wDOpen    EQU $B06C         ; its open ceiling
@@ -789,8 +790,11 @@ TryAt:
     ; fall through
 
 ; Is (wNX, wNY) a legal position, starting from cell hCell? Carry clear: yes, and wNCell
-; is its cell. Crossing a passable portal moves to the neighbour cell; any other line
-; must stay at least RADIUS away: cross(b - a, p - a) + T <= 0.
+; is its cell. Per cell, first the passable portals: beyond one, continue in the neighbour.
+; Then the blocking lines (walls, shut doors): the point must not be beyond one, nor within
+; RADIUS of it, cross(b - a, p - a) + T > 0, except that an axis-aligned line only counts
+; alongside its segment (extended by RADIUS), so that a wall does not block the portal that
+; continues it in a straight line.
 TryMove::
     ldh a, [hCell]
     ld [wNCell], a
@@ -798,51 +802,31 @@ TryMove::
     ld [wIter], a
 .cell:
     call CellPieces
-.piece:
+.ppiece:
     ld a, [wCnt]
     and a
-    ret z                       ; inside every line: legal (carry clear)
+    jr z, .walls
     dec a
     ld [wCnt], a
-    call Cross
-    inc hl
-    inc hl
-    inc hl
+    call RecFlags
     bit 0, [hl]
-    jr nz, .portal
-    dec hl
-    dec hl
-    dec hl
-    ld a, [wAx]
-    and a
-    jr z, .t
-    ld hl, RadiusT
-.t: call AddT
-    bit 7, d
-    jr nz, .next
-    ld a, d
-    or e
-    or b
-    or c
-    jr z, .next
-    scf                         ; too close to (or beyond) a blocking line
-    ret
-.portal:
+    jr z, .pnext
     bit 6, [hl]
-    jr z, .pass
+    jr z, .popen
     call DoorShut
-    jr z, .pass
-    ld hl, RadiusT              ; a closed door blocks like a wall (its lines are axis-aligned)
-    jr .t
-.pass:
+    jr nz, .pnext               ; a shut door is a wall: second pass
+.popen:
+    call RecHL
+    call Cross
     bit 7, d
-    jr nz, .next
+    jr nz, .pnext
     ld a, d
     or e
     or b
     or c
-    jr z, .next
-    dec hl                      ; beyond a passable portal: continue in the neighbour
+    jr z, .pnext
+    inc hl                      ; beyond a passable portal: continue in the neighbour
+    inc hl
     ld a, [hl]
     ld [wNCell], a
     ld a, [wIter]
@@ -851,9 +835,145 @@ TryMove::
     jr nz, .cell
     scf
     ret
-.next:
+.pnext:
     call NextRec
-    jr .piece
+    jr .ppiece
+.walls:
+    call CellPieces
+.wpiece:
+    ld a, [wCnt]
+    and a
+    ret z                       ; clear of every line: legal (carry clear)
+    dec a
+    ld [wCnt], a
+    xor a
+    ld [wDoorHit], a
+    call RecFlags
+    bit 0, [hl]
+    jr z, .wall
+    bit 6, [hl]
+    jr z, .wnext                ; an open portal: done in the first pass
+    call DoorShut
+    jr z, .wnext
+    ld [wDoorHit], a            ; a shut door
+.wall:
+    call RecHL
+    call Cross
+    bit 7, d
+    jr nz, .near
+    ld a, d
+    or e
+    or b
+    or c
+    jr nz, .blocked             ; beyond the line
+.near:
+    ld a, [wAx]
+    and a
+    jr z, .t
+    ld hl, RadiusT
+.t: call AddT
+    bit 7, d
+    jr nz, .wnext
+    ld a, d
+    or e
+    or b
+    or c
+    jr z, .wnext
+    ld a, [wAx]                 ; within RADIUS of the line
+    and a
+    jr z, .blocked
+    call Alongside
+    jr nc, .wnext
+.blocked:
+    ld a, [wDoorHit]            ; walking into a shut door opens it
+    and a
+    jr z, .b
+    ld [wBump], a
+.b: scf
+    ret
+.wnext:
+    call NextRec
+    jr .wpiece
+
+; HL = wRec
+RecHL:
+    ld a, [wRec]
+    ld l, a
+    ld a, [wRec + 1]
+    ld h, a
+    ret
+
+; HL = wRec + 11, the record's flags
+RecFlags:
+    ld a, [wRec]
+    add 11
+    ld l, a
+    ld a, [wRec + 1]
+    adc 0
+    ld h, a
+    ret
+
+; Axis-aligned record wRec: carry set if the point's coordinate along the line, t (from a),
+; is within RADIUS of the segment [0, d]: -RADIUS < t < d + RADIUS (d made positive).
+Alongside:
+    call RecFlags
+    ld b, [hl]
+    call RecHL
+    ld de, wNY                  ; vertical: along y, from ay with dy
+    bit 3, b
+    jr z, .h
+    inc hl
+    inc hl
+    jr .g
+.h: ld de, wNX                  ; horizontal: along x, from ax with dx
+.g: ld a, [de]
+    sub [hl]
+    ld c, a
+    inc de
+    inc hl
+    ld a, [de]
+    sbc [hl]
+    ld b, a                     ; BC = t
+    inc hl
+    inc hl
+    inc hl
+    ld a, [hl+]
+    ld e, a
+    ld d, [hl]                  ; DE = d
+    bit 7, d
+    jr z, .pos
+    xor a
+    sub c
+    ld c, a
+    ld a, 0
+    sbc b
+    ld b, a
+    xor a
+    sub e
+    ld e, a
+    ld a, 0
+    sbc d
+    ld d, a
+.pos:
+    ld hl, RADIUS
+    add hl, bc                  ; t + R must be > 0
+    bit 7, h
+    jr nz, .no
+    ld a, h
+    or l
+    jr z, .no
+    ld b, h
+    ld c, l
+    ld hl, 2 * RADIUS
+    add hl, de                  ; and below d + 2R
+    ld a, c
+    sub l
+    ld a, b
+    sbc h
+    ret
+.no:
+    and a
+    ret
 
 ; The render position: (hPX, hPY) = the player's, stepped until it is at least NEAR units
 ; inside cell hCell from every passable portal line (two passes over the cell's pieces).
@@ -963,7 +1083,7 @@ NudgeView:
     ret
 
 ; HL = record + 11 (flags) of a door portal, COLBANK mapped. NZ if the door is shut, and then
-; wBump = its slot + 1. Keeps BC, DE, HL.
+; A = its slot + 1. Keeps BC, DE, HL.
 DoorShut:
     push hl
     push de
@@ -991,7 +1111,6 @@ DoorShut:
     and a
     jr nz, .open
     ld a, e
-    ld [wBump], a
     or a
     pop de
     pop hl
