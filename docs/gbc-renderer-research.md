@@ -714,12 +714,14 @@ Closing the gap to the §5.2 targets now depends on the heavy-tail work: fog, dy
 3. **Walk only the visible arc of a cell.** A cell's pieces form one closed chain, so the ones inside the window are a contiguous arc. Walk outward from the entry portal and stop at the window edges.
 4. **A better fog test.** Test the segment distance, not the infinite line, and test it at internal portals too. Use a per-(cell, octant) table of fog distances to set the budget before rendering, instead of reacting a frame late.
 5. **Prune or merge cells** that add almost nothing to the view. Make portal ranges cheaper: they cost about 1.9 k cycles each, the costliest term in the cost model.
-6. **Timewarp for walking (experiment).**
+6. **Near/far split.** Re-render only the near cells every frame. Reuse the far part from an older full render: reproject its per-column span lists, which carry depth, so each column gets its own correct parallax.
+   Refresh the far part every few frames, so its traversal cost is spread out, and fill uncovered gaps from neighbouring spans. This may make item 7 unnecessary.
+7. **Timewarp for walking (experiment).**
    * Vertical zoom about the horizon, at whole-pixel precision: change `SCY` at the few scanlines where the source row steps (LYC interrupts).
    * Horizontal zoom by rewriting the BG map so that tile columns repeat or drop out, 8 px at a time.
    * Flat shading should hide repeated tiles inside walls. The artefacts are at wall edges and at the pop when the true frame arrives.
-7. Dynamic resolution, interlaced columns, distance LOD, frame-to-frame coherence, a faster `GetVertex`/`VertexAngle`, raster skipping of unchanged strips.
-8. Game: monsters that wake, walk and shoot; a weapon on OAM sprites with bob; the lift; sound; CGB hues; procedural wall textures; a cycle-count regression check in CI.
+8. Dynamic resolution, interlaced columns, distance LOD, frame-to-frame coherence, a faster `GetVertex`/`VertexAngle`, raster skipping of unchanged strips.
+9. Game: monsters that wake, walk and shoot; a weapon on OAM sprites with bob; the lift; sound; CGB hues; procedural wall textures; a cycle-count regression check in CI.
 
 **History:**
 1. ~~Obtain `DOOM1.WAD`.~~ Done. Place it at `wad/DOOM1.WAD` (git-ignored).
