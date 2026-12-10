@@ -659,6 +659,65 @@ ENDM
 DoPiece:
     ld a, MAPBANK
     ld [rROMB0], a
+    ; axis-aligned lines: exact side test on one coordinate, before any vertex work
+    ldh a, [hPPtr]
+    add 8
+    ld l, a
+    ldh a, [hPPtr + 1]
+    adc 0
+    ld h, a
+    ld b, [hl]                  ; flags
+    ld a, b
+    and %00011000
+    jr z, .full
+    ld a, l
+    sub 8
+    ld l, a
+    jr nc, .va
+    dec h
+.va:
+    ld e, [hl]                  ; vertex a
+    inc hl
+    ld d, [hl]
+    ld a, VXL
+    ld c, LOW(hPX)
+    bit 3, b
+    jr nz, .ax
+    ld a, VYL
+    ld c, LOW(hPY)
+.ax:
+    add d
+    ld h, a
+    ld l, e
+    add 3
+    ld d, a                     ; page of the coordinate's high byte
+    ldh a, [c]                  ; viewer - line
+    sub [hl]
+    ld e, a
+    inc c
+    ld h, d
+    ldh a, [c]
+    sbc [hl]
+    bit 7, a
+    jr nz, .less
+    or e
+    jr z, .cull                 ; on the line
+    bit 5, b
+    jr nz, .full
+    jr .cull
+.less:
+    bit 5, b
+    jr z, .full
+.cull:
+    ldh a, [hPPtr]
+    add 10
+    ldh [hPPtr], a
+    ret nc
+    ldh a, [hPPtr + 1]
+    inc a
+    ldh [hPPtr + 1], a
+    ret
+.full:
     ldh a, [hPPtr]
     ld l, a
     ldh a, [hPPtr + 1]

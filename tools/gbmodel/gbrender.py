@@ -19,7 +19,8 @@ YBIAS, NROWS, NCOLS, NE = 64, 96, 80, 13
 EYE = 41
 L80 = round(math.log2(80) * 2048)
 L40 = round(math.log2(40) * 2048)
-LOG_FLAT_Z = 8 * 2048            # flats are shaded as if at depth 256
+LOG_CEIL_Z = 7 * 2048            # ceilings are shaded as if at depth 128,
+LOG_FLOOR_Z = 9 * 2048           # floors at depth 512: one shade darker, for contrast
 LOG100 = round(math.log2(100) * 2048)
 VCAP, SCAP = 0x200000, 0x10000   # edge offset and per-column step limits (16.8)
 LOGC_MIN = -16384                # line distances below 1/256 unit are clamped
@@ -278,7 +279,7 @@ class Renderer:
             cell = W.locate(px, py)
         self.eye = W.sectors[W.cells[cell][0]][0] + EYE
         self.vcache = {}
-        self.stats = dict(cells=0, pieces=0, front=0, verts=0, ranges_wall=0, ranges_portal=0,
+        self.stats = dict(cells=0, pieces=0, axis_front=0, front=0, verts=0, ranges_wall=0, ranges_portal=0,
                           ranges_implicit=0, cols_wall=0, cols_portal=0, recursions=0, maxdepth=0)
         f = Frame()
         self.cell_(f, cell, 0, NCOLS, 0)
@@ -304,6 +305,14 @@ class Renderer:
         F = W.sectors[sec_i]
         for p in pieces:
             st["pieces"] += 1
+            ax, ay, bx, by = W.vx[p.va], W.vy[p.va], W.vx[p.vb], W.vy[p.vb]
+            if ax == bx:                             # axis-aligned: exact side test first
+                if not ((by > ay and self.px > ax) or (by < ay and self.px < ax)):
+                    continue
+            elif ay == by:
+                if not ((bx > ax and self.py < ay) or (bx < ax and self.py > ay)):
+                    continue
+            st["axis_front"] += ax == bx or ay == by
             A, B = self.vert(p.va), self.vert(p.vb)
             if A is None or B is None:
                 continue
@@ -354,8 +363,8 @@ class Renderer:
             else:
                 bucket = 255
             sw = T.shade(F[2] + p.axis, bucket)
-            sc = 5 if F[3] else T.shade(F[2], LOG_FLAT_Z >> 7)
-            sf = T.shade(F[2] + (48 if F[4] == 1 else 0), LOG_FLAT_Z >> 7)
+            sc = 5 if F[3] else T.shade(F[2], LOG_CEIL_Z >> 7)
+            sf = T.shade(F[2] + (48 if F[4] == 1 else 0), LOG_FLOOR_Z >> 7)
             top = self.edge(fceil - self.eye, BA1, s1, BA2, s2, True)
             bot = self.edge(F[0] - self.eye, BA1, s1, BA2, s2, False)
             if Bs is None:

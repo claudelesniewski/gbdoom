@@ -143,7 +143,7 @@ static int gb_shade(int light, double z) {
 }
 static int flat_shade(const Sector *s, int row, int ceiling) {
     if (ceiling && s->sky) return 5;
-    if (gbshade) return gb_shade(s->light + (s->fmat == 1 && !ceiling ? 48 : 0), 256);
+    if (gbshade) return gb_shade(s->light + (s->fmat == 1 && !ceiling ? 48 : 0), ceiling ? 128 : 512);
     double h = ceiling ? (s->ceil - eye) : (eye - s->floor);
     double dy = ceiling ? (CY - (row + 0.5)) : ((row + 0.5) - CY);
     double z = dy > 0.01 ? h * FY / dy : 1e4;

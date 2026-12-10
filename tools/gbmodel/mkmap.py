@@ -5,7 +5,9 @@ Layout (bank-relative addresses, bank mapped at $4000):
   $4C00 sectors, 8 bytes: floor(2) ceil(2) ceiling shade, floor shade, sky, 0
   $4F00 cells, 4 bytes: sector, piece count, piece pointer (2)
   $5300 pieces, 10 bytes: va(2) vb(2) phi(2) nbr back flags lightrow
-        flags bits 0-1: 0 wall, 1 portal, 2 implicit portal; bit 2: sky hack
+        flags bits 0-1: 0 wall, 1 portal, 2 implicit portal; bit 2: sky hack;
+        bit 3: vertical line, bit 4: horizontal line; bit 5: faces the viewer iff the
+        viewer's x (vertical) or y (horizontal) is greater than the line's
         lightrow: (light + axis bonus) >> 3, the row of the shade table
 Collision bank (col.bin), for player movement:
   $4000 cells, 4 bytes: piece count, 0, record pointer (2)
@@ -15,6 +17,9 @@ Collision bank (col.bin), for player movement:
         T = NEAR * |b - a|, flags bit 0 set, bits 1-2 the unit step that moves a point
         away from the line into the cell (0 +x, 1 -x, 2 +y, 3 -y): the view is rendered
         from at least NEAR units inside the cell, as projection breaks down on the line.
+        flags bit 3: vertical line, bit 4: horizontal; bit 5: the inward distance is
+        +(x - ax) (vertical) or +(y - ay) (horizontal), else its negation. These lines
+        are tested by comparing one coordinate, with no multiplication.
 usage: mkmap.py TABLES CELLS OUTDIR
 """
 import math
@@ -22,7 +27,7 @@ import os
 import struct
 import sys
 
-from gbrender import LOG_FLAT_Z, Tables, World
+from gbrender import LOG_CEIL_Z, LOG_FLOOR_Z, Tables, World
 
 VX, SECT, CELLS, PIECES = 0x4000, 0x4C00, 0x4F00, 0x5300
 
@@ -36,8 +41,8 @@ def build(T, W):
             rom[base + i] = v & 0xFF
             rom[base + 0x300 + i] = (v >> 8) & 0xFF
     for s, (fl, ce, light, sky, fmat, cmat) in enumerate(W.sectors):
-        sc = 5 if sky else T.shade(light, LOG_FLAT_Z >> 7)
-        sf = T.shade(light + (48 if fmat == 1 else 0), LOG_FLAT_Z >> 7)
+        sc = 5 if sky else T.shade(light, LOG_CEIL_Z >> 7)
+        sf = T.shade(light + (48 if fmat == 1 else 0), LOG_FLOOR_Z >> 7)
         rom[SECT - 0x4000 + 8 * s:SECT - 0x4000 + 8 * s + 8] = struct.pack("<hhBBBB", fl, ce, sc, sf, 1 if sky else 0, 0)
     ptr = PIECES
     assert len(W.cells) * 4 <= PIECES - CELLS
@@ -52,7 +57,14 @@ def build(T, W):
             else:
                 kind, sky, back = 0, 0, 0
             lightrow = min(max(F[2] + p.axis, 0), 255) >> 3
-            rec = struct.pack("<HHHBBBB", p.va, p.vb, p.phi, max(p.nbr, 0), back, kind | sky, lightrow)
+            ax, ay, bx, by = W.vx[p.va], W.vy[p.va], W.vx[p.vb], W.vy[p.vb]
+            if ax == bx:                         # vertical: front iff px > ax (b above a)
+                axis = 0x08 | (0x20 if by > ay else 0)
+            elif ay == by:                       # horizontal: front iff py > ay (b left of a)
+                axis = 0x10 | (0x20 if bx < ax else 0)
+            else:
+                axis = 0
+            rec = struct.pack("<HHHBBBB", p.va, p.vb, p.phi, max(p.nbr, 0), back, kind | sky | axis, lightrow)
             rom[ptr - 0x4000:ptr - 0x4000 + 10] = rec
             ptr += 10
     assert ptr <= 0x8000, hex(ptr)
@@ -80,6 +92,10 @@ def build_col(W):
                     dx, dy = bx - ax, by - ay            # inward normal is (dy, -dx)
                     push = (0 if dy > 0 else 1) if abs(dy) >= abs(dx) else (2 if dx < 0 else 3)
                     T, nbr, flags = round(NEAR * L), p.nbr, 1 | push << 1
+            if ax == bx:                         # inward distance = +-(x - ax): bit 5 when +
+                flags |= 0x08 | (0x20 if by > ay else 0)
+            elif ay == by:
+                flags |= 0x10 | (0x20 if bx < ax else 0)
             rom[ptr - 0x4000:ptr - 0x4000 + 12] = struct.pack("<hhhhHBB", ax, ay, bx - ax, by - ay, T, nbr, flags)
             ptr += 12
     assert ptr <= 0x8000, hex(ptr)

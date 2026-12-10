@@ -62,6 +62,10 @@ DEF wDy     EQU $B026
 DEF wDist   EQU $B028
 DEF wDt     EQU $B029
 DEF wPass   EQU $B02A
+DEF wPushed EQU $B02C
+DEF wAx     EQU $B02B           ; Cross: 1 if the line was axis-aligned
+DEF RADIUS  EQU 16
+DEF NEAR    EQU 3
 DEF wHud    EQU $B030           ; 14 tiles: fps (4), x (5), y (5)
 
 SECTION "vblank vector", ROM0[$0040]
@@ -559,7 +563,11 @@ TryMove::
     dec hl
     dec hl
     dec hl
-    call AddT
+    ld a, [wAx]
+    and a
+    jr z, .t
+    ld hl, RadiusT
+.t: call AddT
     bit 7, d
     jr nz, .next
     ld a, d
@@ -606,6 +614,8 @@ NudgeView:
     ld a, 2
     ld [wPass], a
 .pass:
+    xor a
+    ld [wPushed], a
     call CellPieces
 .piece:
     ld a, [wCnt]
@@ -629,7 +639,13 @@ NudgeView:
     ld a, [wRec + 1]
     ld h, a
     call Cross
-    call AddT
+    push hl
+    ld a, [wAx]
+    and a
+    jr z, .t
+    ld hl, NearT
+.t: call AddT
+    pop hl
     bit 7, d
     jr nz, .next
     ld a, d
@@ -638,6 +654,7 @@ NudgeView:
     or c
     jr z, .next
     inc hl                      ; closer than NEAR: one unit step inwards
+    inc hl
     inc hl
     ld a, [hl]
     rra
@@ -660,6 +677,8 @@ NudgeView:
     jr nc, .stepped
     dec [hl]
 .stepped:
+    ld a, 1
+    ld [wPushed], a
     ld a, [wIter]
     dec a
     ld [wIter], a
@@ -668,10 +687,14 @@ NudgeView:
     call NextRec
     jr .piece
 .endpass:
+    ld a, [wPushed]             ; a second pass only if this one moved the view
+    and a
+    jr z, .done
     ld a, [wPass]
     dec a
     ld [wPass], a
-    jr nz, .pass
+    jp nz, .pass
+.done:
     ld a, [wNX]
     ldh [hPX], a
     ld a, [wNX + 1]
@@ -718,8 +741,62 @@ NextRec:
     ld h, a
     ret
 
-; HL = record: DE:BC = cross(b - a, (wNX, wNY) - a); HL = record + 8 (T)
+RadiusT: dw RADIUS
+NearT:   dw NEAR
+
+; HL = wRec = record: DE:BC = cross(b - a, (wNX, wNY) - a); HL = record + 8 (T).
+; Axis-aligned lines (wAx = 1) return minus the inward distance instead, to be compared
+; with RADIUS or NEAR rather than T: the same test divided by the line's length.
 Cross:
+    push hl
+    ld de, 11
+    add hl, de
+    ld b, [hl]
+    pop hl
+    ld a, b
+    and %00011000
+    jr z, .general
+    ld a, 1
+    ld [wAx], a
+    ld de, wNX
+    bit 3, b
+    jr nz, .v
+    inc hl
+    inc hl
+    ld de, wNY
+.v: ld a, [de]                  ; diff = coordinate - line
+    sub [hl]
+    ld c, a
+    inc de
+    inc hl
+    ld a, [de]
+    sbc [hl]
+    ld d, a
+    bit 5, b                    ; result = -inward distance
+    jr z, .pos
+    xor a
+    sub c
+    ld c, a
+    ld a, 0
+    sbc d
+    ld d, a
+.pos:
+    ld b, d
+    ld a, d
+    rla
+    sbc a
+    ld d, a
+    ld e, a
+    ld a, [wRec]
+    add 8
+    ld l, a
+    ld a, [wRec + 1]
+    adc 0
+    ld h, a
+    ret
+.general:
+    xor a
+    ld [wAx], a
     ld a, [wNX]                 ; ex = x - ax
     sub [hl]
     ld [wEx], a
