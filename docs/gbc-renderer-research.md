@@ -620,8 +620,8 @@ fps here is 2²¹ / (those cycles + 15 k for the game), capped at the 19.9 fps o
   Nearly every position has a facing at the 19.9 fps cap, usually into a nearby wall, and one below 6 fps.
 * **The slow facings run along the map's long east–west axis.** Looking east or west down the chain of rooms through the central hall sees the most cells and portals.
   North and south look into nearby walls and run about 50 % faster.
-* **The heaviest places** are the centre of the hall, the computer room at the top and the corridor west of the hall. Their worst facings fall to 2–4 fps.
-  The start room, the far-west room and the eastern zig-zag stay at 12–20 fps on average.
+* **The heaviest places** are the centre of the big hall, the room at the top of the map and the corridor west of the hall. Their worst facings fall to 2–4 fps.
+  The room at the bottom, the far-west room and the eastern zig-zag stay at 12–20 fps on average.
 * These are the same 13.0 fps median and 4.7 fps p10 as the random views of §5.3. The game's fog governor lifts the tail to about 6 fps at p10.
   Turning stays at 60 Hz whatever the render costs (timewarp, §3.6), so a slow pose shows up as stutter when walking, not when turning.
 
