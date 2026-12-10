@@ -24,7 +24,8 @@ h1,h2,.num{font-family:"Chakra Petch","IBM Plex Sans",sans-serif}
 .band{padding:clamp(24px,4vw,56px) max(5vw,16px);max-width:1240px;margin:0 auto}
 h1{font-size:clamp(32px,5vw,48px);line-height:1.05;margin:0 0 10px;text-wrap:balance;font-weight:700}
 .lede{color:var(--mute);max-width:62ch;margin:0}
-.stage{display:grid;grid-template-columns:minmax(0,560px) minmax(0,1fr);gap:clamp(20px,4vw,56px);align-items:start;margin-top:28px}
+.intro{padding-top:0;padding-bottom:clamp(16px,2vw,28px)}
+.stage{display:grid;grid-template-columns:minmax(0,560px) minmax(0,1fr);gap:clamp(20px,4vw,56px);align-items:start;margin-top:0}
 /* the console */
 .dev{position:relative;background:linear-gradient(160deg,#9a3a26 0%,var(--case) 22%,var(--case2) 100%);border-radius:22px 22px 70px 22px;
   padding:22px 22px 30px;box-shadow:inset 0 2px 0 #c4583c,inset 0 -6px 18px #2a0b06,0 30px 60px -20px #000,0 0 120px -30px #f0c44833}
@@ -87,11 +88,7 @@ footer a,.lede a{color:var(--ink)}
 </style>
 </head>
 <body>
-<header class="band" style="padding-bottom:0">
-  <h1>E1M1, rendered live on a Game Boy Color</h1>
-  <p class="lede">An untextured Doom renderer written in SM83 assembly. Every frame is computed by the handheld's 8&nbsp;MHz CPU, running here in a WebAssembly emulator. Items, decorations and the (still frozen) zombies are drawn as sprites, clipped against the walls. Walk over items to pick them up, walk into doors to open them, and find the exit switch to finish the level. Turning responds 60 times a second: between rendered frames the last one slides sideways, a trick called timewarp.</p>
-</header>
-<main class="band" style="padding-top:0">
+<main class="band">
   <div class="stage">
     <div class="dev" aria-label="Handheld console">
       <div class="bez">
@@ -132,7 +129,7 @@ footer a,.lede a{color:var(--ink)}
         <li><kbd>Z</kbd> + <kbd>←</kbd><kbd>→</kbd> strafe (A button)</li>
         <li><kbd>X</kbd> hold to run (B button)</li>
         <li><kbd>C</kbd> timewarp on or off (Select): compare turning</li>
-        <li><kbd>V</kbd> fog on or off (Start): far rooms stay dark when frames get slow</li>
+        <li><kbd>V</kbd> fog on or off (Start): when frames get slow, far rooms are drawn as a flat backdrop in their own colours</li>
         <li><kbd>D</kbd> dither blend on or off: off shows the crisp pixels, with the checker pattern that makes the in-between shades</li>
         <li>Doors open when you walk into them. The exit switch is in the far south-east, past three doors; touch it to finish. Health and armour bonuses count towards the items tally</li>
       </ul>
@@ -145,6 +142,10 @@ footer a,.lede a{color:var(--ink)}
     </aside>
   </div>
 </main>
+<header class="band intro">
+  <h1>E1M1, rendered live on a Game Boy Color</h1>
+  <p class="lede">An untextured Doom renderer written in SM83 assembly. Every frame is computed by the handheld's 8&nbsp;MHz CPU, running here in a WebAssembly emulator. Items, decorations and the (still frozen) zombies are drawn as sprites, clipped against the walls. Walk over items to pick them up, walk into doors to open them, and find the exit switch to finish the level. Turning responds 60 times a second: between rendered frames the last one slides sideways, a trick called timewarp.</p>
+</header>
 <section class="band how">
   <h2>What the handheld is doing each frame</h2>
   <div><div class="num">80 × 96</div><p>render columns, each a short list of spans: ceiling, wall, floor. Two screen pixels per column; seven shades from four colours by dithering. The page blends the dither, as the handheld's small, soft screen does; press D to see the crisp pixels.</p></div>
@@ -265,7 +266,7 @@ function stats(now) {
 }
 // Map and guide arrow, from the player's position and facing in WRAM (wPosX, wPosY, wLiveAng).
 const mapC = $('map'), mctx = mapC.getContext('2d');
-let mapBg = null, posOff = 0, angOff = 0, cellNow = -1;
+let mapBg = null, posOff = 0, angOff = 0, cellNow = -1, arrowDeg = 0;
 const mb = (() => { let x0 = 1e9, y0 = 1e9, x1 = -1e9, y1 = -1e9;
   for (const [ax, ay, bx, by] of MAP.walls) { x0 = Math.min(x0, ax, bx); x1 = Math.max(x1, ax, bx); y0 = Math.min(y0, ay, by); y1 = Math.max(y1, ay, by); }
   const k = Math.min((mapC.width - 16) / (x1 - x0), (mapC.height - 16) / (y1 - y0));
@@ -300,8 +301,9 @@ function guide() {
   let t = 1;                             // aim at the first waypoint not almost reached
   while (t < path.length - 1 && Math.hypot(path[t][0] - x, path[t][1] - y) < 24) t++;
   let togo = 0; for (let i = 1; i < path.length; i++) togo += Math.hypot(path[i][0] - path[i - 1][0], path[i][1] - path[i - 1][1]);
-  const rel = Math.atan2(path[t][1] - y, path[t][0] - x) - ang;
-  $('arrow').style.transform = 'rotate(' + (-rel * 180 / Math.PI).toFixed(1) + 'deg)';
+  const rel = -(Math.atan2(path[t][1] - y, path[t][0] - x) - ang) * 180 / Math.PI;
+  arrowDeg += ((rel - arrowDeg) % 360 + 540) % 360 - 180;   // the short way round: no spin at the wrap
+  $('arrow').style.transform = 'rotate(' + arrowDeg.toFixed(1) + 'deg)';
   $('togo').textContent = togo < 40 ? 'here' : Math.round(togo);
   $('way').textContent = togo < 40 ? 'at the exit switch: walk into it' : 'units to the exit; the arrow points the way, up is straight ahead';
   if (!mapBg) mapBg = mapBackground();
