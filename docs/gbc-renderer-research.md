@@ -586,6 +586,8 @@ The union can be wrong only where a sprite straddles cells that are also separat
 
 The scripted walk drops from 15.8 to 15.3 fps, and the autopilot still finishes the level. Most of a projection is `VertexAngle` and the texel-row table, at 25 cycles per row.
 
+**Rotations.** Monster sprites carry DOOM's 5 rotation lumps. Projection picks the rotation from the angle between the viewer and the monster's facing, as `R_ProjectSprite` does, and rotations 6–8 are drawn as 4–2 mirrored. The thing table is copied to WRAMX bank 4 at level start, so things can move.
+
 **Pickups.** Things in the player's cell whose centre is within 31 units on both axes disappear if they are pickups. Health and armour bonuses count towards DOOM's items tally, shown on the complete screen ("ITEMS nn/38").
 
 Reproduce with:
@@ -668,6 +670,5 @@ Closing the gap to the §5.2 targets now depends on the heavy-tail work: fog, dy
    * What is left is dynamic resolution, at 40 columns (§3.8). By the fitted cost model (cycles ≈ 544·cells + 158·pieces + 250·front-facing + 496·vertices + 1.6–1.9 k·ranges + about 200·columns, R² = 0.999), it would save about 15 % on a median view.
 7. ~~Doors and the exit.~~ Done, see §5.3.
 8. ~~Things: sprites clipped by cell windows, pickups.~~ Done, see §5.4. Next steps:
-   * Monster rotations (5 frames, 3 of them mirrored).
    * Monsters that wake, walk and shoot, with a RAM thing table that moves things between cells' lists.
    * A weapon on OAM sprites.
