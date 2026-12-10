@@ -499,6 +499,8 @@ The HUD lives in the window layer, so a flip never touches it. A 32 Hz timer dri
 `TryMove` now works in two passes per cell:
 
 1. Passable portals: if the point is beyond one, continue in the neighbour cell.
+   With the outline cells (§5.7), one side of a cell can be several collinear pieces: the hangar's south side, on y = −3680, holds three portals and two wall stubs. The point is beyond all of their lines at once, so the first portal in the list took the player to the wrong neighbour, which then blocked the move: the steps south out of the hangar could not be walked.
+   So a portal is taken only if the point also lies within its extent along the line's major axis (0 ≤ t ≤ d). If none holds the point, the first portal crossed is taken, as before; that case is a point past a corner. The cell data has 202 collinear pairs of pieces with a portal among them, 9 of them sloped.
 2. Blocking lines: the point must not be beyond one. Within RADIUS of an axis-aligned line, it is blocked only alongside the segment, ± RADIUS (a coordinate compare).
 
 Pieces that round to zero length are dropped from the collision data. With the axis flag, they had acted as invisible infinite lines in the nukage room.
