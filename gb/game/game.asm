@@ -1,6 +1,7 @@
 ; GB DOOM: walk around E1M1, rendered live on a Game Boy Color.
 ;
-; Controls: Up/Down move, Left/Right turn, A + Left/Right strafe, hold B to run.
+; Controls: Up/Down move, Left/Right turn, A + Left/Right strafe, hold B to run,
+; Select toggles timewarp.
 ;
 ; Each frame: read the pad, move the player (with collision against the map's convex cells),
 ; RenderView (cell/portal traversal into per-column span lists), RasterFrame (span lists ->
@@ -8,8 +9,17 @@
 ; the back VRAM bank with general-purpose DMA over three VBlanks, writes the HUD and flips
 ; the BG map. Rendering of the next frame overlaps the copy.
 ;
-; Screen: BG map rows 0-11 = 160x96 view (tile index = strip*12 + row); map $9800 shows VRAM
-; bank 0, map $9C00 bank 1, so flipping LCDC bit 3 swaps buffers. Rows 12-17: HUD.
+; Timewarp: turning is read and applied 60 times a second in the VBlank handler. Until the
+; next rendered frame arrives, the last one is shifted sideways with SCX by the angle turned
+; since it was rendered (about 102 BAM per pixel at the centre), revealing black at the edge.
+; Each frame is rendered at the angle predicted for when it will be shown (the turn held
+; now, continued for the last frame's snapshot-to-display latency), so a steady turn
+; needs almost no shift.
+;
+; Screen: BG map rows 6-17 = 160x96 view (tile index = strip*12 + row), shown with SCY = 48;
+; map $9800 shows VRAM bank 0, map $9C00 bank 1, so flipping LCDC bit 3 swaps buffers.
+; Columns 20-31 of the view rows are black. The HUD is the window (WY = 96), drawn from
+; rows 0-5 of map $9C00, which the view does not use; it does not scroll.
 DEF wStrips EQU $A000           ; cartridge RAM: unaffected by the WRAMX bank RenderView selects
 
 INCLUDE "hardware.inc"
@@ -21,7 +31,9 @@ DEF COLBANK EQU 50
 DEF TURN    EQU 640             ; BAM per tick (32 ticks per second)
 DEF WALK    EQU 9               ; map units per tick
 DEF RUN     EQU 18
-DEF LCDC_BASE EQU LCDCF_ON | LCDCF_BGON | LCDCF_BG8000
+DEF LCDC_BASE EQU LCDCF_ON | LCDCF_BGON | LCDCF_BG8000 | LCDCF_WINON | LCDCF_WIN9C00
+DEF TURN60  EQU 341             ; BAM per VBlank (TURN * 32 / 60)
+DEF TWMAX   EQU 2458            ; largest timewarp shift: 24 pixels
 DEF T_BORDER EQU 240            ; HUD tiles, bank 0
 DEF T_SPACE  EQU 241
 DEF T_ZERO   EQU 242
@@ -66,7 +78,16 @@ DEF wPushed EQU $B02C
 DEF wAx     EQU $B02B           ; Cross: 1 if the line was axis-aligned
 DEF RADIUS  EQU 16
 DEF NEAR    EQU 3
-DEF wHud    EQU $B030           ; 14 tiles: fps (4), x (5), y (5)
+DEF wLiveAng  EQU $B030         ; view angle, turned by the VBlank handler
+DEF wPendAng  EQU $B032         ; angle of the frame being copied
+DEF wShownAng EQU $B034         ; angle of the frame on screen
+DEF wTW       EQU $B036         ; timewarp on
+DEF wPadPrev  EQU $B037
+DEF wVbl      EQU $B038         ; VBlank counter
+DEF wSnap     EQU $B039         ; wVbl when this frame's angle was taken
+DEF wPendSnap EQU $B03A         ; ... and for the frame being copied
+DEF wLat      EQU $B03B         ; VBlanks from angle snapshot to display, last frame
+DEF wHud    EQU $B040           ; 14 tiles: fps (4), x (5), y (5)
 
 SECTION "vblank vector", ROM0[$0040]
     jp VBlankISR
@@ -121,6 +142,7 @@ Start:
     call MapIndices
     ld hl, $9C00
     call MapIndices
+    call HudIndices
     ld a, 1
     ldh [rVBK], a
     ld hl, $9800
@@ -129,8 +151,16 @@ Start:
     ld hl, $9C00
     ld b, $08                   ; view tiles from bank 1
     call MapAttrs
+    call HudAttrs
     xor a
     ldh [rVBK], a
+    ldh [rSCX], a
+    ld a, 48
+    ldh [rSCY], a
+    ld a, 96
+    ldh [rWY], a
+    ld a, 7
+    ldh [rWX], a
     ; game state
     ld hl, wPosX
     xor a
@@ -151,8 +181,14 @@ Start:
     ldh [hPY + 1], a
     ld a, LOW(START_ANG)
     ldh [hViewAngle], a
+    ld [wLiveAng], a
+    ld [wPendAng], a
+    ld [wShownAng], a
     ld a, HIGH(START_ANG)
     ldh [hViewAngle + 1], a
+    ld [wLiveAng + 1], a
+    ld [wPendAng + 1], a
+    ld [wShownAng + 1], a
     ld a, START_CELL
     ldh [hCell], a
     call NudgeView
@@ -164,7 +200,12 @@ Start:
     ld [wFrames], a
     ld [wFpsT], a
     ld [wPad], a
-    inc a
+    ld [wPadPrev], a
+    ld [wVbl], a
+    ld a, 6
+    ld [wLat], a
+    ld a, 1
+    ld [wTW], a
     ld [wBack], a               ; bank 0 is shown first
     ld hl, wHud
     ld b, 14
@@ -188,7 +229,39 @@ Start:
     ei
 
 MainLoop:
-    call ReadPad
+    di                          ; render at the angle the turn will have reached when shown
+    ld a, [wVbl]
+    ld [wSnap], a
+    ld a, [wLiveAng]
+    ld l, a
+    ld a, [wLiveAng + 1]
+    ld h, a
+    ld a, [wPad]
+    ei
+    ld de, TURN60
+    bit 0, a
+    jr nz, .snap                ; strafing
+    bit 5, a
+    jr nz, .pred
+    ld de, -TURN60
+    bit 4, a
+    jr z, .snap
+.pred:
+    ld a, [wLat]
+    cp 13
+    jr c, .lat
+    ld a, 12
+.lat:
+    and a
+    jr z, .snap
+.p: add hl, de
+    dec a
+    jr nz, .p
+.snap:
+    ld a, l
+    ldh [hViewAngle], a
+    ld a, h
+    ldh [hViewAngle + 1], a
     call UpdatePlayer
     call RenderView
 .wait:                          ; the tile buffer is free once the last frame is copied
@@ -201,22 +274,32 @@ MainLoop:
     call RasterFrame
     ei
     call UpdateHud
+    ldh a, [hViewAngle]
+    ld [wPendAng], a
+    ldh a, [hViewAngle + 1]
+    ld [wPendAng + 1], a
+    ld a, [wSnap]
+    ld [wPendSnap], a
     ld a, 1
     ld [wPend], a
     jp MainLoop
 
-; ---------------------------------------------------------------- VBlank: copy and flip
+; ---------------------------------------------------------------- VBlank: copy, flip, turn
 VBlankISR:
     push af
     push bc
+    push de
     push hl
-    ld a, [wPend]
-    and a
-    jr z, .out
+    ld a, [wVbl]
+    inc a
+    ld [wVbl], a
     ldh a, [rLY]                ; a late interrupt (after RasterFrame's DI) may have
     sub 144                     ; missed most of VBlank: wait for the next one
     cp 4
-    jr nc, .out
+    jp nc, .out
+    ld a, [wPend]
+    and a
+    jr z, .turn
     ld a, [wBack]
     ldh [rVBK], a
     ld a, [wPend]
@@ -241,27 +324,19 @@ VBlankISR:
     inc a
     ld [wPend], a
     cp 4
-    jr nz, .out
-    ; all copied: HUD into the back map, flip
+    jr nz, .turn
+    ; all copied: HUD, flip
     xor a
     ld [wPend], a
     ldh [rVBK], a
-    ld a, [wBack]
-    and a
-    ld h, $98
-    jr z, .m0
-    ld h, $9C
-.m0:
     ld bc, wHud
-    ld l, LOW(14 * 32 + 5)
-    inc h
+    ld hl, $9C00 + 2 * 32 + 5
     ld a, 4
     call .copy
-    ld l, LOW(16 * 32 + 3)
-    inc h
+    ld l, LOW(4 * 32 + 3)
     ld a, 5
     call .copy
-    ld l, LOW(16 * 32 + 12)
+    ld l, LOW(4 * 32 + 12)
     ld a, 5
     call .copy
     ld a, [wBack]
@@ -274,8 +349,90 @@ VBlankISR:
     ld a, [wBack]
     xor 1
     ld [wBack], a
+    ld a, [wPendAng]
+    ld [wShownAng], a
+    ld a, [wPendAng + 1]
+    ld [wShownAng + 1], a
+    ld a, [wPendSnap]
+    ld b, a
+    ld a, [wVbl]
+    sub b
+    ld [wLat], a
+.turn:
+    call ReadPad
+    ld b, a
+    ld a, [wPadPrev]            ; Select (newly pressed) toggles timewarp
+    cpl
+    and b
+    bit 2, a
+    jr z, .nosel
+    ld a, [wTW]
+    xor 1
+    ld [wTW], a
+.nosel:
+    ld a, b
+    ld [wPadPrev], a
+    bit 0, a                    ; A held: Left/Right strafe instead
+    jr nz, .scx
+    ld de, TURN60
+    bit 5, a
+    jr nz, .add
+    ld de, -TURN60
+    bit 4, a
+    jr z, .scx
+.add:
+    ld a, [wLiveAng]
+    add e
+    ld [wLiveAng], a
+    ld a, [wLiveAng + 1]
+    adc d
+    ld [wLiveAng + 1], a
+.scx:                           ; SCX = (shown - live) / 102.4, at most 24 pixels
+    xor a
+    ld h, a
+    ld a, [wTW]
+    and a
+    jr z, .set
+    ld a, [wLiveAng]
+    ld e, a
+    ld a, [wLiveAng + 1]
+    ld d, a
+    ld a, [wShownAng]
+    sub e
+    ld l, a
+    ld a, [wShownAng + 1]
+    sbc d
+    ld h, a
+    bit 7, h
+    jr nz, .neg
+    ld a, l
+    sub LOW(TWMAX)
+    ld a, h
+    sbc HIGH(TWMAX)
+    jr c, .mul
+    ld hl, TWMAX
+    jr .mul
+.neg:
+    ld a, l
+    add LOW(TWMAX)
+    ld a, h
+    adc HIGH(TWMAX)
+    bit 7, a
+    jr z, .mul
+    ld hl, -TWMAX
+.mul:
+    ld d, h
+    ld e, l
+    add hl, hl
+    add hl, hl
+    add hl, de
+    sra h
+.set:
+    ld a, h
+    ldh [rSCX], a
 .out:
     pop hl
+    pop de
     pop bc
     pop af
     reti
@@ -309,8 +466,10 @@ ReadPad:
     and $0F
     or b
     ld [wPad], a
+    ld b, a
     ld a, $30
     ldh [rP1], a
+    ld a, b
     ret
 
 UpdatePlayer:
@@ -343,16 +502,9 @@ UpdatePlayer:
     ld [wDx + 1], a
     ld [wDy], a
     ld [wDy + 1], a
-    ld a, [wPad]
+    ld a, [wPad]                ; (turning happens in the VBlank handler)
     bit 0, a
-    jr nz, .strafe
-    bit 5, a
-    call nz, TurnLeft
-    ld a, [wPad]
-    bit 4, a
-    call nz, TurnRight
-    jr .fwd
-.strafe:
+    jr z, .fwd
     bit 5, a
     jr z, .sr
     ldh a, [hViewAngle + 1]
@@ -427,32 +579,6 @@ UpdatePlayer:
     ld a, [wNCell]
     ldh [hCell], a
     jp NudgeView
-
-TurnLeft:
-    ld a, [wDt]
-    ld b, a
-.t: ldh a, [hViewAngle]
-    add LOW(TURN)
-    ldh [hViewAngle], a
-    ldh a, [hViewAngle + 1]
-    adc HIGH(TURN)
-    ldh [hViewAngle + 1], a
-    dec b
-    jr nz, .t
-    ret
-
-TurnRight:
-    ld a, [wDt]
-    ld b, a
-.t: ldh a, [hViewAngle]
-    sub LOW(TURN)
-    ldh [hViewAngle], a
-    ldh a, [hViewAngle + 1]
-    sbc HIGH(TURN)
-    ldh [hViewAngle + 1], a
-    dec b
-    jr nz, .t
-    ret
 
 ; A = direction (256 steps): wDx += cos * wDist, wDy += sin * wDist (8.8)
 AddMove:
@@ -1045,43 +1171,46 @@ CopyFont:                       ; 256 bytes from HL to tiles 240-255 of the curr
     jr nz, .c
     ret
 
-; HL = map; rows 0-11 get strip-major view tile indices, row 12 the border, 13-17 blank
-; and the HUD labels (VBK = 0)
+; HL = map (VBK = 0): blank tiles everywhere, the view's tile indices in rows 6-17
 MapIndices:
     push hl
+    ld bc, 32 * 32
+.clr:
+    ld a, T_SPACE
+    ld [hl+], a
+    dec bc
+    ld a, b
+    or c
+    jr nz, .clr
+    pop hl
+    ld de, 6 * 32
+    add hl, de
     ld c, 0                     ; row
 .row:
-    ld b, 0                     ; column
-    ld a, c
-    cp 12
-    jr nc, .hudrow
     ld e, c                     ; index = col*12 + row
+    ld b, 20
 .v: ld a, e
     ld [hl+], a
     add 12
     ld e, a
-    inc b
-    ld a, b
-    cp 20
-    jr nz, .v
-    jr .rowend
-.hudrow:
-    ld a, T_BORDER
-    jr z, .top
-    ld a, T_SPACE
-.top:
-    ld b, 20
-.h: ld [hl+], a
     dec b
-    jr nz, .h
-.rowend:
+    jr nz, .v
     ld de, 32 - 20
     add hl, de
     inc c
     ld a, c
-    cp 18
+    cp 12
     jr nz, .row
-    pop hl
+    ret
+
+; HUD rows 0-5 of map $9C00 (VBK = 0): border on row 0, labels
+HudIndices:
+    ld hl, $9C00
+    ld b, 20
+    ld a, T_BORDER
+.b: ld [hl+], a
+    dec b
+    jr nz, .b
     ld de, Labels
 .lab:
     ld a, [de]
@@ -1092,35 +1221,56 @@ MapIndices:
     ld b, a
     inc a
     ret z                       ; offset $FFxx ends the list
-    push hl
+    ld hl, $9C00
     add hl, bc
     ld a, [de]
     ld [hl], a
-    pop hl
     inc de
     jr .lab
 
-; HL = map (VBK = 1), B = attribute for view rows; HUD rows use palette 1, labels bank 1
+; HL = map (VBK = 1), B = attribute of the view tiles; everything else palette 0, bank 0
 MapAttrs:
     push hl
-    ld c, 0
+    push bc
+    ld bc, 32 * 32
+.clr:
+    xor a
+    ld [hl+], a
+    dec bc
+    ld a, b
+    or c
+    jr nz, .clr
+    pop bc
+    pop hl
+    ld de, 6 * 32
+    add hl, de
+    ld c, 12
 .row:
     ld e, 20
-    ld a, c
-    cp 12
     ld a, b
-    jr c, .a
-    ld a, 1
 .a: ld [hl+], a
     dec e
     jr nz, .a
     ld de, 32 - 20
     add hl, de
-    inc c
-    ld a, c
-    cp 18
+    dec c
     jr nz, .row
-    pop hl
+    ret
+
+; HUD attributes (VBK = 1): palette 1, labels from tile bank 1
+HudAttrs:
+    ld hl, $9C00
+    ld c, 6
+.row:
+    ld b, 20
+    ld a, 1
+.a: ld [hl+], a
+    dec b
+    jr nz, .a
+    ld de, 32 - 20
+    add hl, de
+    dec c
+    jr nz, .row
     ld de, Labels
 .lab:
     ld a, [de]
@@ -1132,27 +1282,26 @@ MapAttrs:
     inc a
     ret z
     inc de
-    push hl
+    ld hl, $9C00
     add hl, bc
     ld [hl], $09                ; palette 1, tile bank 1
-    pop hl
     jr .lab
 
-; HUD labels: map offset (row * 32 + column), tile in bank 1
+; HUD labels: window map offset (row * 32 + column), tile in bank 1
 MACRO LABEL
     dw \1 * 32 + \2
     db \3
 ENDM
 Labels:
-    LABEL 14, 1, L_F
-    LABEL 14, 2, L_P
-    LABEL 14, 3, L_S
-    LABEL 14, 15, L_E
-    LABEL 14, 16, L_1
-    LABEL 14, 17, L_M
-    LABEL 14, 18, L_1
-    LABEL 16, 1, L_X
-    LABEL 16, 10, L_Y
+    LABEL 2, 1, L_F
+    LABEL 2, 2, L_P
+    LABEL 2, 3, L_S
+    LABEL 2, 15, L_E
+    LABEL 2, 16, L_1
+    LABEL 2, 17, L_M
+    LABEL 2, 18, L_1
+    LABEL 4, 1, L_X
+    LABEL 4, 10, L_Y
     dw $FFFF
 
 WaitVBlank:
