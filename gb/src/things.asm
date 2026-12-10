@@ -13,8 +13,10 @@ INCLUDE "things.inc"
 
 DEF SPRBANK   EQU 51
 DEF SCELLTAB  EQU $4000         ; per cell: pointer to its thing list
-DEF STHINGS   EQU $4400         ; things, 8 bytes: x y floor sprite lightrow
-DEF SSPRITES  EQU $4800         ; sprites, 8 bytes: tw th lo to(2) ctab(2)
+DEF STHINGS   EQU $4400         ; things, 16 bytes: x y floor sprite lightrow facing cell
+DEF SSPRITES  EQU $4C00         ; sprites, 8 bytes: tw th lo to(2) ctab(2) kind
+DEF THBANK    EQU 4             ; WRAMX bank of the things' RAM copy, where they can move
+DEF wThings   EQU $D000
 DEF NVIS      EQU 14
 DEF LZMIN     EQU 4 * 2048      ; nearer than 16 units: not drawn
 DEF XOFFMAX   EQU 96 * 256      ; centre more than 96 columns off the screen centre: not drawn
@@ -25,6 +27,10 @@ DEF wItems    EQU $A080         ; bonuses picked up
 DEF wThSlot   EQU $B100         ; per thing: slot, $FF not visible, $FE not projected yet
 DEF wNVis     EQU $B180
 DEF wOrder    EQU $B181         ; draw order (NVIS bytes)
+DEF wTFace    EQU $B1C2
+DEF wTKind    EQU $B1C3
+DEF wTFlip    EQU $B1C4
+DEF wDFlip    EQU $B1C5
 DEF wTI       EQU $B190         ; ProjectThing temporaries
 DEF wTFl      EQU $B191
 DEF wTSpr     EQU $B193
@@ -61,13 +67,33 @@ DEF P_X1      EQU $A5
 DEF P_U0      EQU $A6
 DEF P_US      EQU $A8
 DEF P_CMAP    EQU $AA
+DEF P_FLIP    EQU $AE
 DEF P_ROWS    EQU $B0
 DEF P_BLK     EQU $F2           ; per sprite colour: its row writer (RowEnd of its colour)
 
 SECTION "things", ROM0
 
-; Level start: every thing is there.
+; Level start: every thing is there, where the map puts it.
 ThingsInit::
+    ldh a, [rSVBK]
+    push af
+    ld a, THBANK
+    ldh [rSVBK], a
+    ld a, SPRBANK
+    ld [rROMB0], a
+    ld hl, STHINGS
+    ld de, wThings
+    ld bc, NTHINGS * 16
+.cp:
+    ld a, [hl+]
+    ld [de], a
+    inc de
+    dec bc
+    ld a, b
+    or c
+    jr nz, .cp
+    pop af
+    ldh [rSVBK], a
     ld hl, wThGone
     ld b, NTHINGS
     xor a
@@ -126,8 +152,11 @@ Pickups::
     add hl, hl
     add hl, hl
     add hl, hl
-    ld bc, STHINGS
+    add hl, hl
+    ld bc, wThings
     add hl, bc
+    ld a, THBANK
+    ldh [rSVBK], a
     ld a, [hl+]                 ; |x - px| <= 31
     ld c, a
     ld a, [hl+]
@@ -167,6 +196,8 @@ Pickups::
     pop hl
     dec c
     jr nz, .next
+    ld a, 1
+    ldh [rSVBK], a
     ret
 .near:                          ; BC = coordinate; carry if |BC - [hPX]| <= 31. Keeps HL, DE.
     push hl
@@ -339,8 +370,13 @@ ProjectThing:
     add hl, hl
     add hl, hl
     add hl, hl
-    ld de, STHINGS
+    add hl, hl
+    ld de, wThings
     add hl, de
+    ldh a, [rSVBK]
+    ld b, a
+    ld a, THBANK
+    ldh [rSVBK], a
     ld a, [hl+]
     ldh [hVX], a
     ld a, [hl+]
@@ -355,8 +391,54 @@ ProjectThing:
     ld [wTFl + 1], a
     ld a, [hl+]
     ld [wTSpr], a
-    ld a, [hl]
+    ld a, [hl+]
     ld [wTLr], a
+    ld a, [hl]
+    ld [wTFace], a
+    ld a, b
+    ldh [rSVBK], a
+    ld a, [wTSpr]
+    add a
+    add a
+    add a
+    add 7
+    ld l, a
+    ld h, HIGH(SSPRITES)
+    ld a, [hl]
+    ld [wTKind], a
+    call VertexAngle
+    jp c, .invisible
+    xor a
+    ld [wTFlip], a
+    ld a, [wTKind]
+    bit 2, a
+    jr z, .norot
+    ldh a, [hVTheta + 1]        ; DOOM's rotation: (theta + 202.5 deg - facing) / 45 deg
+    add $90
+    ld hl, wTFace
+    sub [hl]
+    swap a
+    srl a
+    and 7
+    cp 5
+    jr c, .nf
+    ld b, a
+    ld a, 1
+    ld [wTFlip], a              ; rotations 6-8 are 4-2 mirrored
+    ld a, b
+.nf:
+    add LOW(RotTab)
+    ld l, a
+    ld a, 0
+    adc HIGH(RotTab)
+    ld h, a
+    ld a, [hl]
+    ld hl, wTSpr
+    add [hl]
+    ld [hl], a
+.norot:
+    ld a, SPRBANK
+    ld [rROMB0], a
     ld a, [wTSpr]
     add a
     add a
@@ -373,8 +455,6 @@ ProjectThing:
     ld [wTTo], a
     ld a, [hl]
     ld [wTTo + 1], a
-    call VertexAngle
-    jp c, .invisible
     ld hl, hViewAngle           ; a = theta - view, |a| < $4000
     ldh a, [hVTheta]
     sub [hl]
@@ -556,6 +636,9 @@ ProjectThing:
     ld a, [wTX0]
     ld [hl+], a
     ld a, [wTX1]
+    ld [hl], a
+    ld l, P_FLIP
+    ld a, [wTFlip]
     ld [hl], a
     ; clip windows of [x0, x1) closed
     ld a, [wTX0]
@@ -834,6 +917,8 @@ ProjectThing:
     ld [hl], a
     ret
 
+RotTab:                         ; rotation 1-8 -> sprite offset (6-8 mirrored)
+    db 0, 1, 2, 3, 4, 3, 2, 1
 CMapTab:                        ; [smax * 4 + c] = (c * smax + 3) / 6
 FOR S, 7
 FOR C, 4
@@ -927,6 +1012,9 @@ DrawSlot:
     add a
     add a
     ld e, a
+    ld l, P_FLIP
+    ld a, [hl]
+    ld [wDFlip], a
     ld l, P_X0
     ld a, [hl+]
     ld [wDX], a
@@ -975,6 +1063,14 @@ ThCol:
     ld hl, wDTw
     cp [hl]
     jp nc, ThNextCol
+    ld b, a
+    ld a, [wDFlip]
+    and a
+    ld a, b
+    jr z, .nf
+    cpl                         ; mirrored: tw - 1 - column
+    add [hl]
+.nf:
     add a
     ld l, a
     ld a, [wDCtab]

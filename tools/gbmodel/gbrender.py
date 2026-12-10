@@ -413,8 +413,9 @@ class Things:
         self.n = 0
         self.things = []
         for i in range(128):
-            x, y, fl = (s16(u16(0x4400 + 8 * i + k)) for k in (0, 2, 4))
-            self.things.append((x, y, fl, rom[0x4400 + 8 * i + 6 - 0x4000], rom[0x4400 + 8 * i + 7 - 0x4000]))
+            a = 0x4400 + 16 * i
+            x, y, fl = (s16(u16(a + k)) for k in (0, 2, 4))
+            self.things.append([x, y, fl, rom[a + 6 - 0x4000], rom[a + 7 - 0x4000], rom[a + 8 - 0x4000]])
         self.lists = {}
         for c in range(0x200):
             p = u16(0x4000 + 2 * c)
@@ -422,16 +423,16 @@ class Things:
                 self.lists[c] = list(rom[p - 0x4000 + 1:p - 0x4000 + 1 + rom[p - 0x4000]])
         self.sprites = []
         for s in range(32):
-            a = 0x4800 + 8 * s - 0x4000
+            a = 0x4C00 + 8 * s - 0x4000
             tw, th, lo = rom[a], rom[a + 1], rom[a + 2]
             if not tw:
                 break
-            to, ctab = s16(u16(0x4800 + 8 * s + 3)), u16(0x4800 + 8 * s + 5)
+            to, ctab = s16(u16(0x4C00 + 8 * s + 3)), u16(0x4C00 + 8 * s + 5)
             cols = []
             for k in range(tw):
                 p = u16(ctab + 2 * k) - 0x4000
                 cols.append([tuple(rom[p + 1 + 3 * i:p + 4 + 3 * i]) for i in range(rom[p])])
-            self.sprites.append((tw, th, lo, to, cols))
+            self.sprites.append((tw, th, lo, to, cols, rom[a + 7]))
 
     gone = frozenset()                   # things picked up: never drawn
 
@@ -455,12 +456,17 @@ class Things:
 
     def project(self, i):
         T, R = self.T, self.R
-        x, y, fl, s, lr = self.things[i]
-        tw, th, lo, to, cols = self.sprites[s]
+        x, y, fl, s, lr, facing = self.things[i]
         va = T.vertex_angle(R.px, R.py, x, y)
         if va is None:
             return -1
         theta, ld = va
+        flip = 0
+        if self.sprites[s][5] & 4:                   # DOOM's rotation: the side facing the viewer
+            rot = ((theta + 0x9000 - (facing << 8)) & 0xFFFF) >> 13
+            s += (0, 1, 2, 3, 4, 3, 2, 1)[rot]
+            flip = rot > 4
+        tw, th, lo, to, cols, _ = self.sprites[s]
         a = s16(theta - R.view)
         if a >= 0x4000 or a <= -0x4000:
             return -1
@@ -493,7 +499,7 @@ class Things:
         rows = [min(max((Y0 + j * K2) >> 8, 0), 255) for j in range(th + 1)]
         smax = T.shadetab[lr * 256 + min(lz >> 7, 255)]
         cmap = [(c * smax + 3) // 6 for c in range(4)]
-        self.vis.append(dict(i=i, s=s, lz=lz, x0=x0, x1=x1, u0=u0, ustep=ustep, rows=rows, cmap=cmap,
+        self.vis.append(dict(i=i, s=s, flip=flip, lz=lz, x0=x0, x1=x1, u0=u0, ustep=ustep, rows=rows, cmap=cmap,
                              clip={x: [0xFF, 0] for x in range(x0, x1)}))
         return len(self.vis) - 1
 
@@ -502,14 +508,14 @@ class Things:
         order = sorted(range(len(self.vis)), key=lambda k: (-self.vis[k]["lz"], k))
         for k in order:
             v = self.vis[k]
-            tw, th, lo, to, cols = self.sprites[v["s"]]
+            tw, th, lo, to, cols, _ = self.sprites[v["s"]]
             u = v["u0"]
             for x in range(v["x0"], v["x1"]):
                 uu, u = u, s16(u + v["ustep"])
                 t, b = v["clip"][x]
                 if b < t or uu < 0 or (uu >> 9) >= tw:
                     continue
-                for j0, j1, c in cols[uu >> 9]:
+                for j0, j1, c in cols[tw - 1 - (uu >> 9) if v["flip"] else uu >> 9]:
                     for r in range(max(v["rows"][j0], t), min(v["rows"][j1], b + 1)):
                         img[r - YBIAS][2 * x] = img[r - YBIAS][2 * x + 1] = v["cmap"][c]
 

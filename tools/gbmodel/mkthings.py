@@ -7,11 +7,13 @@ cells (gb/src/things.asm, Things in gbrender.py).
 
 Layout (bank-relative addresses, bank mapped at $4000):
   $4000 per cell: pointer to its thing list (2), $0000 = none
-  $4400 things, 8 bytes: x(2) y(2) floor(2) sprite lightrow
-  $4800 sprites, 8 bytes: texel columns, texel rows, left offset (units), top offset (2,
+  $4400 things, 16 bytes: x(2) y(2) floor(2) sprite lightrow facing (256ths of a turn) cell,
+        6 spare (the game copies this table to RAM, where things can move)
+  $4C00 sprites, 8 bytes: texel columns, texel rows, left offset (units), top offset (2,
         units above the floor), pointer to the column table (2), kind: bit 0 picked up when
-        touched, bit 1 counted in the level's items tally
-  $4900 thing lists: count, thing ids; column tables: per texel column a pointer to its
+        touched, bit 1 counted in the level's items tally, bit 2 rotates: the next 4 sprites
+        are its rotations 2-5 (DOOM's A2A8, A3A7, A4A6, A5; 6-8 are 4-2 mirrored)
+  $4D00 thing lists: count, thing ids; column tables: per texel column a pointer to its
         runs: count, then (first texel row, end texel row, colour) per run
 usage: mkthings.py WAD CELLS OUTDIR [PREVIEW.ppm]
 """
@@ -24,11 +26,12 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "mapcomp"))
 import wad as wadlib                     # noqa: E402
 from gbrender import World               # noqa: E402
 
-CELLTAB, THINGS, SPRITES, DATA = 0x4000, 0x4400, 0x4800, 0x4900
+CELLTAB, THINGS, SPRITES, DATA = 0x4000, 0x4400, 0x4C00, 0x4D00
+ROTATIONS = ("A1", "A2A8", "A3A7", "A4A6", "A5")
 
-# doomednum -> sprite lump (first frame; monsters face the viewer)
+# doomednum -> sprite lump (first frame); monsters: the lump prefix of their 5 rotations
 SPRITE = {
-    9: "SPOSA1", 3004: "POSSA1", 2035: "BAR1A0",
+    9: "SPOS", 3004: "POSS", 2035: "BAR1A0",
     2014: "BON1A0", 2015: "BON2A0", 2011: "STIMA0", 2012: "MEDIA0", 2007: "CLIPA0",
     2008: "SHELA0", 2018: "ARM1A0", 2019: "ARM2A0", 2001: "SHOTA0", 2002: "MGUNA0",
     2003: "LAUNA0", 2046: "BROKA0", 2048: "AMMOA0", 2049: "SBOXA0",
@@ -112,10 +115,14 @@ def build(w, m, W):
             continue
         name = SPRITE[t.type]
         if name not in names:
-            names.append(name)
-            px, lo, to = patch(w, name)
             kind = (1 if t.type in PICKUP else 0) | (2 if t.type in COUNTED else 0)
-            sprites.append((quantise(px, pal), lo, to, kind))
+            lumps = [name] if len(name) > 4 else [name + r for r in ROTATIONS]
+            if len(lumps) > 1:
+                kind |= 4                        # rotates: the next 4 sprites are rotations 2-5
+            for k, lump in enumerate(lumps):
+                names.append(name if k == 0 else lump)
+                px, lo, to = patch(w, lump)
+                sprites.append((quantise(px, pal), lo, to, kind if k == 0 else 0))
         c = W.locate(t.x, t.y)
         if c < 0:                        # on a cell boundary after rounding: nearest cell
             c = next(iter(disc_cells(W, t.x, t.y, 2)), -1)
@@ -123,11 +130,12 @@ def build(w, m, W):
                 print("skipped: outside the map", t)
                 continue
         sec = W.sectors[W.cells[c][0]]
-        things.append((t.x, t.y, sec[0], names.index(name), min(max(sec[2], 0), 255) >> 3, c))
+        things.append((t.x, t.y, sec[0], names.index(name), min(max(sec[2], 0), 255) >> 3, c,
+                       round(t.angle / 360 * 256) & 0xFF))
     assert len(things) <= 128 and len(sprites) <= 32
     ptr = DATA
     lists = {}
-    for i, (x, y, _, s, _, c) in enumerate(things):
+    for i, (x, y, _, s, _, c, _) in enumerate(things):
         tex, lo, to, _ = sprites[s]
         r = max(lo, 2 * len(tex[0]) - lo)
         for cc in disc_cells(W, x, y, r):
@@ -138,8 +146,8 @@ def build(w, m, W):
         rom[ptr - 0x4000] = len(ids)
         rom[ptr - 0x4000 + 1:ptr - 0x4000 + 1 + len(ids)] = bytes(ids)
         ptr += 1 + len(ids)
-    for i, (x, y, fl, s, lr, _) in enumerate(things):
-        struct.pack_into("<hhhBB", rom, THINGS - 0x4000 + 8 * i, x, y, fl, s, lr)
+    for i, (x, y, fl, s, lr, c, ang) in enumerate(things):
+        struct.pack_into("<hhhBBBB", rom, THINGS - 0x4000 + 16 * i, x, y, fl, s, lr, ang, c)
     for s, (tex, lo, to, kind) in enumerate(sprites):
         tw, th = len(tex[0]), len(tex)
         ctab = ptr

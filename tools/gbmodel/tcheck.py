@@ -51,6 +51,8 @@ def main():
     cpu = SM83(rom, sym)
     for k, s in enumerate(door_slots(World(sys.argv[4], doors=False))):   # doors open
         cpu.wr16(0xCEA0 + 2 * k, W.sectors[s][1] & 0xFFFF)
+    cpu.call("ThingsInit")
+    cpu.wram_bank = 1
     bad, cyc, nvis = 0, [], []
     for i, (x, y, ang) in enumerate(views):
         cell = W.locate(x, y)
