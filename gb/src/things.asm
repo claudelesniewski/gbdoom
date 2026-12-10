@@ -20,6 +20,8 @@ DEF LZMIN     EQU 4 * 2048      ; nearer than 16 units: not drawn
 DEF XOFFMAX   EQU 96 * 256      ; centre more than 96 columns off the screen centre: not drawn
 DEF XBIAS     EQU 64            ; sprite columns are 8.8, biased by 64 columns
 
+DEF wThGone   EQU $A000         ; per thing: 1 once picked up (cartridge RAM below BUF_A)
+DEF wItems    EQU $A080         ; bonuses picked up
 DEF wThSlot   EQU $B100         ; per thing: slot, $FF not visible, $FE not projected yet
 DEF wNVis     EQU $B180
 DEF wOrder    EQU $B181         ; draw order (NVIS bytes)
@@ -64,16 +66,130 @@ DEF P_BLK     EQU $F2           ; per sprite colour: its row writer (RowEnd of i
 
 SECTION "things", ROM0
 
-; Mark every thing as not projected yet. Called by RenderView.
+; Level start: every thing is there.
+ThingsInit::
+    ld hl, wThGone
+    ld b, NTHINGS
+    xor a
+.c: ld [hl+], a
+    dec b
+    jr nz, .c
+    ld [wItems], a
+    ret
+
+; Mark every thing as not projected yet, or not visible if it was picked up. Called by
+; RenderView.
 ThingsBegin:
     ld hl, wThSlot
+    ld de, wThGone
     ld b, NTHINGS
-    ld a, $FE
-.c: ld [hl+], a
+.c: ld a, [de]
+    inc e
+    add $FE                     ; 0 -> $FE, 1 -> $FF
+    ld [hl+], a
     dec b
     jr nz, .c
     xor a
     ld [wNVis], a
+    ret
+
+; Pick up the things listed for the player's cell that the player touches (centres
+; within 31 units on both axes) and that can be picked up. Counts bonuses in wItems.
+Pickups::
+    ldh a, [hCell]
+    ld l, a
+    ld h, 0
+    add hl, hl
+    ld a, SPRBANK
+    ld [rROMB0], a
+    ld a, h
+    add HIGH(SCELLTAB)
+    ld h, a
+    ld a, [hl+]
+    ld h, [hl]
+    ld l, a
+    or h
+    ret z
+    ld a, [hl+]
+    ld c, a
+.next:
+    ld a, [hl+]
+    push hl
+    push bc
+    ld e, a
+    ld d, HIGH(wThGone)
+    ld a, [de]
+    and a
+    jr nz, .skip
+    ld l, e
+    ld h, 0
+    add hl, hl
+    add hl, hl
+    add hl, hl
+    ld bc, STHINGS
+    add hl, bc
+    ld a, [hl+]                 ; |x - px| <= 31
+    ld c, a
+    ld a, [hl+]
+    ld b, a
+    call .near
+    jr nc, .skip
+    ld a, [hl+]
+    ld c, a
+    ld a, [hl+]
+    ld b, a
+    push hl
+    ld hl, hPY
+    call .near2
+    pop hl
+    jr nc, .skip
+    inc l
+    inc l
+    ld a, [hl]                  ; sprite -> kind
+    add a
+    add a
+    add a
+    add 7
+    ld l, a
+    ld h, HIGH(SSPRITES)
+    ld a, [hl]
+    bit 0, a
+    jr z, .skip
+    ld b, a
+    ld a, 1
+    ld [de], a                  ; gone
+    bit 1, b
+    jr z, .skip
+    ld hl, wItems
+    inc [hl]
+.skip:
+    pop bc
+    pop hl
+    dec c
+    jr nz, .next
+    ret
+.near:                          ; BC = coordinate; carry if |BC - [hPX]| <= 31. Keeps HL, DE.
+    push hl
+    ld hl, hPX
+    call .near2
+    pop hl
+    ret
+.near2:                         ; ... against [HL]
+    ld a, c
+    sub [hl]
+    ld c, a
+    inc l
+    ld a, b
+    sbc [hl]
+    ld b, a
+    ld a, c
+    add 31
+    ld c, a
+    ld a, b
+    adc 0
+    ret nz                      ; carry clear
+    ld a, c
+    cp 63
     ret
 
 ; A = cell being entered, with window [hXL, hXR) in wClip. Keeps DE. Maps SPRBANK and others.

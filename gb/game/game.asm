@@ -222,6 +222,7 @@ Start:
     ld a, START_CELL
     ldh [hCell], a
     call InitDoors
+    call ThingsInit
     xor a
     ld [wTimeT], a
     ld [wTimeS], a
@@ -307,6 +308,7 @@ MainLoop:
     ld a, h
     ldh [hViewAngle + 1], a
     call UpdatePlayer
+    call Pickups
     call UpdateDoors
     call LevelClock
     jp c, Complete
@@ -1208,19 +1210,42 @@ Complete:
     ld [wHud + 1], a
     di
     call WaitVBlank
+    ld a, [wItems]              ; items: two digits each, of NITEMS
+    call TwoDigits
+    ld [wHud + 3], a
+    ld a, b
+    ld [wHud + 4], a
+    ld a, NITEMS
+    call TwoDigits
+    ld [wHud + 5], a
+    ld a, b
+    ld [wHud + 6], a
+    di
+    call WaitVBlank
     ld de, CompleteRows
     ld hl, $9C00 + 2 * 32
+    call .row
+    ld hl, $9C00 + 3 * 32
     call .row
     ld hl, $9C00 + 4 * 32
     call .row
     xor a
     ldh [rVBK], a
     ld a, [wHud]
-    ld [$9C00 + 4 * 32 + 6], a
+    ld [$9C00 + 3 * 32 + 6], a
     ld a, [wHud + 1]
-    ld [$9C00 + 4 * 32 + 8], a
+    ld [$9C00 + 3 * 32 + 8], a
     ld a, [wHud + 2]
-    ld [$9C00 + 4 * 32 + 9], a
+    ld [$9C00 + 3 * 32 + 9], a
+    ld hl, wHud + 3
+    ld a, [hl+]
+    ld [$9C00 + 4 * 32 + 7], a
+    ld a, [hl+]
+    ld [$9C00 + 4 * 32 + 8], a
+    ld a, [hl+]
+    ld [$9C00 + 4 * 32 + 10], a
+    ld a, [hl]
+    ld [$9C00 + 4 * 32 + 11], a
     ei
 .stop:
     halt
@@ -1248,6 +1273,19 @@ Complete:
 
 CompleteRows:
     INCBIN "complete.bin"
+
+; A = 0..99 -> A = tens digit tile, B = ones digit tile
+TwoDigits:
+    ld b, -1
+.t: inc b
+    sub 10
+    jr nc, .t
+    add 10 + T_ZERO
+    ld c, a
+    ld a, b
+    add T_ZERO
+    ld b, c
+    ret
 
 ; ---------------------------------------------------------------- doors
 ; Doors start closed. Walking into one opens it; it stays open DOORWAIT ticks, then closes,
