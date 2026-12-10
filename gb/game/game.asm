@@ -117,6 +117,8 @@ DEF wViewCell EQU $B075         ; cell of the render position hPX, hPY
 DEF wSimCell  EQU $B076         ; the player's cell (hCell) while hCell is wViewCell
 DEF wPredOn   EQU $B077         ; 1 if the render position is a predicted one
 DEF wMoveAx   EQU $B078         ; the move made: 0 both axes, 1 x only, 2 y only
+DEF wFallC    EQU $B079         ; TryMove: neighbour of the first crossed portal, $FF if none
+DEF wPNbr     EQU $B07A         ; TryMove: neighbour of the portal being tested
 DEF wStill    EQU $B080         ; 1 at rest: the fog steps out each frame (RestCheck)
 DEF wSame     EQU $B081         ; 1 if this frame's render pose is the last one rendered
 DEF wFogMv    EQU $B082         ; the governor's fog level when the player came to rest
@@ -1448,11 +1450,13 @@ TryMove::
 .cell:
     xor a
     ld [wNearP], a
+    dec a
+    ld [wFallC], a
     call CellPieces
 .ppiece:
     ld a, [wCnt]
     and a
-    jr z, .walls
+    jr z, .pend
     dec a
     ld [wCnt], a
     call RecFlags
@@ -1472,9 +1476,24 @@ TryMove::
     or b
     or c
     jr z, .pnear
-    inc hl                      ; beyond a passable portal: continue in the neighbour
-    inc hl
-    ld a, [hl]
+    inc hl                      ; beyond a passable portal: continue in the neighbour if the
+    inc hl                      ; point is also within the portal's extent (collinear pieces
+    ld a, [hl]                  ; share the line); else remember the first one crossed
+    ld [wPNbr], a
+    call Within
+    ld a, [wPNbr]
+    jr c, .take
+    ld a, [wFallC]
+    inc a
+    jr nz, .pnext
+    ld a, [wPNbr]
+    ld [wFallC], a
+    jr .pnext
+.pend:
+    ld a, [wFallC]              ; no portal holds the point: take the first one crossed
+    cp $FF
+    jr z, .walls
+.take:
     ld [wNCell], a
     ld a, [wIter]
     dec a
@@ -1502,7 +1521,7 @@ TryMove::
     ld [wNearP], a
 .pnext:
     call NextRec
-    jr .ppiece
+    jp .ppiece
 .walls:
     call CellPieces
 .wpiece:
@@ -1631,6 +1650,93 @@ Alongside:
     ld c, l
     ld hl, 2 * RADIUS
     add hl, de                  ; and below d + 2R
+    ld a, c
+    sub l
+    ld a, b
+    sbc h
+    ret
+.no:
+    and a
+    ret
+
+; Record wRec: carry set if the point's coordinate along the line's major axis lies within the
+; segment's: 0 <= t <= d, with t from a and d = dx or dy, both made positive.
+Within:
+    call RecHL
+    inc hl
+    inc hl
+    inc hl
+    inc hl
+    ld a, [hl+]
+    ld c, a
+    ld a, [hl+]
+    ld b, a                     ; BC = dx
+    ld a, [hl+]
+    ld e, a
+    ld d, [hl]                  ; DE = dy
+    bit 7, b                    ; |dx| -> BC, |dy| -> DE
+    jr z, .px
+    xor a
+    sub c
+    ld c, a
+    ld a, 0
+    sbc b
+    ld b, a
+.px:bit 7, d
+    jr z, .py
+    xor a
+    sub e
+    ld e, a
+    ld a, 0
+    sbc d
+    ld d, a
+.py:ld a, c                     ; |dx| >= |dy|: along x
+    sub e
+    ld a, b
+    sbc d
+    call RecHL
+    ld de, wNX
+    jr nc, .g
+    inc hl
+    inc hl
+    ld de, wNY
+.g: ld a, [de]
+    sub [hl]
+    ld c, a
+    inc de
+    inc hl
+    ld a, [de]
+    sbc [hl]
+    ld b, a                     ; BC = t
+    inc hl
+    inc hl
+    inc hl
+    ld a, [hl+]
+    ld e, a
+    ld d, [hl]                  ; DE = d
+    bit 7, d
+    jr z, .pos
+    xor a
+    sub c
+    ld c, a
+    ld a, 0
+    sbc b
+    ld b, a
+    xor a
+    sub e
+    ld e, a
+    ld a, 0
+    sbc d
+    ld d, a
+.pos:
+    bit 7, b
+    jr nz, .no                  ; t < 0
+    ld a, e                     ; carry iff t <= d, i.e. d - t >= 0: compute t - (d + 1)
+    add 1
+    ld l, a
+    ld a, d
+    adc 0
+    ld h, a
     ld a, c
     sub l
     ld a, b
