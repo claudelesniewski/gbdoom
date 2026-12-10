@@ -625,6 +625,19 @@ fps here is 2²¹ / (those cycles + 15 k for the game), capped at the 19.9 fps o
 * These are the same 13.0 fps median and 4.7 fps p10 as the random views of §5.3. The game's fog governor lifts the tail to about 6 fps at p10.
   Turning stays at 60 Hz whatever the render costs (timewarp, §3.6), so a slow pose shows up as stutter when walking, not when turning.
 
+**How far can fog go?** I re-rendered the 300 heaviest poses on the ROM at shorter fog distances:
+
+| Fog distance | off | 1024 | 768 | 512 | 384 | 256 | 192 | 128 |
+|---|---|---|---|---|---|---|---|---|
+| median fps | 3.3 | 3.6 | 3.8 | 4.6 | 5.7 | 7.0 | 8.7 | 11.5 |
+| p10 fps | 2.6 | 2.7 | 2.8 | 3.3 | 4.0 | 4.8 | 6.0 | 7.4 |
+
+Fog helps, but even at 128 units, with everything past the nearest walls black, the median is only 11.5 fps. There are two reasons:
+
+* **Fog skips most portals.** It is only tested at portals between different sectors, never at the internal portals that split one sector into convex cells. It also measures the distance to the portal's infinite line, not to the segment. In the model, testing the segment distance at every portal only lifts the 384-unit median from 5.7 to about 6.3 fps.
+* **Cells are walked many times.** Pillars and doorways split the view into several windows. Each window walks the cells behind it again.
+  In these 300 views, a frame makes **94 cell visits but enters only 32 distinct cells**. It tests **651 wall pieces where 198 would do**, if each cell were walked once.
+
 Reproduce (about 25 min on 4 cores):
 
 ```
@@ -692,6 +705,23 @@ The live ROM runs at 12.9 fps median and 4.8 fps at p10, at 80 columns with no f
 Closing the gap to the §5.2 targets now depends on the heavy-tail work: fog, dynamic resolution and examining fewer pieces.
 
 ### Immediate next steps
+
+**To do, in priority order** (rerun the pose survey of §5.5 after each round):
+
+1. **Walk each cell once per frame.** Heavy views make about 3× more cell visits than they enter distinct cells (§5.5). Instead, collect each cell's column windows and walk its pieces once, against the union of the windows.
+   Front-to-back order must still hold: a cell can run only after every cell in front of it in any of its windows.
+2. **Latency prediction for movement.** Render the position the player will be at when the frame is shown, as is already done for turning. It is nearly free.
+3. **Walk only the visible arc of a cell.** A cell's pieces form one closed chain, so the ones inside the window are a contiguous arc. Walk outward from the entry portal and stop at the window edges.
+4. **A better fog test.** Test the segment distance, not the infinite line, and test it at internal portals too. Use a per-(cell, octant) table of fog distances to set the budget before rendering, instead of reacting a frame late.
+5. **Prune or merge cells** that add almost nothing to the view. Make portal ranges cheaper: they cost about 1.9 k cycles each, the costliest term in the cost model.
+6. **Timewarp for walking (experiment).**
+   * Vertical zoom about the horizon, at whole-pixel precision: change `SCY` at the few scanlines where the source row steps (LYC interrupts).
+   * Horizontal zoom by rewriting the BG map so that tile columns repeat or drop out, 8 px at a time.
+   * Flat shading should hide repeated tiles inside walls. The artefacts are at wall edges and at the pop when the true frame arrives.
+7. Dynamic resolution, interlaced columns, distance LOD, frame-to-frame coherence, a faster `GetVertex`/`VertexAngle`, raster skipping of unchanged strips.
+8. Game: monsters that wake, walk and shoot; a weapon on OAM sprites with bob; the lift; sound; CGB hues; procedural wall textures; a cycle-count regression check in CI.
+
+**History:**
 1. ~~Obtain `DOOM1.WAD`.~~ Done. Place it at `wad/DOOM1.WAD` (git-ignored).
 2. ~~Map compiler and real statistics.~~ Done, see §5.1.
 3. ~~Phase 3 microbenchmarks.~~ Done, see §5.2.
