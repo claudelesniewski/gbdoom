@@ -16,6 +16,7 @@ A curve further right is better: fewer poses fall below each frame rate. The jum
 |---|---|---|---|---|---|---|---|
 | 0. First survey (depth-first traversal) | 3.0 | 4.0 | 4.7 | 6.9 | 13.0 | 60% | 44% |
 | 1. Queued traversal | 4.1 | 5.1 | 5.9 | 8.0 | 13.6 | 64% | 46% |
+| 2. Visible-arc cell walk | 4.3 | 5.3 | 6.2 | 8.3 | 13.9 | 65% | 47% |
 
 To add a round, after the survey of `CLAUDE.md`:
 
@@ -44,6 +45,8 @@ The surveys of those two commits are about two-thirds done, paused to free the C
 | 020d15d | optimisation | **Round 1**, queued traversal |
 | 5e792b4 | feature (game loop) | Latency prediction for walking. Not in the survey |
 | 3faadce | optimisation (fog only) | Segment fog test, also at internal portals. Not in the survey |
+| 9217456 | optimisation | **Round 2**, visible-arc cell walk |
+| 83050d9 | game loop | Fog governor hysteresis; at rest the fog steps out to off and the loop stops re-rendering. Not in the survey (fog off) |
 
 **0. First survey** (9c90d27). The baseline: depth-first portal traversal, as in PR #5. Heavy views walk the same cells many times: 94 cell visits for 32 distinct cells.
 
@@ -51,9 +54,14 @@ The surveys of those two commits are about two-thirds done, paused to free the C
 On the heaviest poses, a frame makes 44 cell visits instead of 94, and `RenderView` falls from about 600 k to 400 k cycles.
 The CDF moves right below about 15 fps: p1 3.0 → 4.1 fps, p10 4.7 → 5.9 fps, median 13.0 → 13.6 fps. The worst pose rises from 1.7 to 2.8 fps.
 
+**2. Visible-arc cell walk** (9217456). A queued window carries its entry piece. The cell's chain is walked from the piece after it, and the walk stops at the first front-facing piece that reaches the window's right edge. The 21 cells that integer rounding left non-convex are walked whole.
+On the heaviest poses, 184 pieces are tested instead of 297, and `RenderView` falls by 6.4 %.
+p1 4.1 → 4.3 fps, p10 5.9 → 6.2, median 13.6 → 13.9. The worst pose rises from 2.8 to 3.0 fps.
+
 **Not in the CDF** (they change no surveyed cost):
 
 * **Latency prediction for walking** (5e792b4). Each frame is rendered from where the player will be when it is shown. This costs about 2.5 k cycles a frame in the game loop.
+* **Fog governor at rest** (83050d9). The fog stepped in and out between neighbouring levels at a fixed view, so a far wall blinked. It now steps out only after 3 fast frames in a row. At rest it steps out one level a frame until it is off, then stops re-rendering until something changes.
 * **Segment fog test** (3faadce). Fog tests a portal's nearest point, not its infinite line, and also applies at internal portals. The survey has no fog. On the 300 heaviest poses with fog at 384 units, the median is 8.5 fps (5.7 with the old test and depth-first traversal).
 
 ## To do (low priority)
