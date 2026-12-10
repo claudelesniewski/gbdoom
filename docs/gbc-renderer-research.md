@@ -664,22 +664,22 @@ fps here is 2²¹ / (those cycles + 15 k for the game), capped at the 19.9 fps o
 
 ![fps by position: mean over facings, and the worst facing with its direction](img/gbc-pose-fps.png)
 
-The map shows the current renderer. Each table gives the first survey (depth-first traversal) → the current one (queued traversal and the visible-arc walk). `optimization-log.md` has every round's CDF.
+The map shows the current renderer. Each table gives the first survey (depth-first traversal, BSP cells) → the current one (queued traversal, visible-arc walk, outline cells). `optimization-log.md` has every round's CDF.
 
 | | median | p10 | p1 | worst |
 |---|---|---|---|---|
-| all 8944 poses | 13.0 → 13.9 | 4.7 → 6.2 | 3.0 → 4.3 | 1.7 → 3.0 |
-| worst facing at each position | 5.1 → 6.4 | 3.2 → 4.5 | | |
+| all poses (8944 → 8968) | 13.0 → 14.2 | 4.7 → 6.1 | 3.0 → 4.4 | 1.7 → 3.0 |
+| worst facing at each position | 5.1 → 6.5 | 3.2 → 4.6 | | |
 | best facing at each position | 19.9 (capped) | | | |
 
 | Facing | E | NE | N | NW | W | SW | S | SE |
 |---|---|---|---|---|---|---|---|---|
-| median fps | 10.9 → 11.7 | 12.8 → 13.8 | 15.7 → 16.8 | 12.2 → 12.7 | 10.4 → 11.7 | 13.5 → 14.1 | 15.8 → 16.5 | 12.8 → 13.6 |
-| p10 fps | 4.4 → 5.9 | 4.9 → 6.6 | 6.5 → 7.9 | 4.5 → 5.8 | 4.0 → 5.3 | 4.3 → 5.5 | 6.1 → 7.6 | 4.7 → 6.0 |
+| median fps | 10.9 → 12.1 | 12.8 → 13.6 | 15.7 → 17.0 | 12.2 → 13.2 | 10.4 → 12.3 | 13.5 → 14.3 | 15.8 → 17.2 | 12.8 → 13.4 |
+| p10 fps | 4.4 → 6.2 | 4.9 → 6.9 | 6.5 → 7.5 | 4.5 → 5.7 | 4.0 → 5.5 | 4.3 → 5.7 | 6.1 → 7.3 | 4.7 → 5.9 |
 
-The two rounds help the heavy tail most: p1 rises by 43 % and the worst pose by 76 %, the median by 7 %. The best/worst facing ratio at a position falls from 3.5× to 2.9× (max 11.5× → 6.1×).
+The three rounds help the heavy tail most: p1 rises by 47 % and the worst pose by 76 %, the median by 9 %. The best/worst facing ratio at a position falls from 3.5× to 2.8× (max 11.5× → 5.7×).
 
-* **Facing matters more than position.** At a typical position the best facing renders 2.9× faster than the worst (p90 4.2×, max 6.1×; first survey 3.5×, 5.9×, 11.5×).
+* **Facing matters more than position.** At a typical position the best facing renders 2.8× faster than the worst (p90 4.1×, max 5.7×; first survey 3.5×, 5.9×, 11.5×).
   Nearly every position has a facing at the 19.9 fps cap, usually into a nearby wall, and one below 6 fps.
 * **The slow facings run along the map's long east–west axis.** Looking east or west down the chain of rooms through the central hall sees the most cells and portals.
   North and south look into nearby walls and run about 50 % faster.
