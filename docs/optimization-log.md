@@ -4,11 +4,12 @@ This log lists every significant optimisation of the GBC renderer, one bullet ea
 
 ## How the distribution is measured
 
-The pose survey (`tools/gbmodel/posesurvey.py`) renders every walkable point of a 64-unit grid over E1M1 at 8 facings: 8944 poses on the ROM, in the cycle-counting simulator.
+The pose survey (`tools/gbmodel/posesurvey.py`) renders every point of a 64-unit grid over E1M1 where the player can stand, at 8 facings: 7952 poses on the ROM, in the cycle-counting simulator.
+Up to round 3 it also took about 1016 poses inside walls or within the player's radius of one (8944–8968 in all). Those often see almost nothing and flatter the fps, so from round 4 they are left out. Round 3s is round 3 on the standable poses only, the like-for-like base for round 4.
 Each pose is `RenderView`, `RasterFrame` and `DrawThings`, with doors open, things in place and no fog. fps is 2²¹ / (those cycles + 15 k for the game), capped at the 19.9 fps of the 3-VBlank copy.
 `tools/gbmodel/fpscdf.py` keeps each round's fps at every percentile in `data/fps-cdf.csv` and draws the CDFs below.
 
-![CDF of fps over the 8944 survey poses, one line per round](img/gbc-fps-cdf.png)
+![CDF of fps over the survey poses, one line per round](img/gbc-fps-cdf.png)
 
 A curve further right is better: fewer poses fall below each frame rate. The jump at 19.9 fps is the share of poses that hit the cap (about a third).
 
@@ -21,6 +22,8 @@ A curve further right is better: fewer poses fall below each frame rate. The jum
 | 1. Queued traversal | 4.1 | 5.1 | 5.9 | 8.0 | 13.6 | 64% | 46% |
 | 2. Visible-arc cell walk | 4.3 | 5.3 | 6.2 | 8.3 | 13.9 | 65% | 47% |
 | 3. Outline cells (map compiler) | 4.4 | 5.3 | 6.1 | 8.4 | 14.2 | 66% | 48% |
+| 3s. Outline cells, standable poses only | 4.4 | 5.3 | 6.0 | 8.2 | 13.3 | 64% | 45% |
+| 4. Narrow-range setup | 4.5 | 5.5 | 6.2 | 8.3 | 13.4 | 65% | 45% |
 
 \* Before sprites and doors (features, see below), so these renderers did less work per frame than later ones. Their `DrawThings` cycles are borrowed from round 0. The about 7 % they appear to gain over round 0 is the cost of those features, not a regression.
 
@@ -53,7 +56,8 @@ For example, the first SM83 renderer (4116b82) and the per-piece cuts (66e7102) 
 | 9217456 | optimisation | **Round 2**, visible-arc cell walk |
 | 83050d9 | game loop | Fog governor hysteresis; at rest the fog steps out to off and the loop stops re-rendering. Not in the survey (fog off) |
 | bb13aac | game loop | Smooth walking: coast on release, real-time speed in heavy views, prediction from the tick time. Not in the survey |
-| (this PR) | optimisation | **Round 3**, cells cut from sector outlines, cut direction chosen per sector. 24 grid points that fell in BSP gaps now count (8968 poses) |
+| 43ebb98 | optimisation | **Round 3**, cells cut from sector outlines, cut direction chosen per sector. 24 grid points that fell in BSP gaps now count (8968 poses) |
+| (this PR) | optimisation | **Round 4**, narrow-range setup. The survey now takes only standable poses (7952) |
 
 **0. First survey** (9c90d27). The baseline: depth-first portal traversal, as in PR #5. Heavy views walk the same cells many times: 94 cell visits for 32 distinct cells.
 
@@ -68,6 +72,10 @@ p1 4.1 → 4.3 fps, p10 5.9 → 6.2, median 13.6 → 13.9. The worst pose rises 
 **3. Outline cells** (map compiler, `tools/mapcomp/repart.py`, `choose.py`). Each sector is cut into convex cells straight from its outline: one cut from every reflex vertex, all in the direction (vertical, horizontal, a diagonal, or both axes) that the queued model finds cheapest for that sector.
 This gives 190 cells instead of 199, 978 pieces instead of 1141, and no void walls, tiny pieces or cells left non-convex by rounding. So the visible-arc walk now applies to every cell.
 The poses that were heaviest with BSP cells get about 10 % cheaper, but others of similar cost take their place: median 13.9 → 14.2 fps, p1 4.3 → 4.4, p10 6.2 → 6.1. What stays heavy is mostly real geometry: pillars, steps and doorways between sectors.
+
+**4. Narrow-range setup** (`render.asm`). Range setup cost about 2,000 cycles a range whatever its width, and a third of the ranges in heavy views are one column wide.
+A one-column range now computes only each edge's start: no last-column angle, no `LogCos`, no steps, and its wall shade reuses the first column's log sine. Ranges up to 6 columns always take the 16.8 column loop, since qualifying for the 8.8 one costs more than it saves there.
+A one-column range costs 1,205 cycles instead of 2,012, and `RenderView` falls by 4.7 % on the 30 heaviest poses (2.3 % on random ones). On standable poses (against round 3s): p1 4.4 → 4.5 fps, p5 5.3 → 5.5, p10 6.0 → 6.2, median 13.3 → 13.4. The worst pose rises from 3.0 to 3.1 fps.
 
 **Not in the CDF** (they change no surveyed cost):
 
