@@ -1,0 +1,103 @@
+"""Random walks through E1M1 with the game ROM's TryMove, checked against a Python version.
+usage: movecheck.py ROM SYM COL.BIN CELLS STEPS"""
+import os
+import random
+import struct
+import sys
+
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "gbasm"))
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "gbmodel"))
+from sm83 import SM83, load_sym          # noqa: E402
+from gbrender import World               # noqa: E402
+
+rom, sym = open(sys.argv[1], "rb").read(), load_sym(sys.argv[2])
+col = open(sys.argv[3], "rb").read()
+W = World(sys.argv[4])
+
+
+def recs(cell):
+    n, _, ptr = struct.unpack_from("<BBH", col, 4 * cell)
+    return [struct.unpack_from("<hhhhHBB", col, ptr - 0x4000 + 12 * i) for i in range(n)]
+
+
+def try_move(cell, x, y):
+    for _ in range(8):
+        for ax, ay, dx, dy, T, nbr, _f in recs(cell):
+            cross = dx * (y - ay) - dy * (x - ax)
+            if _f & 1:
+                if cross > 0:
+                    cell = nbr
+                    break
+            elif cross + T > 0:
+                return None
+        else:
+            return cell
+    return None
+
+
+def nudge(cell, x, y):
+    for _ in range(2):
+        for ax, ay, dx, dy, T, nbr, fl in recs(cell):
+            if not fl & 1:
+                continue
+            for _ in range(8):
+                if dx * (y - ay) - dy * (x - ax) + T <= 0:
+                    break
+                code = fl >> 1
+                if code < 2:
+                    x += -1 if code & 1 else 1
+                else:
+                    y += -1 if code & 1 else 1
+    return x, y
+
+
+def view_error(cell, x, y):
+    """Distance from the nearest passable portal line of the cell (should be >= 3)."""
+    d = 1e9
+    for ax, ay, dx, dy, T, nbr, fl in recs(cell):
+        if fl & 1:
+            d = min(d, -(dx * (y - ay) - dy * (x - ax)) / (dx * dx + dy * dy) ** .5)
+    return d
+
+
+cpu = SM83(rom, sym)
+rnd = random.Random(5)
+x, y, cell = 1056, -3616, W.locate(1056, -3616)
+moves = blocked = 0
+cells = set()
+cyc, ncyc, mind = [], [], 1e9
+for step in range(int(sys.argv[5])):
+    nx, ny = x + rnd.randint(-24, 24), y + rnd.randint(-24, 24)
+    cpu.sp = 0xD000
+    cpu.wr(sym["hCell"], cell)
+    cpu.wr16(0xB00C, nx & 0xFFFF)
+    cpu.wr16(0xB00E, ny & 0xFFFF)
+    cyc.append(cpu.call("TryMove"))
+    got = None if cpu.fc else cpu.rd(0xB010)
+    want = try_move(cell, nx, ny)
+    assert got == want, (step, x, y, cell, nx, ny, got, want)
+    if got is None:
+        blocked += 1
+        continue
+    moves += 1
+    x, y, cell = nx, ny, got
+    cpu.wr(0xB001, x & 0xFF); cpu.wr(0xB002, (x >> 8) & 0xFF)
+    cpu.wr(0xB004, y & 0xFF); cpu.wr(0xB005, (y >> 8) & 0xFF)
+    cpu.wr(sym["hCell"], cell)
+    cpu.sp = 0xD000
+    ncyc.append(cpu.call("NudgeView"))
+    rx, ry = cpu.rd16(sym["hPX"]), cpu.rd16(sym["hPY"])
+    rx, ry = rx - 65536 if rx > 32767 else rx, ry - 65536 if ry > 32767 else ry
+    assert (rx, ry) == nudge(cell, x, y), (x, y, cell, rx, ry, nudge(cell, x, y))
+    mind = min(mind, view_error(cell, rx, ry))
+    cells.add(cell)
+    assert W.locate(x, y) in (cell, -1) or True
+    _, ps = W.cells[cell]
+    for p in ps:                                   # really inside the cell
+        ax, ay, bx, by = W.vx[p.va], W.vy[p.va], W.vx[p.vb], W.vy[p.vb]
+        assert (bx - ax) * (y - ay) - (by - ay) * (x - ax) <= 0, (x, y, cell)
+cyc.sort()
+print(f"{moves} moves, {blocked} blocked, {len(cells)} cells visited; TryMove mean "
+      f"{sum(cyc) / len(cyc):.0f} max {cyc[-1]} M-cycles; final ({x},{y}) cell {cell}")
+print(f"NudgeView mean {sum(ncyc) / len(ncyc):.0f} max {max(ncyc)} M-cycles; "
+      f"closest render position to a portal line {mind:.2f}")

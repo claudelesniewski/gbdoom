@@ -10,7 +10,9 @@ DEF NE        EQU 13      ; list pages $C1..$CD
 DEF wPtr      EQU $CE00   ; [2x] page of next free bottom entry (LP0 = empty)
                           ; [2x+1] page of last top entry (LP0+NE = empty)
 DEF wStackTop EQU $D000   ; stack: $CF00-$CFFF (WRAM0, independent of the WRAMX bank)
+IF !DEF(wStrips)
 DEF wStrips   EQU $D000   ; WRAMX bank 1: 20 strips x 192 bytes of 2bpp tile data
+ENDC                      ; (the game puts them in cartridge RAM instead)
 DEF YBIAS     EQU 64      ; rows are stored +64 so that rows -64..191 are unsigned
 DEF NCOLS     EQU 80
 DEF NROWS     EQU 96
