@@ -43,7 +43,7 @@ static double fog = 0;
 /* operation counters */
 typedef struct {
     long cells, pieces, axis_pieces, ranges_implicit, axis_ranges, frontfacing, verts, nearclips, ranges_wall, ranges_portal,
-         colsteps_wall, colsteps_portal, recursions, transitions, strip_events, fogged, holes, maxdepth;
+         colsteps_wall, colsteps_portal, pcols_up, pcols_lo, recursions, transitions, strip_events, fogged, holes, maxdepth;
 } Stats;
 static Stats st;
 
@@ -200,7 +200,11 @@ static void render_cell(int c, int xl, int xr, int depth) {
         if (axis) st.axis_ranges++;
         int first_open = -1, last_open = -1;
         for (int x = c1; x < c2; x++) {
-            if (B) st.colsteps_portal++; else st.colsteps_wall++;
+            if (B) {
+                st.colsteps_portal++;
+                if (B->ceil < fceil) st.pcols_up++;
+                if (B->floor > F->floor) st.pcols_lo++;
+            } else st.colsteps_wall++;
             int t = ytop[x], b = ybot[x];
             if (t > b) continue;
             double u = dsx > 1e-9 ? ((x + 0.5) - sxa) / dsx : 0;
@@ -257,6 +261,14 @@ static void render(double x, double y, double ang) {
             if (fb[yy][xx] < 0) { st.holes++; continue; }
             if (fb[yy][xx] != prev) { st.transitions++; prev = fb[yy][xx]; }
         }
+    }
+    /* strip rasteriser events: rows where any column of an 8-pixel strip changes span */
+    int cps = W / 20;                                   /* render columns per strip */
+    for (int s0 = 0; s0 < W; s0 += cps) {
+        st.strip_events++;
+        for (int yy = 1; yy < H; yy++)
+            for (int k = 0; k < cps; k++)
+                if (fb[yy][s0 + k] != fb[yy - 1][s0 + k]) { st.strip_events++; break; }
     }
 }
 
@@ -325,19 +337,24 @@ static void raycast(double x, double y, double ang) {
     }
 }
 
-/* cycle model, double-speed M-cycles (see docs) */
+/* cycle model, double-speed M-cycles. Weights marked [m] are measured on the SM83
+ * routines (tools/gbasm/bench.py); the others are estimates (see docs). */
 static double cost(const Stats *s) {
-    double strips = 20 * H * 4.0;                  /* push-run writes for 160x96 */
+    double raster = W == 80                        /* [m] strip rasteriser */
+        ? 20 * 488 + s->strip_events * 127.5 + s->transitions * 30.5
+        : 20 * 380 + s->strip_events * 105.0 + s->transitions * 30.5;
     return 2000                                    /* frame setup, locate */
          + s->cells * 100                          /* visit: fetch cell header, loop setup */
          + s->axis_pieces * 30                     /* backface test: one 16-bit compare */
          + (s->pieces - s->axis_pieces) * 120      /* backface test: line equation via log tables */
-         + s->verts * 250                          /* rotate + project (log domain), cached per frame */
+         + s->verts * 342                          /* [m] VertexAngle 247 + VertexView 95 */
          + s->nearclips * 250                      /* frustum clip: one intersection */
          + s->ranges_implicit * 150                /* column range + recursion only */
          + s->ranges_wall * 400 + s->ranges_portal * 550
-         + s->colsteps_wall * 70 + s->colsteps_portal * 110
-         + s->recursions * 80 + strips + s->transitions * 35 * (80.0 / W)
+         + s->colsteps_wall * 194                  /* [m] DrawWall per column */
+         + s->colsteps_portal * 172                /* [m] DrawPortal per column */
+         + s->pcols_up * 55 + s->pcols_lo * 57     /* [m] extra for upper / lower wall variants */
+         + s->recursions * 80 + raster
          + 7000;                                    /* DMA stall + HUD + misc */
 }
 
@@ -405,7 +422,7 @@ int main(int argc, char **argv) {
     if (!strcmp(argv[2], "sample")) {
         int n = atoi(argv[3]); srand(atoi(argv[4]));
         FILE *out = fopen(argv[5], "w");
-        fprintf(out, "x,y,ang,cells,pieces,axis_pieces,implicit,front,verts,nearclips,ranges_wall,ranges_portal,colsteps_wall,colsteps_portal,recursions,transitions,fogged,holes,depth,est\n");
+        fprintf(out, "x,y,ang,cells,pieces,axis_pieces,implicit,front,verts,nearclips,ranges_wall,ranges_portal,colsteps_wall,colsteps_portal,recursions,transitions,strip_events,fogged,holes,depth,est\n");
         double total_area = 0;
         for (int c = 0; c < ncells; c++) total_area += cells[c].area;
         for (int i = 0; i < n;) {
@@ -428,9 +445,9 @@ int main(int argc, char **argv) {
             double a = 2 * M_PI * rand() / RAND_MAX;
             memset(&st, 0, sizeof st);
             render(x, y, a);
-            fprintf(out, "%.1f,%.1f,%.1f,%ld,%ld,%ld,%ld,%ld,%ld,%ld,%ld,%ld,%ld,%ld,%ld,%ld,%ld,%ld,%ld,%.0f\n", x, y, a * 180 / M_PI,
+            fprintf(out, "%.1f,%.1f,%.1f,%ld,%ld,%ld,%ld,%ld,%ld,%ld,%ld,%ld,%ld,%ld,%ld,%ld,%ld,%ld,%ld,%ld,%.0f\n", x, y, a * 180 / M_PI,
                     st.cells, st.pieces, st.axis_pieces, st.ranges_implicit, st.frontfacing, st.verts, st.nearclips, st.ranges_wall, st.ranges_portal,
-                    st.colsteps_wall, st.colsteps_portal, st.recursions, st.transitions, st.fogged, st.holes,
+                    st.colsteps_wall, st.colsteps_portal, st.recursions, st.transitions, st.strip_events, st.fogged, st.holes,
                     st.maxdepth, cost(&st));
             i++;
         }

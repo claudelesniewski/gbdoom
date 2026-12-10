@@ -1,0 +1,102 @@
+"""Generate the ROM math tables used by the GBC renderer.
+
+Tables are split into a low-byte file and a high-byte file so a lookup needs no
+index shifting (see gb/src/lookup.inc):
+    bank    = TABLE_LO_BANK + (index >> 14)        (high bytes: + banks-per-half)
+    address = $4000 | (index & $3FFF)
+
+Conventions
+  log values  : "5.11" fixed point, round(log2(v) * 2048)
+  angles (BAM): 65536 = 360 degrees, counter-clockwise, 0 = east (+x)
+  screen      : 80 columns, centre 40, focal length 40 columns (90 deg FOV)
+
+Tables (entries)
+  log      65536 : x -> log2(x)                         (x = 0 maps to 0; callers avoid it)
+  exp88    65536 : L -> 2^((L - $8000)/2048) * 256      (8.8 result, clamped to $FFFF)
+  atan     32768 : i -> atan(2^(-i/2048)) in BAM        (octant angle 0..8192)
+  ldist    32768 : i -> 0.5*log2(1 + 2^(-2i/2048))*2048 (log distance correction)
+  tan88    16384 : j -> 40 - 40*tan(a), a = j - 8192 BAM (screen column, 8.8)
+  logcos   16384 : j -> log2(cos a) * 2048, a = j - 8192 (signed 16-bit, <= 0)
+usage: gen.py OUTDIR
+"""
+import math
+import os
+import sys
+
+FRAC = 2048
+BIAS = 0x8000
+TAU = 2 * math.pi
+CX, FOCAL = 40.0, 40.0
+
+
+def bam_to_rad(a):
+    return a * TAU / 65536
+
+
+def tables():
+    t = {}
+    t["log"] = [0] + [round(math.log2(x) * FRAC) for x in range(1, 65536)]
+    t["exp88"] = [min(round(2 ** ((L - BIAS) / FRAC) * 256), 0xFFFF) for L in range(65536)]
+    t["atan"] = [round(math.atan(2 ** (-i / FRAC)) / TAU * 65536) for i in range(32768)]
+    t["ldist"] = [round(0.5 * math.log2(1 + 2 ** (-2 * i / FRAC)) * FRAC) for i in range(32768)]
+    t["tan88"] = []
+    t["logcos"] = []
+    for j in range(16384):
+        a = bam_to_rad(j - 8192)
+        t["tan88"].append(max(0, min(0xFFFF, round((CX - FOCAL * math.tan(a)) * 256))))
+        t["logcos"].append(round(math.log2(math.cos(a)) * FRAC) & 0xFFFF)
+    return t
+
+
+def vtab():
+    """Raster pattern contributions: [k*32 + s*4 + i] for column k (0..3), shade s (0..6),
+    i = plane0 even row, plane1 even row, plane0 odd row, plane1 odd row."""
+    out = bytearray(128)
+    for k in range(4):
+        for s in range(7):
+            lo, hi = s // 2, (s + 1) // 2
+            for parity in (0, 1):
+                p0 = p1 = 0
+                for px in (2 * k, 2 * k + 1):
+                    c = lo if s % 2 == 0 else (hi if (px + parity) & 1 else lo)
+                    p0 |= (c & 1) << (7 - px)
+                    p1 |= (c >> 1) << (7 - px)
+                out[k * 32 + s * 4 + parity * 2] = p0
+                out[k * 32 + s * 4 + parity * 2 + 1] = p1
+    return bytes(out)
+
+
+def pattab():
+    """4-column pattern table, one 16 KB ROM bank. Page $40 + s0*8 + s1, offset
+    sub*64 + s2*8 + s3 (shades 0..6 of the strip's 4 render columns) holds byte `sub` of
+    the strip row pattern: 0 even-row plane 0, 1 odd-row plane 0, 2 even-row plane 1,
+    3 odd-row plane 1."""
+    v = vtab()
+    out = bytearray(0x4000)
+    for s0 in range(7):
+        for s1 in range(7):
+            for s2 in range(7):
+                for s3 in range(7):
+                    for sub, i in ((0, 0), (1, 2), (2, 1), (3, 3)):
+                        b = 0
+                        for k, sh in enumerate((s0, s1, s2, s3)):
+                            b |= v[k * 32 + sh * 4 + i]
+                        out[(s0 * 8 + s1) * 256 + sub * 64 + s2 * 8 + s3] = b
+    return bytes(out)
+
+
+def main(out):
+    with open(os.path.join(out, "pattab.bin"), "wb") as f:
+        f.write(pattab())
+    os.makedirs(out, exist_ok=True)
+    with open(os.path.join(out, "vtab.bin"), "wb") as f:
+        f.write(vtab())
+    for name, vals in tables().items():
+        with open(os.path.join(out, f"{name}_lo.bin"), "wb") as f:
+            f.write(bytes(v & 0xFF for v in vals))
+        with open(os.path.join(out, f"{name}_hi.bin"), "wb") as f:
+            f.write(bytes((v >> 8) & 0xFF for v in vals))
+
+
+if __name__ == "__main__":
+    main(sys.argv[1])

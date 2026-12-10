@@ -366,7 +366,80 @@ gap is concentrated, which gives the next optimisation targets:
    evaluating a line equation.
 3. **Window-width LOD:** stop recursing through portals narrower than one column at long range.
 
-The per-operation cycle weights are still hand estimates. Measuring them on SM83 code is the next validation step (Phase 3).
+The per-operation cycle weights above were hand estimates. §5.2 replaces the main ones with measurements.
+
+### 5.2 Measured on SM83 code (Phase 3)
+
+The core routines now exist in SM83 assembly (`gb/src/`). The toolchain is in `tools/gbasm/`:
+
+* an RGBDS-subset assembler (no RGBDS binary was reachable from the build machine);
+* a cycle-counting SM83 simulator;
+* a bench harness that checks every routine against a Python reference on thousands of random cases before timing it.
+
+All results are in double-speed M-cycles.
+
+| Routine | Old weight | Measured | Notes |
+|---|---|---|---|
+| `VertexAngle` + `VertexView` | 250 | **247 + 95** | Angle error ≤ 2 BAM; log-distance error ≤ 1.4/2048; screen x within 0.05 column |
+| `DrawWall`, per column | 70 | **194** | Ceiling, wall and floor spans; 3 list appends with merge of equal shades |
+| `DrawPortal`, per column | 110 | **172** / 227 / 229 / 276 | Without a step / with an upper step / with a lower step / with both |
+| Strip raster | 7 680 + 35 per span | **488 per strip + 128 per event + 30 per span** | Exact fit over 60 real frames; 21–58 k per frame |
+
+A raster *event* is a row where any of a strip's 4 columns starts a new span.
+
+**Cross-check on a full emulator.** The demo ROM below times `RasterFrame` with the GBC hardware timer in PyBoy.
+It reads 38 656 cycles for the start view; the simulator gives 38 648. That is within one timer tick.
+
+Two design changes came out of the measurements:
+
+* **Page-interleaved span lists.** Entry *i* of column *x* sits at page `LP0+i`, offset `2x`. With `C = 2x`, an append only reloads `H`.
+* **A 16 KB pattern table** indexed by the shades of a strip's 4 columns. It gives both dither phases of a tile row in one lookup per event, instead of masking 4 bytes per changed column.
+
+Each change saved about 20 %.
+
+**Revised frame rate.** These figures use the measured weights, with no fudge factor. They include 25 k cycles of game logic, over 4000 random E1M1 views with doors open:
+
+| Configuration | median fps | p10 fps | worst view |
+|---|---|---|---|
+| 80 columns | **16.7** | **9.0** | 5.1 |
+| 80 columns + fog at 1024 units | **16.8** | **10.0** | 5.8 |
+| 40 columns | **21.7** | **12.1** | 6.7 |
+| 40 columns + fog (dynamic-resolution floor) | **21.7** | **13.3** | **7.4** |
+
+The column loops and the raster cost about 3× what I guessed. The guesses for everything else were generous, so the totals land where the old "1.5× reality factor" column predicted.
+Where the cycles go, with measured items marked [m]:
+
+| View | Cycles | Biggest items |
+|---|---|---|
+| median | 101 k | portal columns [m] 29 %, raster [m] 22 %, vertices [m] 14 %, wall columns [m] 12 % |
+| p90 | 208 k | range setup 18 %, vertices [m] 17 %, raster [m] 16 %, portal columns [m] 16 %, back-face tests 13 % |
+| p99 | 279 k | raster [m] 21 %, portal columns [m] 20 %, range setup 15 %, back-face tests 15 %, vertices [m] 14 % |
+
+Range setup is now the largest unmeasured item. It covers projecting a wall's two ends and computing the per-column edge steps through log tables.
+
+**Display skeleton.** `gb/demo/demo.asm` runs the real rasteriser on E1M1 views. The views were rendered by the reference renderer
+and packed as the span lists the column loops would produce (`tools/gbasm/mkframes.py`). For each view the ROM:
+
+1. loads the span lists;
+2. rasterises them into the column-major tile buffer;
+3. GDMAs the buffer into the back VRAM bank over two VBlanks;
+4. flips the BG map, which double-buffers through the two VRAM banks.
+
+The HUD is a placeholder band. The views are the player start, then views at the 50th to 99.9th percentile of modelled cost.
+PyBoy screenshots match the reference renderer pixel for pixel. The only difference is 4 pixels in one view, where spans were merged to fit the 13-slot list limit.
+
+![GBC demo screenshots](img/gbc-demo.png)
+
+Reproduce with:
+
+```
+python3 tools/gbtables/gen.py build/tables
+python3 tools/gbasm/asm.py gb/bench/bench.asm -I gb/include -I gb/src -I build/tables -o build/bench.gbc --sym build/bench.sym --lst build/bench.lst
+(cd tools/gbasm && python3 bench.py ../../build/bench.gbc ../../build/bench.sym)
+(cd tools/gbasm && python3 mkframes.py ../../build/ref ../../build/maps/E1M1.cells ../../build/demo)
+python3 tools/gbasm/asm.py gb/demo/demo.asm -I gb/include -I gb/src -I build/tables -I build/demo -o build/demo.gbc
+(cd tools/gbasm && python3 demo_run.py ../../build/demo.gbc 13 ../../build/demo)
+```
 
 ---
 
@@ -377,7 +450,7 @@ The per-operation cycle weights are still hand estimates. Measuring them on SM83
 | 0 | This document | Agreed direction ✅ |
 | 1 | **Map compiler** (Python): WAD → E1M1 → convex cells, portals, PVS, colours, ROM blobs | Cells/portals verified visually (SVG dump). Cells and portals done ✅; ROM blobs to do |
 | 2 | **PC reference renderer** (C) using the *exact* GBC algorithms & number formats, with an op-cost counter | Pixel-correct PNGs at 160×96; cycle estimates over thousands of sampled viewpoints (avg / p95 / max). Algorithm and costs done ✅; fixed-point formats to do |
-| 3 | **GBC skeleton** (RGBDS): double-buffered tile framebuffer, HDMA, HUD window, input, timewarp; microbenchmarks of log lookup, column step and strip raster | Runs in a browser emulator (binjgb / SameBoy-web); measured cycles match the model |
+| 3 | **GBC skeleton** (RGBDS): double-buffered tile framebuffer, HDMA, HUD window, input, timewarp; microbenchmarks of log lookup, column step and strip raster | Runs in an emulator; measured cycles match the model. Microbenchmarks, cost model and double-buffered display done ✅ (§5.2); input, HUD and timewarp to do |
 | 4 | Port the renderer to SM83 asm; profile in an emulator with cycle counters | Walk around E1M1 at the target frame rate |
 | 5 | Movement, collision, doors and lifts (16-bit sim at reduced tic rate) | Can complete E1M1 without monsters |
 | 6 | Things: items and monsters (prescaled silhouettes), weapon sprites, simple AI, sound effects | Playable E1M1 |
@@ -419,10 +492,16 @@ E1M1 with monsters as moderate.
 The worst views across the courtyard are about 2× heavier than estimated, at around 6 fps even with
 fog and dynamic resolution. The assessment stands, with the heavy tail as the main engineering target.
 
+*Update after the SM83 measurements (§5.2):* the column loops and the raster cost about 3× my guesses. The totals still land on the
+earlier pessimistic estimate: about 17 fps median at 80 columns and 22 fps at 40 columns. At 40 columns with fog, 90 % of views run at 13 fps or better, and the worst view runs at about 7 fps.
+Most of a median frame's cost is now measured rather than guessed. The assessment stands.
+
 ### Immediate next steps
 1. ~~Obtain `DOOM1.WAD`.~~ Done. Place it at `wad/DOOM1.WAD` (git-ignored).
 2. ~~Map compiler and real statistics.~~ Done, see §5.1.
-3. Phase 3 microbenchmarks: assemble the log lookup, column step and strip raster for the SM83 and time
-   them in a cycle-accurate emulator, replacing the hand-estimated weights in the cost model.
-4. Switch the reference renderer to the exact GBC number formats (16-bit world, log tables, 8-bit screen).
-5. Implement optimisations 1–3 from §5.1 and re-measure the heavy tail.
+3. ~~Phase 3 microbenchmarks.~~ Done, see §5.2.
+4. Write the range setup in SM83 (end projection, edge steps via log tables) and the cell/portal traversal.
+   These are the last unmeasured pieces of the renderer. Then render E1M1 live on the GBC from the cell data instead of pre-packed span lists.
+5. Implement optimisations 1–3 from §5.1 and re-measure the heavy tail. Also cut raster events: flats in one shade per
+   span rather than distance bands, and 40 columns as the dynamic-resolution floor.
+6. Input, HUD in the window layer, and timewarp turning on the display skeleton.
