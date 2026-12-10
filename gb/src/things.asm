@@ -121,6 +121,14 @@ ThingsBegin:
 
 ; Pick up the things listed for the player's cell that the player touches (centres
 ; within 31 units on both axes) and that can be picked up. Counts bonuses in wItems.
+; The game passes the player's real position (its render position may be a predicted one).
+IF DEF(wPosX)
+DEF PICK_X EQU wPosX + 1
+DEF PICK_Y EQU wPosY + 1
+ELSE
+DEF PICK_X EQU hPX
+DEF PICK_Y EQU hPY
+ENDC
 Pickups::
     ldh a, [hCell]
     ld l, a
@@ -168,7 +176,7 @@ Pickups::
     ld a, [hl+]
     ld b, a
     push hl
-    ld hl, hPY
+    ld hl, PICK_Y
     call .near2
     pop hl
     jr nc, .skip
@@ -199,9 +207,9 @@ Pickups::
     ld a, 1
     ldh [rSVBK], a
     ret
-.near:                          ; BC = coordinate; carry if |BC - [hPX]| <= 31. Keeps HL, DE.
+.near:                          ; BC = coordinate; carry if |BC - [PICK_X]| <= 31. Keeps HL, DE.
     push hl
-    ld hl, hPX
+    ld hl, PICK_X
     call .near2
     pop hl
     ret

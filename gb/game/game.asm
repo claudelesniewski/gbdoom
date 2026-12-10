@@ -14,7 +14,8 @@
 ; since it was rendered (about 102 BAM per pixel at the centre), revealing black at the edge.
 ; Each frame is rendered at the angle predicted for when it will be shown (the turn held
 ; now, continued for the last frame's snapshot-to-display latency), so a steady turn
-; needs almost no shift.
+; needs almost no shift. Walking is predicted the same way: the frame is rendered from where
+; the player will be when it is shown (Predict), while the game keeps the real position.
 ;
 ; Screen: BG map rows 6-17 = 160x96 view (tile index = strip*12 + row), shown with SCY = 48;
 ; map $9800 shows VRAM bank 0, map $9C00 bank 1, so flipping LCDC bit 3 swaps buffers.
@@ -110,6 +111,13 @@ DEF wDOpen    EQU $B06C         ; its open ceiling
 DEF wDoorDt   EQU $B06E         ; ticks since the last frame, up to 31
 DEF wTimeT    EQU $B06F         ; ticks into the current second
 DEF wTimeS    EQU $B070         ; seconds since the start (2)
+DEF wNearP    EQU $B073         ; TryMove: 1 if the point is closer than NEAR to a portal line
+DEF wNearR    EQU $B074         ; ... for the player's real position, after the move
+DEF wViewCell EQU $B075         ; cell of the render position hPX, hPY
+DEF wSimCell  EQU $B076         ; the player's cell (hCell) while hCell is wViewCell
+DEF wPredOn   EQU $B077         ; 1 if the render position is a predicted one
+DEF wMoveAx   EQU $B078         ; the move made: 0 both axes, 1 x only, 2 y only
+DEF MAXPRED   EQU 54            ; longest predicted step: the longest real one (RUN * 3)
 ; The exit switch (E1M1 linedef 330, x = 2912, y -4800..-4736, facing east): touching it ends
 ; the level. The player's centre stays RADIUS away, so this box is "pressed against it".
 DEF EXIT_X0 EQU 2913
@@ -221,6 +229,9 @@ Start:
     ld [wShownAng + 1], a
     ld a, START_CELL
     ldh [hCell], a
+    ld [wViewCell], a
+    xor a
+    ld [wPredOn], a
     call InitDoors
     call ThingsInit
     xor a
@@ -312,7 +323,13 @@ MainLoop:
     call UpdateDoors
     call LevelClock
     jp c, Complete
+    ldh a, [hCell]              ; render from the (predicted) view cell
+    ld [wSimCell], a
+    ld a, [wViewCell]
+    ldh [hCell], a
     call RenderView
+    ld a, [wSimCell]
+    ldh [hCell], a
     call FogGovernor
     ld a, [wRBuf]               ; rasterise into the buffer that is not being copied
     ldh [hStripHi], a
@@ -347,7 +364,7 @@ MainLoop:
 ; ---------------------------------------------------------------- fog governor
 ; Portals farther than the fog distance are not entered (their window stays dark). After each
 ; render, the level steps one way or the other by how many VBlanks the frame took.
-DEF FOGMAX EQU 3
+DEF FOGMAX EQU 5
 FogGovernor:
     ld a, [wSnap]
     ld b, a
@@ -392,6 +409,7 @@ FogGovernor:
 
 FogTab:                         ; log2(distance) * 2048, biased by $8000
     dw $FFFF, $8000 + 21678, $8000 + 20480, $8000 + 19630   ; off, 1536, 1024, 768
+    dw $8000 + 18432, $8000 + 17582                         ; 512, 384
 
 ; ---------------------------------------------------------------- VBlank: copy, flip, turn
 VBlankISR:
@@ -625,6 +643,229 @@ UpdatePlayer:
     dec b
     jr nz, .d
     ld [wDist], a
+    call Velocity
+    ld a, [wDx]
+    ld b, a
+    ld a, [wDx + 1]
+    or b
+    ld b, a
+    ld a, [wDy]
+    or b
+    ld b, a
+    ld a, [wDy + 1]
+    or b
+    jp z, StopView
+    ld hl, wPosX
+    ld de, wNPX
+    ld bc, wDx
+    call Add24
+    ld hl, wPosY
+    ld de, wNPY
+    ld bc, wDy
+    call Add24
+    ; try the full move, then each axis alone (sliding along walls)
+    ld hl, wNPX + 1
+    ld de, wNPY + 1
+    call TryAt
+    ld b, 0
+    jr nc, .both
+    ld hl, wNPX + 1
+    ld de, wPosY + 1
+    call TryAt
+    ld b, 1
+    jr nc, .xonly
+    ld hl, wPosX + 1
+    ld de, wNPY + 1
+    call TryAt
+    jp c, StopView
+    ld hl, wNPY
+    ld de, wPosY
+    call Copy3
+    ld b, 2
+    jr .commit
+.both:
+    ld hl, wNPY
+    ld de, wPosY
+    call Copy3
+.xonly:
+    ld hl, wNPX
+    ld de, wPosX
+    call Copy3
+.commit:
+    ld a, b
+    ld [wMoveAx], a
+    ld a, [wNearP]
+    ld [wNearR], a
+    ld a, [wNCell]
+    ldh [hCell], a
+    ; fall through
+
+; ---------------------------------------------------------------- movement prediction
+; Render from where the player will be when this frame is shown: the real position plus the
+; move held now, continued for the last frame's snapshot-to-display latency (wLat VBlanks,
+; 32/60 tick each), and along the axis the move slid on, if it slid. The predicted point is
+; checked with TryMove like a real move, which also finds its cell. If it is blocked (a wall
+; within reach), the last predicted view is kept while it is still ahead of the player; else
+; the real position is shown. The game itself (collision, pickups, doors, the exit) only ever
+; uses the real position, wPosX, wPosY and hCell.
+Predict:
+    ld a, [wLat]
+    cp 13
+    jr c, .lat
+    ld a, 12
+.lat:
+    ld e, a
+    ld d, 0
+    ld hl, PredTab
+    add hl, de
+    ld a, [wPad]
+    bit 1, a
+    ld a, [hl]
+    jr z, .walk
+    add a                       ; running: twice as far
+.walk:
+    cp MAXPRED + 1
+    jr c, .dist
+    ld a, MAXPRED
+.dist:
+    and a
+    jp z, RealView
+    ld [wDist], a
+    call Velocity
+    ld a, [wMoveAx]             ; a slide continues along its axis only
+    and a
+    jr z, .p
+    ld hl, wDy                  ; moved along x only: no dy
+    dec a
+    jr z, .z
+    ld hl, wDx                  ; along y only: no dx
+.z: xor a
+    ld [hl+], a
+    ld [hl], a
+.p: ld hl, wPosX
+    ld de, wNPX
+    ld bc, wDx
+    call Add24
+    ld hl, wPosY
+    ld de, wNPY
+    ld bc, wDy
+    call Add24
+    ld a, [wBump]               ; a predicted bump must not open a door
+    push af
+    ld hl, wNPX + 1
+    ld de, wNPY + 1
+    call TryAt
+    pop hl
+    ld a, h
+    ld [wBump], a
+    jr c, .blocked
+    ld a, 1
+    ld [wPredOn], a
+    ld a, [wNCell]
+    ld [wViewCell], a
+    ld a, [wNearP]
+    and a
+    jp nz, NudgeAt
+    jr SetView
+.blocked:
+    ld a, [wPredOn]
+    and a
+    jr z, RealView
+    ; keep the last predicted view while the player has not caught up with it: on the
+    ; prediction's main axis, the view is still on the far side of the player
+    ld a, [wDx + 1]
+    ld b, a
+    bit 7, a
+    jr z, .ax
+    cpl
+.ax:
+    ld c, a                     ; ~|dx|
+    ld a, [wDy + 1]
+    bit 7, a
+    jr z, .ay
+    cpl
+.ay:
+    cp c
+    jr c, .onx
+    ld a, [wDy + 1]
+    ld b, a
+    ld hl, wPosY + 1
+    ldh a, [hPY]
+    ld e, a
+    ldh a, [hPY + 1]
+    jr .cmp
+.onx:
+    ld hl, wPosX + 1
+    ldh a, [hPX]
+    ld e, a
+    ldh a, [hPX + 1]
+.cmp:
+    ld d, a                     ; DE = view - player on that axis, B = the move's sign
+    ld a, e
+    sub [hl]
+    ld e, a
+    inc hl
+    ld a, d
+    sbc [hl]
+    ld d, a
+    or e
+    jr z, RealView
+    ld a, d
+    xor b
+    bit 7, a
+    ret z                       ; same sign: keep the view
+    ; fall through
+
+; Show the real position (in hCell). wNearR: is it within NEAR of a portal line?
+RealView:
+    xor a
+    ld [wPredOn], a
+    ldh a, [hCell]
+    ld [wViewCell], a
+    ld a, [wNearR]
+    and a
+    jp nz, NudgeView
+    ld a, [wPosX + 1]
+    ld [wNX], a
+    ld a, [wPosX + 2]
+    ld [wNX + 1], a
+    ld a, [wPosY + 1]
+    ld [wNY], a
+    ld a, [wPosY + 2]
+    ld [wNY + 1], a
+    ; fall through
+
+; hPX, hPY = wNX, wNY
+SetView:
+    ld a, [wNX]
+    ldh [hPX], a
+    ld a, [wNX + 1]
+    ldh [hPX + 1], a
+    ld a, [wNY]
+    ldh [hPY], a
+    ld a, [wNY + 1]
+    ldh [hPY + 1], a
+    ret
+
+; The player did not move (no move held, or blocked): show the real position again.
+StopView:
+    ld a, [wPredOn]
+    and a
+    ret z
+    xor a
+    ld [wPredOn], a
+    ldh a, [hCell]
+    ld [wViewCell], a
+    jp NudgeView
+
+; Predicted walk per VBlank of latency: WALK * 32 / 59.73 units, latency 0..12
+PredTab:
+    FOR L, 0, 13
+        db (WALK * 32 * L * 100 + 5973 / 2) / 5973
+    ENDR
+
+; wDx, wDy = the move the pad asks for, wDist units in each direction pressed (8.8).
+Velocity:
     xor a
     ld [wDx], a
     ld [wDx + 1], a
@@ -654,59 +895,10 @@ UpdatePlayer:
 .back:
     ld a, [wPad]
     bit 7, a
-    jr z, .move
+    ret z
     ldh a, [hViewAngle + 1]
     add 128
-    call AddMove
-.move:
-    ld a, [wDx]
-    ld b, a
-    ld a, [wDx + 1]
-    or b
-    ld b, a
-    ld a, [wDy]
-    or b
-    ld b, a
-    ld a, [wDy + 1]
-    or b
-    ret z
-    ld hl, wPosX
-    ld de, wNPX
-    ld bc, wDx
-    call Add24
-    ld hl, wPosY
-    ld de, wNPY
-    ld bc, wDy
-    call Add24
-    ; try the full move, then each axis alone (sliding along walls)
-    ld hl, wNPX + 1
-    ld de, wNPY + 1
-    call TryAt
-    jr nc, .both
-    ld hl, wNPX + 1
-    ld de, wPosY + 1
-    call TryAt
-    jr nc, .xonly
-    ld hl, wPosX + 1
-    ld de, wNPY + 1
-    call TryAt
-    ret c
-    ld hl, wNPY
-    ld de, wPosY
-    call Copy3
-    jr .commit
-.both:
-    ld hl, wNPY
-    ld de, wPosY
-    call Copy3
-.xonly:
-    ld hl, wNPX
-    ld de, wPosX
-    call Copy3
-.commit:
-    ld a, [wNCell]
-    ldh [hCell], a
-    jp NudgeView
+    jp AddMove
 
 ; A = direction (256 steps): wDx += cos * wDist, wDy += sin * wDist (8.8)
 AddMove:
@@ -804,6 +996,8 @@ TryMove::
     ld a, 8
     ld [wIter], a
 .cell:
+    xor a
+    ld [wNearP], a
     call CellPieces
 .ppiece:
     ld a, [wCnt]
@@ -817,17 +1011,17 @@ TryMove::
     bit 6, [hl]
     jr z, .popen
     call DoorShut
-    jr nz, .pnext               ; a shut door is a wall: second pass
+    jr nz, .pshut               ; a shut door is a wall: second pass
 .popen:
     call RecHL
     call Cross
     bit 7, d
-    jr nz, .pnext
+    jr nz, .pnear
     ld a, d
     or e
     or b
     or c
-    jr z, .pnext
+    jr z, .pnear
     inc hl                      ; beyond a passable portal: continue in the neighbour
     inc hl
     ld a, [hl]
@@ -838,6 +1032,24 @@ TryMove::
     jr nz, .cell
     scf
     ret
+.pshut:
+    call RecHL
+    call Cross
+.pnear:                         ; wNearP = 1 if NudgeAt would step the point off this line
+    ld a, [wAx]                 ; (the same test: closer than NEAR)
+    and a
+    jr z, .pt
+    ld hl, NearT
+.pt:call AddT
+    bit 7, d
+    jr nz, .pnext
+    ld a, d
+    or e
+    or b
+    or c
+    jr z, .pnext
+    ld a, 1
+    ld [wNearP], a
 .pnext:
     call NextRec
     jr .ppiece
@@ -991,6 +1203,9 @@ NudgeView:
     ld [wNY + 1], a
     ldh a, [hCell]
     ld [wNCell], a
+    ; fall through
+; ... from (wNX, wNY) in cell wNCell instead.
+NudgeAt:
     ld a, 2
     ld [wPass], a
 .pass:
@@ -1782,15 +1997,15 @@ UpdateHud:
     add T_ZERO
     ld [de], a
 .pos:
-    ld de, wHud + 4
-    ldh a, [hPX]
+    ld de, wHud + 4             ; the player's position (not the predicted view's)
+    ld a, [wPosX + 1]
     ld l, a
-    ldh a, [hPX + 1]
+    ld a, [wPosX + 2]
     ld h, a
     call Signed4
-    ldh a, [hPY]
+    ld a, [wPosY + 1]
     ld l, a
-    ldh a, [hPY + 1]
+    ld a, [wPosY + 2]
     ld h, a
     ; fall through
 

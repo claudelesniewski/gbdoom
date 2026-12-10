@@ -1,0 +1,62 @@
+# Optimisation log
+
+This log lists every significant optimisation of the GBC renderer, one bullet each, and how it changed the distribution of frame rates over E1M1. The design and the measurements in depth are in `gbc-renderer-research.md` (§5.5 is the pose survey).
+
+## How the distribution is measured
+
+The pose survey (`tools/gbmodel/posesurvey.py`) renders every walkable point of a 64-unit grid over E1M1 at 8 facings: 8944 poses on the ROM, in the cycle-counting simulator.
+Each pose is `RenderView`, `RasterFrame` and `DrawThings`, with doors open, things in place and no fog. fps is 2²¹ / (those cycles + 15 k for the game), capped at the 19.9 fps of the 3-VBlank copy.
+`tools/gbmodel/fpscdf.py` keeps each round's fps at every percentile in `data/fps-cdf.csv` and draws the CDFs below.
+
+![CDF of fps over the 8944 survey poses, one line per round](img/gbc-fps-cdf.png)
+
+A curve further right is better: fewer poses fall below each frame rate. The jump at 19.9 fps is the share of poses that hit the cap (about a third).
+
+| Round | p1 | p5 | p10 | p25 | median | ≥ 10 fps | ≥ 15 fps |
+|---|---|---|---|---|---|---|---|
+| 0. First survey (depth-first traversal) | 3.0 | 4.0 | 4.7 | 6.9 | 13.0 | 60% | 44% |
+| 1. Queued traversal | 4.1 | 5.1 | 5.9 | 8.0 | 13.6 | 64% | 46% |
+
+To add a round, after the survey of `CLAUDE.md`:
+
+```
+python3 tools/gbmodel/fpscdf.py add "N. Short name" build/poses.csv
+python3 tools/gbmodel/fpscdf.py plot
+```
+
+Then paste the printed table here and add a bullet below.
+
+## Rounds and feature additions
+
+The log is a timeline. **Optimisation** entries should move the CDF right. **Feature** entries add work, and so move it left; they are marked so that a later round is not mistaken for a regression, nor an older renderer for a faster one.
+For example, the first SM83 renderer (4116b82) and the per-piece cuts (66e7102) look about 7 % faster than round 0 on the same poses. That is only because they predate sprites, doors and fog, which cost 9–14 k cycles a frame.
+The surveys of those two commits are about two-thirds done, paused to free the CPU. They borrow round 0's `DrawThings` cycles, since sprites did not exist yet.
+
+| Commit | Kind | Change |
+|---|---|---|
+| 4116b82 | baseline | First SM83 renderer: depth-first portal traversal, span lists, raster |
+| 39b37a3, 66e7102 | optimisation | Per-piece cuts: axis-aligned early cull, shared-vertex reuse, record copy only for windowed pieces. `DoPiece` −5 % |
+| 2e481fe | optimisation (fog only) | Fog culling with a frame-time governor. Random-view p10 4.8 → 6.1 fps with the governor. The survey runs without fog |
+| 99aaab4 | **feature** | Doors: door ceilings read from RAM, closed doors drawn as walls |
+| c323b8d, 57e9a48 | **feature** | Things: sprites projected during traversal (`ThingsBegin`/`ThingsInCell`, about 8–9 % of `RenderView`) and drawn over the frame (`DrawThings`). Monster rotations |
+| 9c90d27 | survey | **Round 0**, the first pose survey |
+| afa0e2f | optimisation | Per-frame piece extent cache for cell revisits. Superseded by queued traversal. Survey two-thirds done (paused) |
+| 020d15d | optimisation | **Round 1**, queued traversal |
+| 5e792b4 | feature (game loop) | Latency prediction for walking. Not in the survey |
+| 3faadce | optimisation (fog only) | Segment fog test, also at internal portals. Not in the survey |
+
+**0. First survey** (9c90d27). The baseline: depth-first portal traversal, as in PR #5. Heavy views walk the same cells many times: 94 cell visits for 32 distinct cells.
+
+**1. Queued traversal** (020d15d). Portals queue their window for the cell behind them. `RenderView` walks the windows nearest entry portal first, and merges a window into the cell's last queued window when they touch.
+On the heaviest poses, a frame makes 44 cell visits instead of 94, and `RenderView` falls from about 600 k to 400 k cycles.
+The CDF moves right below about 15 fps: p1 3.0 → 4.1 fps, p10 4.7 → 5.9 fps, median 13.0 → 13.6 fps. The worst pose rises from 1.7 to 2.8 fps.
+
+**Not in the CDF** (they change no surveyed cost):
+
+* **Latency prediction for walking** (5e792b4). Each frame is rendered from where the player will be when it is shown. This costs about 2.5 k cycles a frame in the game loop.
+* **Segment fog test** (3faadce). Fog tests a portal's nearest point, not its infinite line, and also applies at internal portals. The survey has no fog. On the 300 heaviest poses with fog at 384 units, the median is 8.5 fps (5.7 with the old test and depth-first traversal).
+
+## To do (low priority)
+
+* **Fair baselines.** Once the game is feature-complete, measure each optimisation by backing it out of the final version, rather than surveying old commits that lack later features.
+* **Finish the paused surveys** of 4116b82, 66e7102 and afa0e2f, each about 10 minutes of CPU. Partial results are kept outside the repository.

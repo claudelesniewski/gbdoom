@@ -518,10 +518,17 @@ The render position is therefore pushed at least 3 units inside the cell. The co
 On its own, this hit its ±24 px clamp during a steady turn. The time from snapshot to display is about 7 VBlanks.
 So each frame is now rendered at a predicted angle: the live angle plus the current turn rate times the last measured latency. With that, steady turns stay close to centred. Select toggles timewarp, to compare.
 
+**Movement prediction.** Walking is predicted the same way. After the real move, `Predict` adds the move held now, continued for the last measured latency at 32/60 tick per VBlank. That is 34 units when walking with the usual latency of 7 VBlanks, capped at 54, the longest real step. If the real move slid along a wall, only that axis is predicted.
+The predicted point is checked with `TryMove`, like a real move, which also finds its cell. `hCell` holds that cell only while `RenderView` runs.
+If the point is blocked, the last predicted view is kept while it is still ahead of the player; otherwise the real position is shown.
+Collision, pickups, doors, the exit and the HUD use only the real position, so the game plays exactly as before. Over 8000 random simulated frames, the old and new `UpdatePlayer` give identical positions, and every view lies inside its cell, at least 3 units from its portals.
+`TryMove` now also reports whether `NudgeView` would move the point; `movecheck.py` checks this flag. Only about 3 % of points need the nudge, so it is usually skipped. That pays for most of the extra `TryMove`: `UpdatePlayer` costs 11.0 k cycles on average instead of 8.6 k.
+Scripted walks run at the same frame rate within noise (15.2 → 15.4 fps on the default `play.py` walk). When the player stops, the view pulls back by the predicted distance, because the frames already rendered ran ahead. There is no warp to hide this, as SCX does for turning.
+
 **Floors and ceilings** are shaded as if at fixed depths, 512 for floors and 128 for ceilings. This replaces a single shared depth, so the floor and the ceiling contrast with each other and with the walls (`LOG_FLOOR_Z`, `LOG_CEIL_Z`).
 
 **Fog culling (§3.7).** A portal whose line lies farther than the fog distance is not entered, so its window stays black.
-The test is one compare of the line's log distance, which the range setup has already computed. It is bit-exact in the model and in `rcheck.py` (pass the fog distance as a 7th argument).
+The test finds the portal's nearest point (see to-do item 4) and compares its log distance. It runs at internal portals too. It is bit-exact in the model and in `rcheck.py` (pass the fog distance as a 7th argument).
 At these distances, DOOM's light diminishing has already taken far walls to one of the darkest shades, so the change is barely visible.
 
 | Fog | median fps | p10 fps | worst | ≥ 10 fps |
@@ -530,7 +537,7 @@ At these distances, DOOM's light diminishing has already taken far walls to one 
 | 1024 | 13.0 | 5.6 | 2.9 | 62 % |
 | 768 | 13.2 | 6.1 | 3.0 | 64 % |
 
-The game sets the distance with a governor. After each render it steps between off, 1536, 1024 and 768 units, depending on whether the frame took 6 or more VBlanks, or 3 or fewer. Start turns the governor off.
+The game sets the distance with a governor. After each render it steps between off, 1536, 1024, 768, 512 and 384 units, depending on whether the frame took 6 or more VBlanks, or 3 or fewer. Start turns the governor off.
 
 **Double-buffered tiles.** The raster can run with interrupts enabled:
 
@@ -606,17 +613,22 @@ fps here is 2²¹ / (those cycles + 15 k for the game), capped at the 19.9 fps o
 
 ![fps by position: mean over facings, and the worst facing with its direction](img/gbc-pose-fps.png)
 
+The map shows the current renderer. Each table gives the first survey (depth-first traversal) → the current one (queued traversal, see the to-do list below).
+
 | | median | p10 | p1 | worst |
 |---|---|---|---|---|
-| all 8944 poses | 13.0 | 4.7 | 3.0 | 1.7 |
-| worst facing at each position | 5.1 | 3.2 | | |
+| all 8944 poses | 13.0 → 13.6 | 4.7 → 5.9 | 3.0 → 4.1 | 1.7 → 2.8 |
+| worst facing at each position | 5.1 → 6.1 | 3.2 → 4.3 | | |
 | best facing at each position | 19.9 (capped) | | | |
 
 | Facing | E | NE | N | NW | W | SW | S | SE |
 |---|---|---|---|---|---|---|---|---|
-| median fps | 10.9 | 12.8 | 15.7 | 12.2 | 10.4 | 13.5 | 15.8 | 12.8 |
+| median fps | 10.9 → 11.4 | 12.8 → 13.5 | 15.7 → 16.5 | 12.2 → 12.6 | 10.4 → 11.4 | 13.5 → 13.7 | 15.8 → 16.2 | 12.8 → 13.3 |
+| p10 fps | 4.4 → 5.7 | 4.9 → 6.3 | 6.5 → 7.6 | 4.5 → 5.6 | 4.0 → 5.0 | 4.3 → 5.3 | 6.1 → 7.4 | 4.7 → 5.7 |
 
-* **Facing matters more than position.** At a typical position the best facing renders 3.5× faster than the worst (p90 5.9×, max 11.5×).
+Queued traversal helps the heavy tail most: p1 rises by 37 % and the worst pose by 65 %, the median by 5 %. The best/worst facing ratio at a position falls from 3.5× to 3.0× (max 11.5× → 6.4×).
+
+* **Facing matters more than position.** At a typical position the best facing renders 3.0× faster than the worst (p90 4.5×, max 6.4×; first survey 3.5×, 5.9×, 11.5×).
   Nearly every position has a facing at the 19.9 fps cap, usually into a nearby wall, and one below 6 fps.
 * **The slow facings run along the map's long east–west axis.** Looking east or west down the chain of rooms through the central hall sees the most cells and portals.
   North and south look into nearby walls and run about 50 % faster.
@@ -625,14 +637,14 @@ fps here is 2²¹ / (those cycles + 15 k for the game), capped at the 19.9 fps o
 * These are the same 13.0 fps median and 4.7 fps p10 as the random views of §5.3. The game's fog governor lifts the tail to about 6 fps at p10.
   Turning stays at 60 Hz whatever the render costs (timewarp, §3.6), so a slow pose shows up as stutter when walking, not when turning.
 
-**How far can fog go?** I re-rendered the 300 heaviest poses on the ROM at shorter fog distances:
+**How far can fog go?** I re-rendered the 300 heaviest poses of the first survey on the ROM at shorter fog distances. Each cell gives first renderer → current renderer (queued traversal and the segment fog test of to-do item 4):
 
 | Fog distance | off | 1024 | 768 | 512 | 384 | 256 | 192 | 128 |
 |---|---|---|---|---|---|---|---|---|
-| median fps | 3.3 | 3.6 | 3.8 | 4.6 | 5.7 | 7.0 | 8.7 | 11.5 |
-| p10 fps | 2.6 | 2.7 | 2.8 | 3.3 | 4.0 | 4.8 | 6.0 | 7.4 |
+| median fps | 3.3 → 4.4 | 3.6 → 5.0 | 3.8 → 5.6 | 4.6 → 6.9 | 5.7 → 8.5 | 7.0 → 11.0 | 8.7 → 13.3 | 11.5 → 17.3 |
+| p10 fps | 2.6 → 3.8 | 2.7 → 4.0 | 2.8 → 4.2 | 3.3 → 5.1 | 4.0 → 5.9 | 4.8 → 7.0 | 6.0 → 8.6 | 7.4 → 11.5 |
 
-Fog helps, but even at 128 units, with everything past the nearest walls black, the median is only 11.5 fps. There are two reasons:
+Fog now gives about 1.5× more for each step in. In the first renderer, even at 128 units, with everything past the nearest walls black, the median was only 11.5 fps. There were two reasons, both since fixed:
 
 * **Fog skips most portals.** It is only tested at portals between different sectors, never at the internal portals that split one sector into convex cells. It also measures the distance to the portal's infinite line, not to the segment. In the model, testing the segment distance at every portal only lifts the 384-unit median from 5.7 to about 6.3 fps.
 * **Cells are walked many times.** Pillars and doorways split the view into several windows. Each window walks the cells behind it again.
@@ -708,18 +720,24 @@ Closing the gap to the §5.2 targets now depends on the heavy-tail work: fog, dy
 
 **To do, in priority order** (rerun the pose survey of §5.5 after each round):
 
-1. **Walk each cell once per frame.** Heavy views make about 3× more cell visits than they enter distinct cells (§5.5). Instead, collect each cell's column windows and walk its pieces once, against the union of the windows.
-   Front-to-back order must still hold: a cell can run only after every cell in front of it in any of its windows.
-2. **Latency prediction for movement.** Render the position the player will be at when the frame is shown, as is already done for turning. It is nearly free.
+1. ~~**Walk each cell once per frame.**~~ Done: **queued traversal**. A portal no longer recurses at once. It queues its column window for the cell behind it, and `RenderView` pops windows nearest entry portal first (key: the smaller log distance of the portal's two ends).
+   A window that touches the cell's last queued window merges into it. This keeps front-to-back order without any dependency tracking, because each open column belongs to exactly one queued window, so the columns never see their cells out of order.
+   On the 300 heaviest poses, a frame makes 44 cell visits instead of 94 (32 distinct cells), tests 297 pieces instead of 651, and sets up 57 ranges instead of 92. `RenderView` there falls from about 600 k to 400 k cycles.
+   The queue lives in WRAMX bank 7 (32 windows, 200 visits a frame at most). The picture differs from depth-first order in about 0.3 % of pixels, at shade edges of far walls. The model is the spec, and `rcheck.py` and `tcheck.py` give 0 differing views.
+2. ~~**Latency prediction for movement.**~~ Done, see §5.3. Frames are rendered from where the player will be when shown, checked with `TryMove`. It costs about 2.5 k cycles a frame, and the frame rate is unchanged within noise.
 3. **Walk only the visible arc of a cell.** A cell's pieces form one closed chain, so the ones inside the window are a contiguous arc. Walk outward from the entry portal and stop at the window edges.
-4. **A better fog test.** Test the segment distance, not the infinite line, and test it at internal portals too. Use a per-(cell, octant) table of fog distances to set the budget before rendering, instead of reacting a frame late.
+4. **A better fog test.** ~~Test the segment distance, not the infinite line, and test it at internal portals too.~~ Done (`FogFar`): a portal's nearest point is the foot of the perpendicular if it falls between the ends (the ends' `cos(θ − φ)` differ in sign), otherwise its nearer end. Bit-exact; see the fog table in §5.5. The game's governor now steps down to 512 and 384 units as well.
+   Still to do: a per-(cell, octant) table of fog distances, to set the budget before rendering instead of reacting a frame late.
 5. **Prune or merge cells** that add almost nothing to the view. Make portal ranges cheaper: they cost about 1.9 k cycles each, the costliest term in the cost model.
-6. **Timewarp for walking (experiment).**
+6. **Near/far split.** Re-render only the near cells every frame. Reuse the far part from an older full render: reproject its per-column span lists, which carry depth, so each column gets its own correct parallax.
+   Refresh the far part every few frames, so its traversal cost is spread out, and fill uncovered gaps from neighbouring spans. This may make item 7 unnecessary.
+7. **Timewarp for walking (experiment).**
    * Vertical zoom about the horizon, at whole-pixel precision: change `SCY` at the few scanlines where the source row steps (LYC interrupts).
    * Horizontal zoom by rewriting the BG map so that tile columns repeat or drop out, 8 px at a time.
    * Flat shading should hide repeated tiles inside walls. The artefacts are at wall edges and at the pop when the true frame arrives.
-7. Dynamic resolution, interlaced columns, distance LOD, frame-to-frame coherence, a faster `GetVertex`/`VertexAngle`, raster skipping of unchanged strips.
-8. Game: monsters that wake, walk and shoot; a weapon on OAM sprites with bob; the lift; sound; CGB hues; procedural wall textures; a cycle-count regression check in CI.
+8. Dynamic resolution, interlaced columns, distance LOD, frame-to-frame coherence, a faster `GetVertex`/`VertexAngle`, raster skipping of unchanged strips.
+9. Game: monsters that wake, walk and shoot; a weapon on OAM sprites with bob; the lift; sound; CGB hues; procedural wall textures; a cycle-count regression check in CI.
+10. Low priority: fair baselines for the optimisation log (`optimization-log.md`). Back each optimisation out of the feature-complete version, instead of surveying old commits that lack later features.
 
 **History:**
 1. ~~Obtain `DOOM1.WAD`.~~ Done. Place it at `wad/DOOM1.WAD` (git-ignored).

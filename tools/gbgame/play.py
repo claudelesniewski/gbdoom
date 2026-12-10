@@ -28,8 +28,8 @@ for i, part in enumerate(script.split(",")):
             flips.append(f)
         last = lcdc
     pb.screen.image.convert("RGB").save(os.path.join(out, f"shot{i:02d}_{part.replace(':', '_').replace('+', '_')}.png"))
-px = pb.memory[0xFF80] | pb.memory[0xFF81] << 8
-py = pb.memory[0xFF82] | pb.memory[0xFF83] << 8
+px = pb.memory[0xB001] | pb.memory[0xB002] << 8         # wPosX, wPosY: the real position
+py = pb.memory[0xB004] | pb.memory[0xB005] << 8
 print(f"{f} LCD frames ({f / 59.73:.1f} s), {len(flips)} rendered frames: {len(flips) / f * 59.73:.2f} fps; "
       f"player ({px - 65536 if px > 32767 else px}, {py - 65536 if py > 32767 else py})")
 gaps = [b - a for a, b in zip(flips, flips[1:])]

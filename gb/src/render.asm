@@ -19,6 +19,21 @@ DEF SECTORS   EQU $4C00
 DEF CELLS     EQU $4F00
 DEF wVStamp   EQU $D000         ; vertex cache pages: +0 stamp, +3 theta lo, +6 theta hi,
                                 ; +9 log dist lo, +12 log dist hi ($80 = degenerate)
+; Window queue (bank 7). Cells are walked one queued window at a time, nearest entry portal
+; first; a window that touches its cell's last queued window is merged into it. At any time
+; each open column belongs to one queued window, so any walking order keeps every column front
+; to back. Entries are kept as parallel arrays of MAXPEND bytes.
+DEF QBANK     EQU 7
+DEF MAXPEND   EQU 32
+DEF MAXVISITS EQU 200
+DEF wQ        EQU $DD00         ; +0 key hi, +32 key lo, +64 sequence, +96 cell, +128 xl, +160 xr
+DEF QKH       EQU 0
+DEF QKL       EQU 32
+DEF QSQ       EQU 64
+DEF QCL       EQU 96
+DEF QXL       EQU 128
+DEF QXR       EQU 160
+DEF wLastQ    EQU $DF00         ; per cell: index of its last queued window, $FF = none
 
 ; WRAM0 range-setup temporaries
 DEF wTA    EQU wRange + 0       ; theta of vertex a
@@ -42,6 +57,9 @@ DEF wVar   EQU wRange + 30      ; portal variant: bit0 upper wall, bit1 lower wa
 DEF wRecF  EQU wRange + 32      ; the current piece record + 4 (phi ...)
 DEF wPrevV EQU wRange + 34      ; last vertex b fetched (a cell's pieces chain: the next
 DEF wPrevT EQU wRange + 36      ; piece's a is usually this b): index, theta, log distance
+DEF wQN    EQU wRange + 40      ; queued windows
+DEF wQSeq  EQU wRange + 41      ; windows queued so far this frame
+DEF wQVis  EQU wRange + 42      ; cell walks so far this frame
 
 SECTION "render hram", HRAM
 hFrame::    ds 1
@@ -147,9 +165,45 @@ RenderView::
     ldh [hEye + 1], a
     xor a
     ldh [hDepth], a
-    ldh a, [hCell]
+    ld [wQN], a
+    ld [wQSeq], a
+    ld [wQVis], a
+    ld a, QBANK
+    ldh [rSVBK], a
+    ld hl, wLastQ
+    ld a, $FF
+    ld c, 256 / 16
+.clq:
+    REPT 16
+    ld [hl+], a
+    ENDR
+    dec c
+    jr nz, .clq
+    ld hl, 0                    ; the viewer's cell, all columns
     ld bc, NCOLS
+    ldh a, [hCell]
+    call Enqueue7
+.walk:
+    ld a, [wQN]
+    and a
+    jr z, .walked
+    ld a, [wQVis]
+    cp MAXVISITS
+    jr z, .walked
+    inc a
+    ld [wQVis], a
+    ld a, QBANK
+    ldh [rSVBK], a
+    call PopMin
+    ld e, a
+    ld a, 2
+    ldh [rSVBK], a
+    ld a, e
     call RenderCell
+    jr .walk
+.walked:
+    ld a, 2
+    ldh [rSVBK], a
     call FillHoles
     ld a, 1
     ldh [rSVBK], a
@@ -259,52 +313,357 @@ DoorCeil:
     ld d, [hl]
     ret
 
-; Recurse into cell A with window [B, C), saving and restoring this level's state.
-Recurse:
+; Carry if the current portal piece lies wholly beyond the fog distance hFog. Its nearest point
+; is the foot of the perpendicular from the viewer if that falls between its ends (their
+; along-line offsets, cos(theta - phi), differ in sign), else its nearer end. A = 0: wLogc
+; holds the line distance; else it is worked out here. Keeps BC.
+FogFar:
     ld e, a
-    ldh a, [hDepth]
-    inc a
-    cp MAXDEPTH
-    ret nc
-    ldh [hDepth], a
-    ldh a, [hPPtr]
-    ld l, a
-    ldh a, [hPPtr + 1]
+    ldh a, [hFog + 1]
+    cp $FF
+    ret z                       ; fog off (carry clear)
+    ld hl, hPPhi
+    ld a, [wTA]
+    sub [hl]
+    inc l
+    ld a, [wTA + 1]
+    sbc [hl]
+    add $40
+    ld d, a
+    dec l
+    ld a, [wPrevT]
+    sub [hl]
+    inc l
+    ld a, [wPrevT + 1]
+    sbc [hl]
+    add $40
+    xor d
+    bit 7, a
+    jr z, .ends
+    ld a, e                     ; the foot: line distance
+    and a
+    jr z, .known
+    push bc
+    ld hl, hPPhi
+    ld a, [wTA]
+    sub [hl]
+    ld e, a
+    inc l
+    ld a, [wTA + 1]
+    sbc [hl]
+    ld d, a
+    call LogSin
+    pop bc
+    and a
+    ret z                       ; through the viewer: near (carry clear)
+    ld a, [wLA]
+    add e
+    ld e, a
+    ld a, [wLA + 1]
+    adc d
+    ld d, a
+    bit 7, d
+    jr z, .cmp
+    cp $C0
+    jr nc, .cmp
+    ld de, $C000
+    jr .cmp
+.known:
+    ld a, [wLogc]
+    ld e, a
+    ld a, [wLogc + 1]
+    ld d, a
+    jr .cmp
+.ends:                          ; the nearer end (signed compare)
+    ld a, [wLA]
+    ld e, a
+    ld a, [wLA + 1]
+    ld d, a
+    xor $80
     ld h, a
-    push hl
-    ldh a, [hPCnt]
-    ld h, a
-    ldh a, [hSec]
+    ld a, [wPrevT + 3]
+    xor $80
     ld l, a
-    push hl
-    ldh a, [hXL]
-    ld h, a
-    ldh a, [hXR]
+    ld a, [wPrevT + 2]
+    sub e
+    ld a, l
+    sbc h
+    jr nc, .cmp
+    ld a, [wPrevT + 2]
+    ld e, a
+    ld a, [wPrevT + 3]
+    ld d, a
+.cmp:                           ; carry iff DE (signed log) > fog
+    ld a, d
+    xor $80
+    ld d, a
+    ldh a, [hFog + 1]
+    cp d
+    ret nz
+    ldh a, [hFog]
+    cp e
+    ret
+
+; Queue window [B, C) of cell A, entered through the current piece: its key is the nearer of
+; the piece's vertex distances (log). Called from DoPiece (bank 2), returns in bank 2.
+Enqueue:
+    ld e, a
+    ld a, [wLA]
     ld l, a
-    push hl
+    ld a, [wLA + 1]
+    ld h, a
+    ld a, [wPrevT + 2]          ; vertex b nearer?
+    sub l
+    ld a, [wPrevT + 3]
+    sbc h
+    jr nc, .ka
+    ld a, [wPrevT + 2]
+    ld l, a
+    ld a, [wPrevT + 3]
+    ld h, a
+.ka:
+    ld a, QBANK
+    ldh [rSVBK], a
     ld a, e
-    call RenderCell
-    pop hl
-    ld a, h
-    ldh [hXL], a
+    call Enqueue7
+    ld a, 2
+    ldh [rSVBK], a
+    ret
+
+; Queue window [B, C) of cell A with key HL. Bank 7 is mapped.
+Enqueue7:
+    ld e, a
+    ld d, h                     ; key hi
     ld a, l
-    ldh [hXR], a
-    pop hl
-    ld a, h
-    ldh [hPCnt], a
+    ldh [hTmp], a               ; key lo
+    ld h, HIGH(wLastQ)
+    ld l, e
+    ld a, [hl]
+    cp $FF
+    jr z, .new
+    ld h, HIGH(wQ)              ; does it touch the cell's last queued window?
+    add QXR
+    ld l, a
+    ld a, [hl]
+    cp b
+    jr c, .new                  ; ends before xl
     ld a, l
-    ldh [hSec], a
-    pop hl
+    sub QXR - QXL
+    ld l, a
+    ld a, c
+    cp [hl]
+    jr c, .new                  ; starts after xr
+    ld a, b                     ; merge: xl = min, xr = max, key = min
+    cp [hl]
+    jr nc, .m1
+    ld [hl], b
+.m1:
     ld a, l
-    ldh [hPPtr], a
-    ld a, h
-    ldh [hPPtr + 1], a
-    ldh a, [hDepth]
+    add QXR - QXL
+    ld l, a
+    ld a, [hl]
+    cp c
+    jr nc, .m2
+    ld [hl], c
+.m2:
+    ld a, l
+    sub QXR - QKH
+    ld l, a
+    ld a, d
+    cp [hl]
+    jr c, .mk                   ; new key hi smaller
+    ret nz
+    ld a, l
+    add QKL
+    ld l, a
+    ldh a, [hTmp]
+    cp [hl]
+    ret nc
+    ld [hl], a
+    ret
+.mk:
+    ld [hl], d
+    ld a, l
+    add QKL
+    ld l, a
+    ldh a, [hTmp]
+    ld [hl], a
+    ret
+.new:
+    ld a, [wQN]
+    cp MAXPEND
+    ret z                       ; full (never seen): the window stays dark
+    ld l, a
+    inc a
+    ld [wQN], a
+    ld h, HIGH(wLastQ)
+    ld a, l
+    ld l, e
+    ld [hl], a
+    ld l, a
+    ld h, HIGH(wQ)
+    ld [hl], d                  ; key hi
+    ld a, l
+    add QKL
+    ld l, a
+    ldh a, [hTmp]
+    ld [hl], a
+    ld a, l
+    add QSQ - QKL
+    ld l, a
+    ld a, [wQSeq]
+    ld [hl], a
+    inc a
+    ld [wQSeq], a
+    ld a, l
+    add QCL - QSQ
+    ld l, a
+    ld [hl], e
+    ld a, l
+    add QXL - QCL
+    ld l, a
+    ld [hl], b
+    ld a, l
+    add QXR - QXL
+    ld l, a
+    ld [hl], c
+    ret
+
+; Take the queued window with the smallest (key, sequence): A = cell, B = xl, C = xr.
+; Bank 7 is mapped.
+PopMin:
+    ld h, HIGH(wQ)
+    ld c, 0                     ; best
+    ld e, 1                     ; candidate
+.scan:
+    ld a, [wQN]
+    cp e
+    jr z, .found
+    jr c, .found
+    ld l, c
+    ld a, [hl]
+    ld l, e
+    cp [hl]
+    jr c, .next                 ; best key hi smaller
+    jr nz, .take
+    ld a, c
+    add QKL
+    ld l, a
+    ld d, [hl]
+    ld a, e
+    add QKL
+    ld l, a
+    ld a, d
+    cp [hl]
+    jr c, .next
+    jr nz, .take
+    ld a, c
+    add QSQ
+    ld l, a
+    ld d, [hl]
+    ld a, e
+    add QSQ
+    ld l, a
+    ld a, d
+    cp [hl]
+    jr c, .next
+.take:
+    ld c, e
+.next:
+    inc e
+    jr .scan
+.found:
+    ld a, c                     ; read the window
+    add QCL
+    ld l, a
+    ld e, [hl]
+    add QXL - QCL
+    ld l, a
+    ld a, [hl]
+    ldh [hTmp], a
+    ld a, l
+    add QXR - QXL
+    ld l, a
+    ld a, [hl]
+    ldh [hTmp + 1], a
+    ld h, HIGH(wLastQ)          ; no longer queued
+    ld l, e
+    ld a, [hl]
+    cp c
+    jr nz, .nl
+    ld [hl], $FF
+.nl:
+    ld a, [wQN]                 ; move the last entry into its place
     dec a
-    ldh [hDepth], a
-    ld a, MAPBANK
-    ld [rROMB0], a
-    jp LoadSector
+    ld [wQN], a
+    cp c
+    jr z, .done
+    ld b, a                     ; B = last index, C = freed index
+    ld h, HIGH(wQ)
+    ld a, b
+    add 0
+    ld l, a
+    ld d, [hl]
+    ld a, c
+    add 0
+    ld l, a
+    ld [hl], d
+    ld a, b
+    add 32
+    ld l, a
+    ld d, [hl]
+    ld a, c
+    add 32
+    ld l, a
+    ld [hl], d
+    ld a, b
+    add 64
+    ld l, a
+    ld d, [hl]
+    ld a, c
+    add 64
+    ld l, a
+    ld [hl], d
+    ld a, b
+    add 96
+    ld l, a
+    ld d, [hl]
+    ld a, c
+    add 96
+    ld l, a
+    ld [hl], d
+    ld a, b
+    add 128
+    ld l, a
+    ld d, [hl]
+    ld a, c
+    add 128
+    ld l, a
+    ld [hl], d
+    ld a, b
+    add 160
+    ld l, a
+    ld d, [hl]
+    ld a, c
+    add 160
+    ld l, a
+    ld [hl], d
+    ld a, c
+    add QCL
+    ld l, a
+    ld l, [hl]                  ; the moved window's cell: its last-queued index moves too
+    ld h, HIGH(wLastQ)
+    ld a, [hl]
+    cp b
+    jr nz, .done
+    ld [hl], c
+.done:
+    ldh a, [hTmp]
+    ld b, a
+    ldh a, [hTmp + 1]
+    ld c, a
+    ld a, e
+    ret
 
 ; HL = vertex id -> DE = theta, BC = log distance; carry set if the vertex is at the viewer.
 GetVertex:
@@ -923,8 +1282,11 @@ DoPiece:
     ld a, b
     ld b, c
     ld c, a
+    ld a, 1
+    call FogFar
+    ret c                       ; fog: the far side stays dark
     ldh a, [hPNbr]
-    jp Recurse                  ; same-sector split: nothing to draw, pass the window on
+    jp Enqueue                  ; same-sector split: nothing to draw, pass the window on
 .notimplicit:
     ; log c = log dist(a) + log|sin(theta_a - phi)|, clamped to >= -16384
     ld hl, hPPhi
@@ -1268,19 +1630,9 @@ DoPiece:
     ldh a, [hFirst]
     cp $FF
     ret z
-    ld a, [wLogc + 1]           ; fog: the line is farther than hFog, leave its window dark
-    xor $80
-    ld d, a
-    ldh a, [hFog + 1]
-    cp d
+    xor a                       ; fog: the portal is farther than hFog, leave its window dark
+    call FogFar
     ret c
-    jr nz, .near
-    ld a, [wLogc]
-    ld d, a
-    ldh a, [hFog]
-    cp d
-    ret c
-.near:
     ldh a, [hFirst]
     srl a
     ld b, a
@@ -1289,7 +1641,7 @@ DoPiece:
     inc a
     ld c, a
     ldh a, [hPNbr]
-    jp Recurse
+    jp Enqueue
 
 PortalFast:
     dw DrawPortal, DrawPortalU, DrawPortalL, DrawPortalUL
