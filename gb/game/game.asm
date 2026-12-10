@@ -20,7 +20,13 @@
 ; map $9800 shows VRAM bank 0, map $9C00 bank 1, so flipping LCDC bit 3 swaps buffers.
 ; Columns 20-31 of the view rows are black. The HUD is the window (WY = 96), drawn from
 ; rows 0-5 of map $9C00, which the view does not use; it does not scroll.
-DEF wStrips EQU $A000           ; cartridge RAM: unaffected by the WRAMX bank RenderView selects
+DEF wStrips EQU $A100           ; (unused: the two buffers below are picked through hStripHi)
+DEF STRIPS_HRAM EQU 1
+; Two tile buffers, so the next frame can be rasterised while the last one is copied to VRAM.
+; Each has a free page below it for interrupt pushes during RasterFrameEI.
+DEF BUF_A EQU $A1               ; cartridge RAM $A100-$AFFF
+DEF BUF_B EQU $D1               ; WRAMX bank 3 $D100-$DFFF
+DEF BUF_BANK EQU 3
 
 INCLUDE "hardware.inc"
 INCLUDE "layout.inc"
@@ -87,6 +93,10 @@ DEF wVbl      EQU $B038         ; VBlank counter
 DEF wSnap     EQU $B039         ; wVbl when this frame's angle was taken
 DEF wPendSnap EQU $B03A         ; ... and for the frame being copied
 DEF wLat      EQU $B03B         ; VBlanks from angle snapshot to display, last frame
+DEF wFogLv    EQU $B03C         ; fog level 0 (off) .. FOGMAX, set by the frame-time governor
+DEF wFogOn    EQU $B03D         ; Start toggles the governor
+DEF wRBuf     EQU $B03E         ; page of the buffer the next frame is rasterised into
+DEF wPendBuf  EQU $B03F         ; page of the buffer being copied
 DEF wHud    EQU $B040           ; 14 tiles: fps (4), x (5), y (5)
 
 SECTION "vblank vector", ROM0[$0040]
@@ -206,6 +216,15 @@ Start:
     ld [wLat], a
     ld a, 1
     ld [wTW], a
+    ld [wFogOn], a
+    ld a, BUF_A
+    ld [wRBuf], a
+    xor a
+    ld [wFogLv], a
+    dec a
+    ldh [hFog], a               ; fog off
+    ldh [hFog + 1], a
+    ld a, 1
     ld [wBack], a               ; bank 0 is shown first
     ld hl, wHud
     ld b, 14
@@ -264,16 +283,26 @@ MainLoop:
     ldh [hViewAngle + 1], a
     call UpdatePlayer
     call RenderView
-.wait:                          ; the tile buffer is free once the last frame is copied
+    call FogGovernor
+    ld a, [wRBuf]               ; rasterise into the buffer that is not being copied
+    ldh [hStripHi], a
+    ld a, BUF_BANK
+    ldh [rSVBK], a
+    call RasterFrameEI
+    ld a, 1
+    ldh [rSVBK], a
+.wait:                          ; wait for the last frame's copy to finish
     ld a, [wPend]
     and a
     jr z, .free
     halt
     jr .wait
 .free:
-    call RasterFrame
-    ei
     call UpdateHud
+    ld a, [wRBuf]
+    ld [wPendBuf], a
+    xor BUF_A ^ BUF_B
+    ld [wRBuf], a
     ldh a, [hViewAngle]
     ld [wPendAng], a
     ldh a, [hViewAngle + 1]
@@ -284,6 +313,55 @@ MainLoop:
     ld [wPend], a
     jp MainLoop
 
+; ---------------------------------------------------------------- fog governor
+; Portals farther than the fog distance are not entered (their window stays dark). After each
+; render, the level steps one way or the other by how many VBlanks the frame took.
+DEF FOGMAX EQU 3
+FogGovernor:
+    ld a, [wSnap]
+    ld b, a
+    ld a, [wVbl]
+    sub b                       ; VBlanks spent on movement and traversal
+    ld b, a
+    ld a, [wFogOn]
+    and a
+    ld a, [wFogLv]
+    jr z, .off
+    ld c, a
+    ld a, b
+    cp 6
+    jr c, .fast
+    ld a, c                     ; slow (under 10 fps): bring the fog in
+    cp FOGMAX
+    jr nc, .set
+    inc a
+    jr .set
+.fast:
+    cp 4
+    ld a, c
+    jr nc, .set
+    and a                       ; fast (15 fps or more): push the fog out
+    jr z, .set
+    dec a
+    jr .set
+.off:
+    xor a
+.set:
+    ld [wFogLv], a
+    add a
+    ld l, a
+    ld h, 0
+    ld de, FogTab
+    add hl, de
+    ld a, [hl+]
+    ldh [hFog], a
+    ld a, [hl]
+    ldh [hFog + 1], a
+    ret
+
+FogTab:                         ; log2(distance) * 2048, biased by $8000
+    dw $FFFF, $8000 + 21678, $8000 + 20480, $8000 + 19630   ; off, 1536, 1024, 768
+
 ; ---------------------------------------------------------------- VBlank: copy, flip, turn
 VBlankISR:
     push af
@@ -293,15 +371,19 @@ VBlankISR:
     ld a, [wVbl]
     inc a
     ld [wVbl], a
-    ldh a, [rLY]                ; a late interrupt (after RasterFrame's DI) may have
+    ldh a, [rLY]                ; a late interrupt (one that waited on a DI) may have
     sub 144                     ; missed most of VBlank: wait for the next one
     cp 4
     jp nc, .out
     ld a, [wPend]
     and a
-    jr z, .turn
+    jp z, .turn
     ld a, [wBack]
     ldh [rVBK], a
+    ldh a, [rSVBK]              ; buffer B is in WRAMX bank 3
+    ld c, a
+    ld a, BUF_BANK
+    ldh [rSVBK], a
     ld a, [wPend]
     dec a                       ; chunk k = 0..2 of 1280 bytes
     ld b, a
@@ -309,7 +391,8 @@ VBlankISR:
     add a
     add b
     ld b, a                     ; k * 5 pages
-    add HIGH(wStrips)
+    ld a, [wPendBuf]
+    add b
     ldh [rHDMA1], a
     xor a
     ldh [rHDMA2], a
@@ -320,6 +403,8 @@ VBlankISR:
     ldh [rHDMA4], a
     ld a, 79                    ; 80 blocks of 16 bytes
     ldh [rHDMA5], a
+    ld a, c
+    ldh [rSVBK], a
     ld a, [wPend]
     inc a
     ld [wPend], a
@@ -364,12 +449,19 @@ VBlankISR:
     ld a, [wPadPrev]            ; Select (newly pressed) toggles timewarp
     cpl
     and b
+    ld c, a
     bit 2, a
     jr z, .nosel
     ld a, [wTW]
     xor 1
     ld [wTW], a
 .nosel:
+    bit 3, c                    ; Start (newly pressed) toggles the fog governor
+    jr z, .nostart
+    ld a, [wFogOn]
+    xor 1
+    ld [wFogOn], a
+.nostart:
     ld a, b
     ld [wPadPrev], a
     bit 0, a                    ; A held: Left/Right strafe instead

@@ -102,7 +102,13 @@ RasterStrip::
     add hl, hl
     add hl, hl
     add hl, hl              ; *192
+IF DEF(STRIPS_HRAM)
+    ldh a, [hStripHi]       ; the caller picks the buffer (page-aligned)
+    ld d, a
+    ld e, 0
+ELSE
     ld de, wStrips
+ENDC
     add hl, de
     ld sp, hl
     COL_SETUP 0
@@ -206,15 +212,17 @@ PushOddEnd:
     jp RasterPushed
 
 ; Rasterise all 20 strips.
+; Strips go from the highest address down, so with interrupts enabled an interrupt's pushes
+; land only on bytes not written yet. RasterFrameEI needs 32 free bytes below the buffer.
 RasterFrame::
     di
+RasterFrameEI::
     ld a, PATBANK
     ld [rROMB0], a
-    xor a
+    ld a, NCOLS / 4 - 1
 .s: ldh [hX], a
     call RasterStrip
     ldh a, [hX]
-    inc a
-    cp NCOLS / 4
-    jr nz, .s
+    sub 1
+    jr nc, .s
     ret

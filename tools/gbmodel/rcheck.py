@@ -1,5 +1,5 @@
 """Run RenderView of build/rtest.gbc in the simulator and compare its span lists with the model.
-usage: rcheck.py ROM SYM TABLES CELLS SAMPLES.csv N"""
+usage: rcheck.py ROM SYM TABLES CELLS SAMPLES.csv N [FOG]   (FOG: fog distance in map units)"""
 import csv
 import os
 import statistics
@@ -24,6 +24,8 @@ def main():
     sym = load_sym(sys.argv[2])
     T, W = Tables(sys.argv[3]), World(sys.argv[4])
     R = Renderer(T, W)
+    fog = T.log[int(sys.argv[7])] if len(sys.argv) > 7 else 0x7FFF
+    R.fog = fog
     rows = list(csv.DictReader(open(sys.argv[5])))[:int(sys.argv[6])]
     cpu = SM83(rom, sym)
     cyc, bad = [], 0
@@ -40,6 +42,7 @@ def main():
         cpu.wr16(sym["hPY"], y & 0xFFFF)
         cpu.wr16(sym["hViewAngle"], ang)
         cpu.wr(sym["hCell"], cell)
+        cpu.wr16(sym["hFog"], fog ^ 0x8000)
         try:
             c = cpu.call("RenderView", max_cycles=3_000_000)
         except RuntimeError as e:

@@ -47,6 +47,7 @@ SECTION "render hram", HRAM
 hFrame::    ds 1
 hEye::      ds 2
 hCell::     ds 1        ; in: the viewer's cell
+hFog::      ds 2        ; in: fog limit, log2(distance)*2048 ^ $8000; portals beyond are not entered ($FFFF: off)
 hDepth:     ds 1
 hXL:        ds 1        ; current window [hXL, hXR)
 hXR:        ds 1
@@ -1216,6 +1217,20 @@ DoPiece:
     ldh a, [hFirst]
     cp $FF
     ret z
+    ld a, [wLogc + 1]           ; fog: the line is farther than hFog, leave its window dark
+    xor $80
+    ld d, a
+    ldh a, [hFog + 1]
+    cp d
+    ret c
+    jr nz, .near
+    ld a, [wLogc]
+    ld d, a
+    ldh a, [hFog]
+    cp d
+    ret c
+.near:
+    ldh a, [hFirst]
     srl a
     ld b, a
     ldh a, [hLast]

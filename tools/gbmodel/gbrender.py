@@ -272,6 +272,8 @@ class Renderer:
         st = min(self.T.exp24(satadd(BA2, lh)), SCAP) if s2 else 0
         return ((48 + YBIAS) * 256 - sh * s1 * v + rnd, sh * s2 * st)
 
+    fog = 0x7FFF                     # log2(distance) * 2048 beyond which portals are not entered
+
     def render(self, px, py, view, cell=None):
         T, W = self.T, self.W
         self.px, self.py, self.view = px, py, view & 0xFFFF
@@ -380,6 +382,8 @@ class Renderer:
                 btop = ((48 + YBIAS) * 256, 0) if btop is None else btop
                 bbot = (-(1 << 20), 0)
             first, last = self.draw_portal(f, c1, c2, top, bot, btop, bbot, sc, sw, sf)
+            if logc > self.fog:
+                continue                             # fog: the far side stays dark
             if first is not None and depth + 1 < MAXDEPTH:
                 st["recursions"] += 1
                 self.cell_(f, p.nbr, first, last + 1, depth + 1)

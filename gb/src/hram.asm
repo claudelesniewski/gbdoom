@@ -40,3 +40,4 @@ hL::        ds 4    ; per column: 2*x, the entry offset within a list page
 hX2::       ds 1    ; 8*strip
 hXEnd2::    ds 1    ; 2*hXEnd
 hSPSave::   ds 2
+hStripHi::  ds 1    ; raster target page when STRIPS_HRAM is defined
