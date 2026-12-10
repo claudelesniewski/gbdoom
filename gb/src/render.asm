@@ -217,7 +217,8 @@ RenderView::
     ldh [rSVBK], a
     ret
 
-; Close any column the traversal left open (should not happen) with a black span.
+; Close any column the traversal left open (only if the visit limit or the queue runs out) with a
+; black span.
 FillHoles:
     xor a
     ldh [hShadeC], a
@@ -1374,9 +1375,27 @@ DoPiece:
     ld c, a
     ld a, 1
     call FogFar
-    ret c                       ; fog: the far side stays dark
+    jr c, .fogimp
     ldh a, [hPNbr]
     jp Enqueue                  ; same-sector split: nothing to draw, pass the window on
+.fogimp:                        ; fog: a wall at the fog distance, in this sector's colours
+    ld a, b
+    ldh [hX], a
+    ld a, c
+    ldh [hXEnd], a
+    ldh a, [hSC]
+    ldh [hShadeC], a
+    ldh a, [hSF]
+    ldh [hShadeF], a
+    ldh a, [hCH]
+    ld e, a
+    ldh a, [hCH + 1]
+    ld d, a
+    ldh a, [hFH]
+    ld c, a
+    ldh a, [hFH + 1]
+    ld b, a
+    jp FogWall
 .notimplicit:
     ; log c = log dist(a) + log|sin(theta_a - phi)|, clamped to >= -16384
     ld hl, hPPhi
@@ -1722,9 +1741,9 @@ DoPiece:
     ldh a, [hFirst]
     cp $FF
     ret z
-    xor a                       ; fog: the portal is farther than hFog, leave its window dark
+    xor a                       ; fog: the portal is farther than hFog: not entered
     call FogFar
-    ret c
+    jr c, .fogreal
     ldh a, [hFirst]
     srl a
     ld b, a
@@ -1734,6 +1753,80 @@ DoPiece:
     ld c, a
     ldh a, [hPNbr]
     jp Enqueue
+
+.fogreal:                       ; a wall at the fog distance, in the back sector's colours
+    ld a, MAPBANK
+    ld [rROMB0], a
+    ldh a, [hPNbr]
+    CELLADDR
+    ld a, [hl]
+    SECTADDR
+    inc l                       ; records are 8-aligned: no carry
+    inc l
+    inc l
+    inc l
+    ld a, [hl+]
+    ldh [hShadeC], a
+    ld a, [hl]
+    ldh [hShadeF], a
+    ld a, [wBackC]
+    ld e, a
+    ld a, [wBackC + 1]
+    ld d, a
+    ld a, [wBackF]
+    ld c, a
+    ld a, [wBackF + 1]
+    ld b, a
+    ; fall through
+
+; Fog: the window over [hX, hXEnd) beyond the current portal is drawn as a wall at the fog
+; distance hFog, so far rooms fade to their own colours rather than to black. DE, BC: the
+; ceiling and floor heights beyond, relative to the eye; hShadeC, hShadeF: their shades. The
+; wall takes the shade of that depth (hPLight's row of ShadeTab).
+FogWall:
+    push bc
+    push de
+    ldh a, [hFog]               ; rows per unit at the fog depth: BA1 = L80 - log D (biased)
+    ld c, a
+    ld a, LOW(L80)
+    sub c
+    ld [wBA1], a
+    ldh a, [hFog + 1]
+    ld c, a
+    ld a, HIGH(L80)
+    sbc c
+    ld [wBA1 + 1], a
+    ld a, 1
+    ld [wS1], a
+    xor a
+    ld [wS2], a                 ; no step: the same rows in every column
+    ldh a, [hFog + 1]           ; shade bucket: (log D) >> 7, 0 below 1 unit
+    sub $80
+    jr c, .b0
+    ld b, a
+    ldh a, [hFog]
+    rla
+    ld a, b
+    rla
+    jr .b
+.b0:
+    xor a
+.b:
+    ld l, a
+    ldh a, [hPLight]
+    add HIGH(ShadeTab)
+    ld h, a
+    ld a, SHADEBANK
+    ld [rROMB0], a
+    ld a, [hl]
+    ldh [hShadeW], a
+    pop de
+    xor a
+    call MakeEdge               ; ceiling
+    pop de
+    ld a, 1
+    call MakeEdge               ; floor
+    jp DrawWallS
 
 PortalFast:
     dw DrawPortal, DrawPortalU, DrawPortalL, DrawPortalUL
