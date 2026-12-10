@@ -273,6 +273,7 @@ class Renderer:
         return ((48 + YBIAS) * 256 - sh * s1 * v + rnd, sh * s2 * st)
 
     fog = 0x7FFF                     # log2(distance) * 2048 beyond which portals are not entered
+    things = None                    # a Things set: sprites are projected and clipped during traversal
 
     def render(self, px, py, view, cell=None):
         T, W = self.T, self.W
@@ -284,6 +285,8 @@ class Renderer:
         self.stats = dict(cells=0, pieces=0, axis_front=0, front=0, verts=0, ranges_wall=0, ranges_portal=0,
                           ranges_implicit=0, cols_wall=0, cols_portal=0, recursions=0, maxdepth=0)
         f = Frame()
+        if self.things is not None:
+            self.things.begin(self)
         self.cell_(f, cell, 0, NCOLS, 0)
         for x in range(NCOLS):                       # holes (should not happen): fill black
             t, b = f.clip[x]
@@ -305,6 +308,8 @@ class Renderer:
         st["maxdepth"] = max(st["maxdepth"], depth)
         sec_i, pieces = W.cells[c]
         F = W.sectors[sec_i]
+        if self.things is not None:
+            self.things.visit(f, c, xl, xr)
         for p in pieces:
             st["pieces"] += 1
             ax, ay, bx, by = W.vx[p.va], W.vy[p.va], W.vx[p.vb], W.vy[p.vb]
@@ -391,6 +396,144 @@ class Renderer:
                 self.cell_(f, p.nbr, first, last + 1, depth + 1)
 
 
+LZMIN = 4 * 2048                     # things nearer than 16 units are not drawn
+XOFFMAX = 96 * 256                   # ... nor those centred more than 96 columns off-centre
+XBIAS = 64                           # sprite columns are biased by 64 (unsigned 8.8)
+NVIS = 14                            # at most this many things per frame
+
+
+class Things:
+    """Things (gb/src/things.asm): projected when a cell listing them is first entered, clipped
+    against the union of the windows of the cells they were seen through, drawn back to front
+    over the rasterised frame."""
+    def __init__(self, tables, path):
+        T, rom = tables, open(path, "rb").read()
+        self.T, self.rom = T, rom
+        u16 = lambda a: rom[a - 0x4000] | rom[a - 0x4000 + 1] << 8
+        self.n = 0
+        self.things = []
+        for i in range(128):
+            x, y, fl = (s16(u16(0x4400 + 8 * i + k)) for k in (0, 2, 4))
+            self.things.append((x, y, fl, rom[0x4400 + 8 * i + 6 - 0x4000], rom[0x4400 + 8 * i + 7 - 0x4000]))
+        self.lists = {}
+        for c in range(0x200):
+            p = u16(0x4000 + 2 * c)
+            if p:
+                self.lists[c] = list(rom[p - 0x4000 + 1:p - 0x4000 + 1 + rom[p - 0x4000]])
+        self.sprites = []
+        for s in range(32):
+            a = 0x4800 + 8 * s - 0x4000
+            tw, th, lo = rom[a], rom[a + 1], rom[a + 2]
+            if not tw:
+                break
+            to, ctab = s16(u16(0x4800 + 8 * s + 3)), u16(0x4800 + 8 * s + 5)
+            cols = []
+            for k in range(tw):
+                p = u16(ctab + 2 * k) - 0x4000
+                cols.append([tuple(rom[p + 1 + 3 * i:p + 4 + 3 * i]) for i in range(rom[p])])
+            self.sprites.append((tw, th, lo, to, cols))
+
+    gone = frozenset()                   # things picked up: never drawn
+
+    def begin(self, R):
+        self.R = R
+        self.slot = {i: -1 for i in self.gone}   # thing -> slot index, or -1: not visible
+        self.vis = []                    # slots: dict of projection results and clip windows
+
+    def visit(self, f, c, xl, xr):
+        for i in self.lists.get(c, ()):
+            if i not in self.slot:
+                self.slot[i] = self.project(i)
+            k = self.slot[i]
+            if k < 0:
+                continue
+            v = self.vis[k]
+            for x in range(max(v["x0"], xl), min(v["x1"], xr)):
+                t, b = f.clip[x]
+                if b >= t:
+                    v["clip"][x] = [min(v["clip"][x][0], t), max(v["clip"][x][1], b)]
+
+    def project(self, i):
+        T, R = self.T, self.R
+        x, y, fl, s, lr = self.things[i]
+        tw, th, lo, to, cols = self.sprites[s]
+        va = T.vertex_angle(R.px, R.py, x, y)
+        if va is None:
+            return -1
+        theta, ld = va
+        a = s16(theta - R.view)
+        if a >= 0x4000 or a <= -0x4000:
+            return -1
+        lc = T.logcos(a)[0]
+        lz = s16(ld + lc)
+        if lz < LZMIN:
+            return -1
+        ls, sg = T.logsin(a)
+        xoff = 0 if not sg else T.exp24(satadd(satadd(0x8000 + L40, ls), -lc))
+        if xoff >= XOFFMAX:
+            return -1
+        xcb = (40 + XBIAS) * 256 - sg * xoff
+        BKc = 0x8000 + L40 - lz                      # columns per unit
+        hl_ = min(T.exp24(satadd(BKc, T.log[lo])), 0xFFFF)
+        hr_ = min(T.exp24(satadd(BKc, T.log[2 * tw - lo])), 0xFFFF)
+        x0 = min(max(((xcb - hl_ + 127) >> 8) - XBIAS, 0), NCOLS)
+        x1 = min(max(((xcb + hr_ + 127) >> 8) - XBIAS, 0), NCOLS)
+        if x0 >= x1 or len(self.vis) >= NVIS:
+            return -1
+        Bu = 0x8000 - L40 + lz                       # units per column
+        ustep = min(T.exp24(Bu), 0xFFFF)
+        d = (x0 + XBIAS) * 256 + 128 - xcb
+        du = 0 if d == 0 else T.exp24(satadd(Bu, T.log[abs(d)] - 8 * 2048))
+        u0 = s16(lo * 256 + (du if d > 0 else -du))
+        BK = 0x8000 + L80 - lz                       # rows per unit
+        h = fl + to - R.eye
+        yo = 0 if h == 0 else T.exp24(satadd(BK, T.log[abs(h)]))
+        Y0 = (48 + YBIAS) * 256 - (yo if h > 0 else -yo)
+        K2 = min(T.exp24(BK + 2048), 0xFFFF)
+        rows = [min(max((Y0 + j * K2) >> 8, 0), 255) for j in range(th + 1)]
+        smax = T.shadetab[lr * 256 + min(lz >> 7, 255)]
+        cmap = [(c * smax + 3) // 6 for c in range(4)]
+        self.vis.append(dict(i=i, s=s, lz=lz, x0=x0, x1=x1, u0=u0, ustep=ustep, rows=rows, cmap=cmap,
+                             clip={x: [0xFF, 0] for x in range(x0, x1)}))
+        return len(self.vis) - 1
+
+    def draw(self, img):
+        """Overlay the visible things on a 160 x 96 colour image (lists of colour indices)."""
+        order = sorted(range(len(self.vis)), key=lambda k: (-self.vis[k]["lz"], k))
+        for k in order:
+            v = self.vis[k]
+            tw, th, lo, to, cols = self.sprites[v["s"]]
+            u = v["u0"]
+            for x in range(v["x0"], v["x1"]):
+                uu, u = u, s16(u + v["ustep"])
+                t, b = v["clip"][x]
+                if b < t or uu < 0 or (uu >> 9) >= tw:
+                    continue
+                for j0, j1, c in cols[uu >> 9]:
+                    for r in range(max(v["rows"][j0], t), min(v["rows"][j1], b + 1)):
+                        img[r - YBIAS][2 * x] = img[r - YBIAS][2 * x + 1] = v["cmap"][c]
+
+
+def colour_image(img):
+    """Shade image (per render column) -> 160 x 96 colour indices, with the raster's dither."""
+    out = []
+    for y in range(NROWS):
+        row = []
+        for X in range(160):
+            v = img[y][X // 2]
+            row.append(None if v is None else (((v >> 1) + ((X + y) & 1)) if v & 1 else v >> 1))
+        out.append(row)
+    return out
+
+
+def write_colour_ppm(cimg, path):
+    pal = [(16, 12, 8), (92, 66, 42), (168, 136, 96), (236, 214, 172)]
+    with open(path, "wb") as fo:
+        fo.write(b"P6\n160 96\n255\n")
+        for row in cimg:
+            fo.write(b"".join(bytes(pal[v] if v is not None else (255, 0, 255)) for v in row))
+
+
 def write_ppm(img, path):
     pal = [(16, 12, 8), (92, 66, 42), (168, 136, 96), (236, 214, 172)]
     with open(path, "wb") as fo:
@@ -411,6 +554,11 @@ if __name__ == "__main__":
     W = World(sys.argv[2])
     x, y, a = float(sys.argv[3]), float(sys.argv[4]), float(sys.argv[5])
     R = Renderer(T, W)
+    if len(sys.argv) > 7:
+        R.things = Things(T, sys.argv[7])
     f = R.render(round(x), round(y), round(a / 360 * 65536))
-    write_ppm(f.image(), sys.argv[6])
+    cimg = colour_image(f.image())
+    if R.things is not None:
+        R.things.draw(cimg)
+    write_colour_ppm(cimg, sys.argv[6])
     print(R.stats)

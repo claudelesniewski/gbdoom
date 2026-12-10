@@ -317,6 +317,7 @@ MainLoop:
     ld a, BUF_BANK
     ldh [rSVBK], a
     call RasterFrameEI
+    call DrawThings             ; sprites over the frame, back to front
     ld a, 1
     ldh [rSVBK], a
 .wait:                          ; wait for the last frame's copy to finish

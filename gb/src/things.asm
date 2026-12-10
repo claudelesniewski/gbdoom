@@ -1,0 +1,1036 @@
+; Things: sprites projected during traversal and drawn over the rasterised frame.
+;
+; Bit-exact with Things in tools/gbmodel/gbrender.py. Data: tools/gbmodel/mkthings.py.
+;  * RenderCell calls ThingsInCell when it enters a cell. Each thing listed for the cell is
+;    projected the first time (ProjectThing), then the cell's window (wClip over [hXL, hXR))
+;    is merged into the thing's own clip window: the union of the windows of all the cells
+;    it was seen through.
+;  * After the raster, DrawThings draws the visible things back to front into the strip
+;    buffer at page hStripHi, as runs of 2-pixel columns in their 4 colours.
+; State lives in cartridge RAM: slot k (0..NVIS-1) of a visible thing uses page $B2+k:
+; [2x], [2x+1] clip window of column x (as wClip), then the projection at $A0.
+INCLUDE "things.inc"
+
+DEF SPRBANK   EQU 51
+DEF SCELLTAB  EQU $4000         ; per cell: pointer to its thing list
+DEF STHINGS   EQU $4400         ; things, 8 bytes: x y floor sprite lightrow
+DEF SSPRITES  EQU $4800         ; sprites, 8 bytes: tw th lo to(2) ctab(2)
+DEF NVIS      EQU 14
+DEF LZMIN     EQU 4 * 2048      ; nearer than 16 units: not drawn
+DEF XOFFMAX   EQU 96 * 256      ; centre more than 96 columns off the screen centre: not drawn
+DEF XBIAS     EQU 64            ; sprite columns are 8.8, biased by 64 columns
+
+DEF wThSlot   EQU $B100         ; per thing: slot, $FF not visible, $FE not projected yet
+DEF wNVis     EQU $B180
+DEF wOrder    EQU $B181         ; draw order (NVIS bytes)
+DEF wTI       EQU $B190         ; ProjectThing temporaries
+DEF wTFl      EQU $B191
+DEF wTSpr     EQU $B193
+DEF wTLr      EQU $B194
+DEF wTTw      EQU $B195
+DEF wTTh      EQU $B196
+DEF wTLo      EQU $B197
+DEF wTTo      EQU $B198
+DEF wTA       EQU $B19A
+DEF wTLc      EQU $B19C
+DEF wTLz      EQU $B19E
+DEF wTSg      EQU $B1A0
+DEF wTXcb     EQU $B1A1
+DEF wTBKc     EQU $B1A3
+DEF wTBu      EQU $B1A5
+DEF wTX0      EQU $B1A7
+DEF wTX1      EQU $B1A8
+DEF wTPg      EQU $B1A9
+DEF wTCnt     EQU $B1AC         ; ThingsInCell: entries left, list pointer
+DEF wTPtr     EQU $B1AD
+DEF wDPg      EQU $B1B0         ; DrawThings temporaries
+DEF wDX       EQU $B1B1
+DEF wDX1      EQU $B1B2
+DEF wDU       EQU $B1B3
+DEF wDUS      EQU $B1B5
+DEF wDTw      EQU $B1B7
+DEF wDCtab    EQU $B1B8
+
+DEF P_ID      EQU $A0           ; slot page fields
+DEF P_SPR     EQU $A1
+DEF P_LZ      EQU $A2
+DEF P_X0      EQU $A4
+DEF P_X1      EQU $A5
+DEF P_U0      EQU $A6
+DEF P_US      EQU $A8
+DEF P_CMAP    EQU $AA
+DEF P_ROWS    EQU $B0
+DEF P_BLK     EQU $F2           ; per sprite colour: its row writer (RowEnd of its colour)
+
+SECTION "things", ROM0
+
+; Mark every thing as not projected yet. Called by RenderView.
+ThingsBegin:
+    ld hl, wThSlot
+    ld b, NTHINGS
+    ld a, $FE
+.c: ld [hl+], a
+    dec b
+    jr nz, .c
+    xor a
+    ld [wNVis], a
+    ret
+
+; A = cell being entered, with window [hXL, hXR) in wClip. Keeps DE. Maps SPRBANK and others.
+ThingsInCell:
+    push de
+    ld l, a
+    ld h, 0
+    add hl, hl
+    ld a, SPRBANK
+    ld [rROMB0], a
+    ld a, h
+    add HIGH(SCELLTAB)
+    ld h, a
+    ld a, [hl+]
+    ld h, [hl]
+    ld l, a
+    or h
+    jr z, .done
+    ld a, [hl+]
+    ld [wTCnt], a
+.next:
+    ld a, l
+    ld [wTPtr], a
+    ld a, h
+    ld [wTPtr + 1], a
+    ld a, [hl]
+    ld [wTI], a
+    ld e, a
+    ld d, HIGH(wThSlot)
+    ld a, [de]
+    cp $FE
+    jr nz, .have
+    call ProjectThing
+    ld b, a
+    ld a, SPRBANK
+    ld [rROMB0], a
+    ld a, b
+.have:
+    cp $FF
+    call nz, MergeClip
+    ld hl, wTPtr
+    ld a, [hl+]
+    ld h, [hl]
+    ld l, a
+    inc hl
+    ld a, [wTCnt]
+    dec a
+    ld [wTCnt], a
+    jr nz, .next
+.done:
+    pop de
+    ret
+
+; A = slot: merge wClip over [max(x0, hXL), min(x1, hXR)) into the slot's window.
+MergeClip:
+    add HIGH(wThSlot) + 1
+    ld d, a
+    ld e, P_X0
+    ld a, [de]
+    ld b, a
+    ldh a, [hXL]
+    cp b
+    jr nc, .l1
+    ld a, b
+.l1:
+    ld b, a                     ; B = first column
+    inc e
+    ld a, [de]
+    ld c, a
+    ldh a, [hXR]
+    cp c
+    jr c, .l2
+    ld a, c
+.l2:                            ; A = end column
+    cp b
+    ret z
+    ret c
+    add a
+    ld c, a                     ; C = 2 * end
+    ld a, b
+    add a
+    ld l, a
+    ld h, HIGH(wClip)
+.col:
+    ld e, l
+    ld a, [hl+]                 ; t
+    ld b, a
+    ld a, [hl-]                 ; b
+    cp b
+    jr c, .skip                 ; closed
+    ld a, [de]
+    cp b
+    jr c, .kt
+    ld a, b
+    ld [de], a
+.kt:
+    inc l
+    inc e
+    ld a, [de]
+    cp [hl]
+    jr nc, .kb
+    ld a, [hl]
+    ld [de], a
+.kb:
+    inc l
+    ld a, l
+    cp c
+    jr nz, .col
+    ret
+.skip:
+    inc l
+    inc l
+    ld a, l
+    cp c
+    jr nz, .col
+    ret
+
+; A = small positive value -> DE = log2(A) * 2048
+LogA:
+    ld l, a
+    ld h, 0
+    LOOKUP64 LOG_LO, LOG_HI, e, d
+    ret
+
+; CDE (16.8) -> DE, capped at $FFFF
+Cap16:
+    ld a, c
+    and a
+    ret z
+    ld de, $FFFF
+    ret
+
+; HL = [wTBKc]
+LdBKc:
+    ld a, [wTBKc]
+    ld l, a
+    ld a, [wTBKc + 1]
+    ld h, a
+    ret
+
+; Project thing wTI (SPRBANK mapped). Out: A = its slot, or $FF if it is not visible;
+; wThSlot updated.
+ProjectThing:
+    ld a, [wTI]
+    ld l, a
+    ld h, 0
+    add hl, hl
+    add hl, hl
+    add hl, hl
+    ld de, STHINGS
+    add hl, de
+    ld a, [hl+]
+    ldh [hVX], a
+    ld a, [hl+]
+    ldh [hVX + 1], a
+    ld a, [hl+]
+    ldh [hVY], a
+    ld a, [hl+]
+    ldh [hVY + 1], a
+    ld a, [hl+]
+    ld [wTFl], a
+    ld a, [hl+]
+    ld [wTFl + 1], a
+    ld a, [hl+]
+    ld [wTSpr], a
+    ld a, [hl]
+    ld [wTLr], a
+    ld a, [wTSpr]
+    add a
+    add a
+    add a
+    ld l, a
+    ld h, HIGH(SSPRITES)
+    ld a, [hl+]
+    ld [wTTw], a
+    ld a, [hl+]
+    ld [wTTh], a
+    ld a, [hl+]
+    ld [wTLo], a
+    ld a, [hl+]
+    ld [wTTo], a
+    ld a, [hl]
+    ld [wTTo + 1], a
+    call VertexAngle
+    jp c, .invisible
+    ld hl, hViewAngle           ; a = theta - view, |a| < $4000
+    ldh a, [hVTheta]
+    sub [hl]
+    ld e, a
+    ld [wTA], a
+    inc l
+    ldh a, [hVTheta + 1]
+    sbc [hl]
+    ld d, a
+    ld [wTA + 1], a
+    add $40
+    bit 7, a
+    jp nz, .invisible
+    or e
+    jp z, .invisible
+    call LogCos                 ; DE = log cos a
+    ld a, e
+    ld [wTLc], a
+    ld a, d
+    ld [wTLc + 1], a
+    ldh a, [hVLdist]
+    add e
+    ld e, a
+    ld [wTLz], a
+    ldh a, [hVLdist + 1]
+    adc d
+    ld d, a
+    ld [wTLz + 1], a            ; lz = log depth
+    bit 7, d
+    jp nz, .invisible
+    cp HIGH(LZMIN)
+    jp c, .invisible
+    ld a, LOW($8000 + L40)      ; BKc = log(40 / z), biased
+    sub e
+    ld [wTBKc], a
+    ld a, HIGH($8000 + L40)
+    sbc d
+    ld [wTBKc + 1], a
+    ld hl, $8000 - L40          ; Bu = log(z / 40), biased
+    add hl, de
+    ld a, l
+    ld [wTBu], a
+    ld a, h
+    ld [wTBu + 1], a
+    ; xoff = 40 * |tan a| in 8.8 columns
+    ld a, [wTA]
+    ld e, a
+    ld a, [wTA + 1]
+    ld d, a
+    call LogSin
+    ld [wTSg], a
+    and a
+    jr nz, .tan
+    ld d, a
+    ld e, a
+    jr .xoff
+.tan:
+    ld hl, $8000 + L40
+    SATADD
+    ld a, [wTLc]
+    cpl
+    ld e, a
+    ld a, [wTLc + 1]
+    cpl
+    ld d, a
+    inc de
+    SATADD
+    call Exp24
+    ld a, c
+    and a
+    jp nz, .invisible
+    ld a, d
+    cp HIGH(XOFFMAX)
+    jp nc, .invisible
+.xoff:                          ; xcb = (40 + XBIAS) * 256 - sign * xoff
+    ld a, [wTSg]
+    cp 1
+    jr nz, .plus
+    xor a
+    sub e
+    ld l, a
+    ld a, 40 + XBIAS
+    sbc d
+    ld h, a
+    jr .xc
+.plus:
+    ld hl, (40 + XBIAS) * 256
+    add hl, de
+.xc:
+    ld a, l
+    ld [wTXcb], a
+    ld a, h
+    ld [wTXcb + 1], a
+    ; x0 = first column, from the left extent lo * 40 / z
+    ld a, [wTLo]
+    call LogA
+    call LdBKc
+    SATADD
+    call Exp24
+    call Cap16
+    ld a, [wTXcb]
+    sub e
+    ld l, a
+    ld a, [wTXcb + 1]
+    sbc d
+    ld h, a
+    jr c, .x0zero
+    ld de, 127
+    add hl, de
+    ld a, h
+    sub XBIAS
+    jr nc, .x0pos
+.x0zero:
+    xor a
+.x0pos:
+    cp NCOLS + 1
+    jr c, .x0ok
+    ld a, NCOLS
+.x0ok:
+    ld [wTX0], a
+    ; x1 = end column, from the right extent (2 tw - lo) * 40 / z
+    ld a, [wTTw]
+    add a
+    ld hl, wTLo
+    sub [hl]
+    call LogA
+    call LdBKc
+    SATADD
+    call Exp24
+    call Cap16
+    ld a, [wTXcb]
+    ld l, a
+    ld a, [wTXcb + 1]
+    ld h, a
+    add hl, de
+    jr c, .x1max
+    ld de, 127
+    add hl, de
+    jr c, .x1max
+    ld a, h
+    sub XBIAS
+    jr nc, .x1pos
+    xor a
+.x1pos:
+    cp NCOLS + 1
+    jr c, .x1ok
+.x1max:
+    ld a, NCOLS
+.x1ok:
+    ld [wTX1], a
+    ld b, a
+    ld a, [wTX0]
+    cp b
+    jp nc, .invisible
+    ld a, [wNVis]
+    cp NVIS
+    jp nc, .invisible
+    ; allocate slot A
+    ld b, a
+    inc a
+    ld [wNVis], a
+    ld a, [wTI]
+    ld l, a
+    ld h, HIGH(wThSlot)
+    ld [hl], b
+    ld a, b
+    add HIGH(wThSlot) + 1
+    ld [wTPg], a
+    ld h, a
+    ld l, P_ID
+    ld a, [wTI]
+    ld [hl+], a
+    ld a, [wTSpr]
+    ld [hl+], a
+    ld a, [wTLz]
+    ld [hl+], a
+    ld a, [wTLz + 1]
+    ld [hl+], a
+    ld a, [wTX0]
+    ld [hl+], a
+    ld a, [wTX1]
+    ld [hl], a
+    ; clip windows of [x0, x1) closed
+    ld a, [wTX0]
+    add a
+    ld l, a
+    ld a, [wTX1]
+    add a
+    ld c, a
+.cl:
+    ld a, $FF
+    ld [hl+], a
+    xor a
+    ld [hl+], a
+    ld a, l
+    cp c
+    jr nz, .cl
+    ; ustep = z / 40 units per column (8.8)
+    ld a, [wTBu]
+    ld l, a
+    ld a, [wTBu + 1]
+    ld h, a
+    call Exp24
+    call Cap16
+    ld a, [wTPg]
+    ld h, a
+    ld l, P_US
+    ld a, e
+    ld [hl+], a
+    ld [hl], d
+    ; u0 = lo * 256 + d * z / 40, d = centre of column x0 - xcb (8.8 columns)
+    ld a, [wTXcb]
+    ld e, a
+    ld a, [wTXcb + 1]
+    ld d, a
+    ld a, [wTX0]
+    add XBIAS
+    ld h, a
+    ld a, $80
+    sub e
+    ld l, a
+    ld a, h
+    sbc d
+    ld h, a
+    ld b, 1
+    jr nc, .dpos
+    xor a
+    sub l
+    ld l, a
+    sbc a
+    sub h
+    ld h, a
+    ld b, $FF
+.dpos:
+    ld a, h
+    or l
+    ld d, a
+    ld e, a
+    jr z, .du
+    push bc
+    LOOKUP64 LOG_LO, LOG_HI, e, d
+    ld a, d
+    sub $40                     ; / 256
+    ld d, a
+    ld a, [wTBu]
+    ld l, a
+    ld a, [wTBu + 1]
+    ld h, a
+    SATADD
+    call Exp24
+    pop bc
+.du:
+    ld a, [wTLo]
+    ld h, a
+    ld l, 0
+    bit 7, b
+    jr nz, .uneg
+    add hl, de
+    jr .u
+.uneg:
+    ld a, l
+    sub e
+    ld l, a
+    ld a, h
+    sbc d
+    ld h, a
+.u:
+    ld a, [wTPg]
+    ld d, a
+    ld e, P_U0
+    ld a, l
+    ld [de], a
+    inc e
+    ld a, h
+    ld [de], a
+    ; rows of the texel row boundaries: Y0 = (48 + YBIAS) * 256 - h * 80 / z,
+    ; h = floor + top offset - eye; K2 = 2 * 80 / z rows per texel row
+    ld a, [wTLz]
+    ld e, a
+    ld a, [wTLz + 1]
+    ld d, a
+    ld a, LOW($8000 + L80)
+    sub e
+    ld [wTBKc], a               ; reused: BK = log(80 / z), biased
+    ld a, HIGH($8000 + L80)
+    sbc d
+    ld [wTBKc + 1], a
+    ld a, [wTFl]
+    ld l, a
+    ld a, [wTFl + 1]
+    ld h, a
+    ld a, [wTTo]
+    ld e, a
+    ld a, [wTTo + 1]
+    ld d, a
+    add hl, de
+    ldh a, [hEye]
+    ld e, a
+    ldh a, [hEye + 1]
+    ld d, a
+    ld a, l
+    sub e
+    ld l, a
+    ld a, h
+    sbc d
+    ld h, a
+    ld b, 1
+    bit 7, h
+    jr z, .hpos
+    xor a
+    sub l
+    ld l, a
+    sbc a
+    sub h
+    ld h, a
+    ld b, $FF
+.hpos:
+    ld a, h
+    or l
+    ld c, a
+    ld d, a
+    ld e, a
+    jr z, .yo
+    push bc
+    LOOKUP64 LOG_LO, LOG_HI, e, d
+    call LdBKc
+    SATADD
+    call Exp24
+    pop af                      ; A = sign
+    ld b, a
+.yo:                            ; Y0 (24 bits) into C:H:L
+    bit 7, b
+    jr nz, .yneg
+    xor a
+    sub e
+    ld l, a
+    ld a, (48 + YBIAS)
+    sbc d
+    ld h, a
+    ld a, 0
+    sbc c
+    ld c, a
+    jr .y0
+.yneg:
+    ld a, e
+    ld l, a
+    ld a, (48 + YBIAS)
+    add d
+    ld h, a
+    ld a, 0
+    adc c
+    ld c, a
+.y0:
+    push hl
+    push bc
+    call LdBKc
+    ld de, 2048
+    add hl, de
+    call Exp24
+    call Cap16
+    ld a, e
+    ldh [hYC], a                ; K2 (free between the column loops)
+    ld a, d
+    ldh [hYF], a
+    pop bc
+    pop hl
+    ld a, [wTPg]
+    ld d, a
+    ld e, P_ROWS
+    ld a, [wTTh]
+    inc a
+    ld b, a
+.row:                           ; rows[j] = clamp(Y >> 8, 0, 255), Y += K2
+    ld a, c
+    and a
+    jr nz, .clamp
+    ld a, h
+.rs:
+    ld [de], a
+    inc e
+    ldh a, [hYC]
+    add l
+    ld l, a
+    ldh a, [hYF]
+    adc h
+    ld h, a
+    jr nc, .nc
+    inc c
+.nc:
+    dec b
+    jr nz, .row
+    jr .rowsdone
+.clamp:
+    rla                         ; negative: 0, else 255
+    sbc a
+    cpl
+    jr .rs
+.rowsdone:
+    ; colours: the shade a wall would have here, scaled onto the sprite's 4 colours
+    ld a, [wTLz]
+    rla
+    ld a, [wTLz + 1]
+    rla
+    ld l, a
+    ld a, [wTLr]
+    add HIGH(ShadeTab)
+    ld h, a
+    ld a, SHADEBANK
+    ld [rROMB0], a
+    ld a, [hl]
+    add a
+    add a
+    ld l, a
+    ld h, 0
+    ld de, CMapTab
+    add hl, de
+    ld a, [wTPg]
+    ld d, a
+    ld e, P_CMAP
+    REPT 4
+    ld a, [hl+]
+    ld [de], a
+    inc e
+    ENDR
+    ld e, P_CMAP                ; block ends: [P_BLK + 2c] = BlkEnd[cmap[c]]
+    ld c, P_BLK
+.cm:
+    ld a, [de]
+    inc e
+    push de
+    add a
+    add LOW(BlkEnd)
+    ld l, a
+    ld a, 0
+    adc HIGH(BlkEnd)
+    ld h, a
+    ld e, c
+    ld a, [hl+]
+    ld [de], a
+    inc e
+    ld a, [hl]
+    ld [de], a
+    inc e
+    ld c, e
+    pop de
+    ld a, e
+    cp P_CMAP + 4
+    jr nz, .cm
+    ld a, [wTPg]
+    sub HIGH(wThSlot) + 1
+    ret
+.invisible:
+    ld a, [wTI]
+    ld l, a
+    ld h, HIGH(wThSlot)
+    ld a, $FF
+    ld [hl], a
+    ret
+
+CMapTab:                        ; [smax * 4 + c] = (c * smax + 3) / 6
+FOR S, 7
+FOR C, 4
+    db (C * S + 3) / 6
+ENDR
+ENDR
+
+; Draw the visible things back to front into the strip buffer at page hStripHi
+; (its WRAM bank mapped). Maps SPRBANK.
+DrawThings::
+    ld a, [wNVis]
+    and a
+    ret z
+    ld a, SPRBANK
+    ld [rROMB0], a
+    ; insertion sort of the slots by depth, farthest first (stable)
+    ld c, 0
+.ins:
+    ld a, c
+    add HIGH(wThSlot) + 1
+    ld h, a
+    ld l, P_LZ
+    ld a, [hl+]
+    ld [wTLz], a
+    ld a, [hl]
+    ld [wTLz + 1], a
+    ld b, c                     ; j
+.shift:
+    ld a, b
+    and a
+    jr z, .place
+    add LOW(wOrder) - 1
+    ld l, a
+    ld h, HIGH(wOrder)
+    ld a, [hl]                  ; m = order[j - 1]
+    add HIGH(wThSlot) + 1
+    ld h, a
+    ld l, P_LZ
+    ld a, [wTLz]                ; lz_m - lz_k: shift m up while lz_m < lz_k
+    ld e, a
+    ld a, [hl+]
+    sub e
+    ld a, [wTLz + 1]
+    ld e, a
+    ld a, [hl]
+    sbc e
+    jr nc, .place
+    ld a, b
+    add LOW(wOrder) - 1
+    ld l, a
+    ld h, HIGH(wOrder)
+    ld a, [hl+]
+    ld [hl], a
+    dec b
+    jr .shift
+.place:
+    ld a, b
+    add LOW(wOrder)
+    ld l, a
+    ld h, HIGH(wOrder)
+    ld [hl], c
+    inc c
+    ld a, [wNVis]
+    cp c
+    jr nz, .ins
+    ; draw in order
+    ld c, 0
+.draw:
+    ld a, c
+    add LOW(wOrder)
+    ld l, a
+    ld h, HIGH(wOrder)
+    ld a, [hl]
+    push bc
+    call DrawSlot
+    pop bc
+    inc c
+    ld a, [wNVis]
+    cp c
+    jr nz, .draw
+    ret
+
+; A = slot: draw it, clipped by its window.
+DrawSlot:
+    add HIGH(wThSlot) + 1
+    ld [wDPg], a
+    ld h, a
+    ld l, P_SPR
+    ld a, [hl]
+    add a
+    add a
+    add a
+    ld e, a
+    ld l, P_X0
+    ld a, [hl+]
+    ld [wDX], a
+    ld a, [hl+]
+    ld [wDX1], a
+    ld a, [hl+]
+    ld [wDU], a
+    ld a, [hl+]
+    ld [wDU + 1], a
+    ld a, [hl+]
+    ld [wDUS], a
+    ld a, [hl]
+    ld [wDUS + 1], a
+    ld l, e
+    ld h, HIGH(SSPRITES)
+    ld a, [hl]
+    ld [wDTw], a
+    ld a, l
+    add 5
+    ld l, a
+    ld a, [hl+]
+    ld [wDCtab], a
+    ld a, [hl]
+    ld [wDCtab + 1], a
+ThCol:
+    ld a, [wDX]
+    ld hl, wDX1
+    cp [hl]
+    ret nc
+    add a
+    ld l, a
+    ld a, [wDPg]
+    ld h, a
+    ld a, [hl+]                 ; t
+    ldh [hYC], a
+    ld b, a
+    ld a, [hl]                  ; b
+    cp b
+    jp c, ThNextCol
+    inc a
+    ldh [hYF], a
+    ld a, [wDU + 1]
+    bit 7, a
+    jp nz, ThNextCol
+    srl a                       ; texel column = u >> 9
+    ld hl, wDTw
+    cp [hl]
+    jp nc, ThNextCol
+    add a
+    ld l, a
+    ld a, [wDCtab]
+    add l
+    ld l, a
+    ld a, [wDCtab + 1]
+    adc 0
+    ld h, a
+    ld a, [hl+]
+    ld h, [hl]
+    ld l, a
+    ld a, [hl+]                 ; runs
+    and a
+    jp z, ThNextCol
+    ldh [hShadeF], a
+    push hl
+    ld a, [wDX]                 ; strip base - 2 * YBIAS, and the column's bits
+    ld c, a
+    and $FC
+    srl a
+    add LOW(StripOff)
+    ld l, a
+    ld h, HIGH(StripOff)
+    ld a, [hl+]
+    ldh [hTmp], a
+    ldh a, [hStripHi]
+    add [hl]
+    ldh [hTmp + 1], a
+    ld a, c
+    and 3
+    add LOW(MaskTab)
+    ld l, a
+    ld a, 0
+    adc HIGH(MaskTab)
+    ld h, a
+    ld a, [hl]
+    ldh [hShadeC], a
+    cpl
+    ldh [hShadeW], a
+    pop hl
+ThRun:                          ; HL = run: first texel row, end texel row, colour
+    ld a, [hl+]
+    add P_ROWS
+    ld e, a
+    ld a, [hl+]
+    add P_ROWS
+    ld c, a
+    ld a, [hl+]
+    push hl
+    add a
+    add P_BLK
+    ld b, a
+    ld a, [wDPg]
+    ld h, a
+    ld l, e
+    ld e, [hl]                  ; rows[j0]
+    ld l, c
+    ld d, [hl]                  ; rows[j1]
+    ldh a, [hYC]                ; r0 = max(rows[j0], t)
+    cp e
+    jr nc, .r0t
+    ld a, e
+.r0t:
+    ld e, a
+    ldh a, [hYF]                ; r1 = min(rows[j1], b + 1)
+    cp d
+    jr c, .r1b
+    ld a, d
+.r1b:
+    sub e
+    jr z, ThRowDone
+    jr c, ThRowDone
+    add a                       ; 2 * rows -> Mul6 index (same page as StripOff)
+    add LOW(Mul6)
+    ld c, a
+    ld l, b
+    ld a, [hl+]
+    ld h, [hl]
+    ld l, a                     ; HL = end of the row writer
+    ld b, HIGH(Mul6)
+    ld a, [bc]
+    inc c
+    ld d, a
+    ld a, l
+    sub d
+    ld l, a
+    ld a, [bc]
+    ld d, a
+    ld a, h
+    sbc d
+    ld h, a
+    push hl                     ; entry point, taken by the RET below
+    ld l, e
+    ld h, 0
+    add hl, hl
+    ldh a, [hTmp]
+    ld c, a
+    ldh a, [hTmp + 1]
+    ld b, a
+    add hl, bc                  ; strip base - 2 * YBIAS + 2 * r0
+    ldh a, [hShadeC]
+    ld b, a
+    ldh a, [hShadeW]
+    ld c, a
+    ret                         ; into the row writer (SPRBANK), which returns to ThRowDone
+ThRowDone:
+    pop hl
+    ldh a, [hShadeF]
+    dec a
+    ldh [hShadeF], a
+    jp nz, ThRun
+ThNextCol:
+    ld hl, wDX
+    inc [hl]
+    ld a, [wDUS]
+    ld hl, wDU
+    add [hl]
+    ld [hl+], a
+    ld a, [wDUS + 1]
+    adc [hl]
+    ld [hl], a
+    jp ThCol
+
+MaskTab:
+    db $3F, $CF, $F3, $FC
+SECTION "stripoff", ROM0, ALIGN[8]
+StripOff:                       ; strip q -> q * 192 - 2 * YBIAS
+FOR Q, 20
+    dw (Q * 192 - 2 * YBIAS) & $FFFF
+ENDR
+Mul6:                           ; [2n] = 6n: bytes of row writer code for n rows
+FOR N, NROWS + 1
+    dw 6 * N
+ENDR
+
+BlkEnd:
+    dw RowEnd0, RowEnd1, RowEnd2, RowEnd3
+
+SECTION "sprites", ROMX[$4000], BANK[SPRBANK]
+    INCBIN "things.bin"
+
+; Unrolled row writers per colour, entered at RowEnd<c> - 6 * rows with HL = first byte,
+; B = mask of the column's bits, C = its bits. Each bitplane is either cleared (AND) or
+; set (OR), never both: 10 cycles per row.
+SECTION "rowblocks", ROMX, BANK[SPRBANK]
+MACRO ROWBLK
+REPT NROWS
+    ld a, [hl]
+IF \1 & 1
+    or c
+ELSE
+    and b
+ENDC
+    ld [hl+], a
+    ld a, [hl]
+IF \1 & 2
+    or c
+ELSE
+    and b
+ENDC
+    ld [hl+], a
+ENDR
+ENDM
+    ROWBLK 0
+RowEnd0:
+    jp ThRowDone
+    ROWBLK 1
+RowEnd1:
+    jp ThRowDone
+    ROWBLK 2
+RowEnd2:
+    jp ThRowDone
+    ROWBLK 3
+RowEnd3:
+    jp ThRowDone

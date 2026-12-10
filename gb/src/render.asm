@@ -113,6 +113,7 @@ ENDM
 ; Render the view from hPX, hPY, hViewAngle in cell hCell into the span lists.
 RenderView::
     call ClearColumns
+    call ThingsBegin
     ld a, $FF
     ld [wPrevV + 1], a          ; no vertex remembered (indices are < $FF00)
     ld a, 2
@@ -188,6 +189,8 @@ RenderCell:
     ldh [hXL], a
     ld a, c
     ldh [hXR], a
+    ld a, e
+    call ThingsInCell
     ld a, MAPBANK
     ld [rROMB0], a
     ld a, e
@@ -1293,5 +1296,8 @@ PortalFast:
 PortalSlow:
     dw DrawPortalS, DrawPortalUS, DrawPortalLS, DrawPortalULS
 
+INCLUDE "things.asm"
+
 SECTION "rst00", ROM0[$0000]
     jp hl
+
