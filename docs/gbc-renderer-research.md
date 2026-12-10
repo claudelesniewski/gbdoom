@@ -486,6 +486,13 @@ Three cuts brought `DoPiece` down by about 5 % in total:
 
 The per-piece code is now close to minimal. Big further gains need fewer pieces examined, not cheaper ones (see the next steps).
 
+**Narrow ranges.** Range setup costs about 2,000 cycles a range, whatever its width, and a third of the ranges in heavy views are one column wide (18 % in random views). Two cuts:
+
+* A range one column wide needs only each edge's start. It skips the last column's angle, `LogCos` and every edge step, and its wall shade reuses the first column's log sine (the middle column is the first).
+* The 8.8 fast column loop saves about 19 cycles per edge per column. Qualifying for it costs about 360: the last column's angle, the largest log height and the edge copies. Ranges up to `SLOWW` (6) columns wide now always take the 16.8 loop.
+
+A one-column range now costs 1,205 cycles instead of 2,012. On the 30 heaviest poses `RenderView` falls by 4.7 % (380.6 k → 362.6 k); on 200 random poses by 2.3 %. The output is unchanged: the model needs no change, and `rcheck.py` and `tcheck.py` still give 0 differing views.
+
 **Game loop.** The renderer writes tiles to SRAM at `$A000`. Four VBlank-time GDMAs of 1280 bytes then copy them into the hidden VRAM bank, and LCDC bit 3 flips the BG map.
 The HUD lives in the window layer, so a flip never touches it. A 32 Hz timer drives movement, so speed does not depend on frame rate (every tick is moved, in steps of at most 3 ticks).
 

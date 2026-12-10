@@ -37,6 +37,8 @@ DEF QXR       EQU 160
 DEF QEN       EQU 192
 DEF wLastQ    EQU $DF00         ; per cell: index of its last queued window, $FF = none
 
+DEF SLOWW EQU 6                 ; ranges at most this wide always use the slow (16.8) edges
+
 ; WRAM0 range-setup temporaries
 DEF wTA    EQU wRange + 0       ; theta of vertex a
 DEF wLA    EQU wRange + 2       ; log distance of vertex a
@@ -93,6 +95,7 @@ hPFlags:    ds 1
 hPLight:    ds 1
 hEi:        ds 1
 hSh:        ds 1
+hWm1:       ds 1        ; range width - 1
 
 SECTION "render", ROM0
 
@@ -901,8 +904,9 @@ ScreenCol:
     xor a
     ret
 
-; A = column -> HL = biased log of 80/c * |sin(gam - psi)| / cos psi, A = sign of the sine.
-BAForColumn:
+; A = column -> DE = log2|sin(gam - psi)| (5.11), A = its sign, wTmpL = log2 cos psi.
+; Uses HL, BC.
+ColLogSin:
     ld l, a
     ld h, 0
     add hl, hl
@@ -923,8 +927,11 @@ BAForColumn:
     ld a, [wGam + 1]
     sbc b
     ld d, a
-    call LogSin
-    push af
+    jp LogSin
+
+; DE = log|sin(gam - psi)|, wTmpL = log cos psi (ColLogSin) -> HL = biased log of
+; 80/c * |sin(gam - psi)| / cos psi. Keeps BC.
+MACRO BA_FROM_LS
     ld a, [wK0b]
     ld l, a
     ld a, [wK0b + 1]
@@ -938,8 +945,110 @@ BAForColumn:
     ld d, a
     inc de
     SATADD
-    pop af
-    ret
+ENDM
+
+; A = sign, DE = log|sin(gam - psi)|, wTmpL = log cos psi (ColLogSin) of a column ->
+; hShadeW = the wall's shade at that column's depth.
+MACRO SHADE_FROM_LS
+    and a
+    ld a, 255
+    jr z, .bucket\@
+    ld a, [wLogc]               ; Bz = (logc ^ $8000) - lsm + lcpsi
+    ld l, a
+    ld a, [wLogc + 1]
+    xor $80
+    ld h, a
+    xor a
+    sub e
+    ld e, a
+    ld a, 0
+    sbc d
+    ld d, a
+    SATADD
+    ld a, [wTmpL]
+    ld e, a
+    ld a, [wTmpL + 1]
+    ld d, a
+    SATADD
+    xor a
+    bit 7, h
+    jr z, .bucket\@
+    ld a, l
+    rla
+    ld a, h
+    rla                         ; A = ((HL - $8000) >> 7) & $FF
+.bucket\@:
+    ld l, a
+    ldh a, [hPLight]
+    add HIGH(ShadeTab)
+    ld h, a
+    ld a, SHADEBANK
+    ld [rROMB0], a
+    ld a, [hl]
+    ldh [hShadeW], a
+ENDM
+
+; MakeEdge's start value: DE = log|h| -> wSE + 6*hEi, first 3 bytes. Destroys all.
+MACRO EDGE_START
+    ; v = min(exp(BA1 + lh), VCAP) * sign
+    ld a, [wS1]
+    and a
+    jr z, .v0\@
+    ld a, [wBA1]
+    ld l, a
+    ld a, [wBA1 + 1]
+    ld h, a
+    SATADD
+    call Exp24
+    ld a, c
+    cp $20
+    jr c, .vok\@
+    ld c, $20
+    ld de, 0
+    jr .vok\@
+.v0\@:
+    ld c, 0
+    ld de, 0
+.vok\@:
+    ; start = base - sh*s1*v: subtract when the signs agree
+    ld a, [wS1]
+    ld b, a
+    ldh a, [hSh]
+    xor b
+    bit 7, a
+    jr nz, .vadd\@
+    xor a
+    sub e
+    ld e, a
+    ld a, 0
+    sbc d
+    ld d, a
+    ld a, 0
+    sbc c
+    ld c, a
+.vadd\@:
+    ldh a, [hEi]
+    rra
+    ld b, $FF
+    jr nc, .r1\@
+    ld b, 0
+.r1\@:
+    ld a, e
+    add b
+    ld e, a
+    ld a, d
+    adc 48 + YBIAS
+    ld d, a
+    ld a, c
+    adc 0
+    ld c, a
+    call EdgePtr
+    ld [hl], e
+    inc l
+    ld [hl], d
+    inc l
+    ld [hl], c
+ENDM
 
 ; Edge A (0 top, 1 bottom, 2 back top, 3 back bottom) for height DE (relative to the eye)
 ; -> wSE + 6*A: 16.8 start at the first column and 16.8 step.
@@ -979,6 +1088,14 @@ MakeEdge:
     ld h, d
     ld l, e
     LOOKUP64 LOG_LO, LOG_HI, e, d       ; DE = log|h|
+    ldh a, [hWm1]                       ; one column wide: no step, and always the slow
+    and a                               ; path (no max for the fast-path test)
+    jr nz, .wide
+    EDGE_START
+    ret
+.wide:
+    cp SLOWW                            ; narrow ranges take the slow path: no max either
+    jr c, .nomax
     ld hl, wMaxLh                       ; track the largest log|h| for the fast-path test
     ld a, e
     sub [hl]
@@ -991,64 +1108,7 @@ MakeEdge:
     ld [hl], e
 .nomax:
     push de
-    ; v = min(exp(BA1 + lh), VCAP) * sign
-    ld a, [wS1]
-    and a
-    jr z, .v0
-    ld a, [wBA1]
-    ld l, a
-    ld a, [wBA1 + 1]
-    ld h, a
-    SATADD
-    call Exp24
-    ld a, c
-    cp $20
-    jr c, .vok
-    ld c, $20
-    ld de, 0
-    jr .vok
-.v0:
-    ld c, 0
-    ld de, 0
-.vok:
-    ; start = base - sh*s1*v: subtract when the signs agree
-    ld a, [wS1]
-    ld b, a
-    ldh a, [hSh]
-    xor b
-    bit 7, a
-    jr nz, .vadd
-    xor a
-    sub e
-    ld e, a
-    ld a, 0
-    sbc d
-    ld d, a
-    ld a, 0
-    sbc c
-    ld c, a
-.vadd:
-    ldh a, [hEi]
-    rra
-    ld b, $FF
-    jr nc, .r1
-    ld b, 0
-.r1:
-    ld a, e
-    add b
-    ld e, a
-    ld a, d
-    adc 48 + YBIAS
-    ld d, a
-    ld a, c
-    adc 0
-    ld c, a
-    call EdgePtr
-    ld [hl], e
-    inc l
-    ld [hl], d
-    inc l
-    ld [hl], c
+    EDGE_START
     ; step = sh*s2*min(exp(BA2 + lh), SCAP)
     pop de
     ld a, [wS2]
@@ -1443,21 +1503,57 @@ DoPiece:
     ld a, [hl]
     sbc b
     ld [wGam + 1], a
-    ; BA1 at the first column, BA1e at the last
+    ; BA1 at the first column, and the wall shade from the depth at the middle column (one
+    ; column wide: the same column, so the same log sine). BA1e at the last column only for
+    ; ranges wide enough to try the fast path: narrower ones always take the slow edges.
     ld a, [wC1]
-    call BAForColumn
+    ld b, a
+    ld a, [wC2]
+    sub b
+    dec a
+    ldh [hWm1], a               ; 0: one column wide: no step either
+    ld a, b
+    call ColLogSin
     ld [wS1], a
+    ldh a, [hWm1]
+    and a
+    jp nz, .wide
+    push de
+    BA_FROM_LS
     ld a, l
     ld [wBA1], a
     ld a, h
     ld [wBA1 + 1], a
+    pop de
+    ld a, [wS1]
+    SHADE_FROM_LS
+    jp .shaded
+.wide:
+    BA_FROM_LS
+    ld a, l
+    ld [wBA1], a
+    ld a, h
+    ld [wBA1 + 1], a
+    ldh a, [hWm1]
+    cp SLOWW
+    jr c, .mid                  ; slow edges: no fast-path test, so no BA1e
     ld a, [wC2]
     dec a
-    call BAForColumn
+    call ColLogSin
+    BA_FROM_LS
     ld a, l
     ld [wBA1e], a
     ld a, h
     ld [wBA1e + 1], a
+.mid:
+    ld a, [wC1]
+    ld b, a
+    ld a, [wC2]
+    add b
+    rra
+    call ColLogSin
+    SHADE_FROM_LS
+.ba2:
     ; BA2 = K0b + log|cos gam| - L40
     ld a, [wGam]
     ld e, a
@@ -1476,69 +1572,7 @@ DoPiece:
     ld [wBA2], a
     ld a, h
     ld [wBA2 + 1], a
-    ; wall shade from the depth at the middle column
-    ld a, [wC1]
-    ld b, a
-    ld a, [wC2]
-    add b
-    rra
-    ld l, a
-    ld h, 0
-    add hl, hl
-    add hl, hl
-    ld de, ColPsi
-    add hl, de
-    ld a, [hl+]
-    ld c, a
-    ld a, [hl+]
-    ld b, a
-    ld a, [hl+]
-    ld [wTmpL], a
-    ld a, [hl]
-    ld [wTmpL + 1], a
-    ld a, [wGam]
-    sub c
-    ld e, a
-    ld a, [wGam + 1]
-    sbc b
-    ld d, a
-    call LogSin
-    and a
-    ld a, 255
-    jr z, .bucket
-    ld a, [wLogc]               ; Bz = (logc ^ $8000) - lsm + lcpsi
-    ld l, a
-    ld a, [wLogc + 1]
-    xor $80
-    ld h, a
-    xor a
-    sub e
-    ld e, a
-    ld a, 0
-    sbc d
-    ld d, a
-    SATADD
-    ld a, [wTmpL]
-    ld e, a
-    ld a, [wTmpL + 1]
-    ld d, a
-    SATADD
-    xor a
-    bit 7, h
-    jr z, .bucket
-    ld a, l
-    rla
-    ld a, h
-    rla                         ; A = ((HL - $8000) >> 7) & $FF
-.bucket:
-    ld l, a
-    ldh a, [hPLight]
-    add HIGH(ShadeTab)
-    ld h, a
-    ld a, SHADEBANK
-    ld [rROMB0], a
-    ld a, [hl]
-    ldh [hShadeW], a
+.shaded:
     ldh a, [hSC]
     ldh [hShadeC], a
     ldh a, [hSF]
@@ -1674,7 +1708,12 @@ DoPiece:
     ld d, a
     ld a, 1
     call MakeEdge
-    ; fast path when every edge stays well inside 0..255 at both ends of the range
+    ; fast path when every edge stays well inside 0..255 at both ends of the range (and the
+    ; range is wider than SLOWW columns: below that the test costs more than it saves)
+    ldh a, [hWm1]
+    cp SLOWW
+    ld a, [wVar]
+    jp c, .slow
     ld a, [wBA1]
     ld e, a
     ld a, [wBA1 + 1]
@@ -1798,6 +1837,7 @@ FogWall:
     ld [wBA1 + 1], a
     ld a, 1
     ld [wS1], a
+    ldh [hWm1], a               ; MakeEdge: not the one-column shortcut
     xor a
     ld [wS2], a                 ; no step: the same rows in every column
     ldh a, [hFog + 1]           ; shade bucket: (log D) >> 7, 0 below 1 unit
