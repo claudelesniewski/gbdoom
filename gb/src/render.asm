@@ -19,6 +19,14 @@ DEF SECTORS   EQU $4C00
 DEF CELLS     EQU $4F00
 DEF wVStamp   EQU $D000         ; vertex cache pages: +0 stamp, +3 theta lo, +6 theta hi,
                                 ; +9 log dist lo, +12 log dist hi ($80 = degenerate)
+DEF PIECES    EQU $5300         ; piece records, 10 bytes each
+; Piece extent cache: a piece's unclipped screen extent depends only on the view, so it is kept
+; for the frame and a cell visited again (through another window) skips pieces outside the new
+; window with a compare. The slot of the piece at PIECES + off is at off + 3 .. off + 5 of
+; WRAMX banks 5-7 taken as one 12 KB space (stamp, left column, right column; no slot crosses
+; a bank). Cell visit stamps are in bank 7 (past the last slot).
+DEF PCBANK    EQU 5
+DEF wCStamp   EQU $DE00         ; bank 7: frame stamp of each cell's first visit
 
 ; WRAM0 range-setup temporaries
 DEF wTA    EQU wRange + 0       ; theta of vertex a
@@ -116,12 +124,32 @@ RenderView::
     call ThingsBegin
     ld a, $FF
     ld [wPrevV + 1], a          ; no vertex remembered (indices are < $FF00)
-    ld a, 2
-    ldh [rSVBK], a
     ldh a, [hFrame]
+    and a
+    jr z, .inval                ; first frame: the caches hold garbage
     inc a
     jr nz, .stamp
-    ld hl, wVStamp              ; stamp wrapped: invalidate the whole cache
+.inval:                         ; (or the stamp wrapped): invalidate every cache
+    ld b, PCBANK
+.bank:
+    ld a, b
+    ldh [rSVBK], a
+    ld hl, $D000
+    xor a
+    ld c, a
+.clrp:
+    REPT 16
+    ld [hl+], a
+    ENDR
+    dec c
+    jr nz, .clrp
+    inc b
+    ld a, b
+    cp PCBANK + 3
+    jr nz, .bank
+    ld a, 2
+    ldh [rSVBK], a
+    ld hl, wVStamp
     ld bc, 3 * 256
 .clr:
     xor a
@@ -132,6 +160,10 @@ RenderView::
     jr nz, .clr
     inc a
 .stamp:
+    ld b, a
+    ld a, 2
+    ldh [rSVBK], a
+    ld a, b
     ldh [hFrame], a
     ld a, MAPBANK
     ld [rROMB0], a
@@ -203,15 +235,124 @@ RenderCell:
     ldh [hPPtr], a
     ld a, [hl]
     ldh [hPPtr + 1], a
+    ld a, PCBANK + 2            ; has a visit of this cell finished in this frame?
+    ldh [rSVBK], a
+    ld h, HIGH(wCStamp)
+    ld l, e
+    ldh a, [hFrame]
+    cp [hl]
+    ld a, 2
+    ldh [rSVBK], a
+    jr z, .again
+    push de
     call LoadSector
 .piece:
+    ldh a, [hPCnt]
+    and a
+    jr z, .done
+    dec a
+    ldh [hPCnt], a
+    call DoPiece
+    jr .piece
+.done:                          ; every piece now has its extent, or was culled for this view
+    pop de
+    ld a, PCBANK + 2
+    ldh [rSVBK], a
+    ld h, HIGH(wCStamp)
+    ld l, e
+    ldh a, [hFrame]
+    ld [hl], a
+    ld a, 2
+    ldh [rSVBK], a
+    ret
+.again:                         ; visited before: skip pieces whose cached extent misses the window
+    call LoadSector
+.rpiece:
     ldh a, [hPCnt]
     and a
     ret z
     dec a
     ldh [hPCnt], a
+    ldh a, [hPPtr]
+    add 3
+    ld l, a
+    ldh a, [hPPtr + 1]
+    adc 0
+    sub HIGH(PIECES)
+    ld h, a
+    swap a
+    and $0F
+    add PCBANK
+    ldh [rSVBK], a
+    ld a, h
+    and $0F
+    or $D0
+    ld h, a
+    ldh a, [hFrame]
+    cp [hl]
+    jr nz, .skip                ; culled before its extent was known: culled again
+    inc hl
+    ld a, [hl+]
+    ld c, a
+    ld b, [hl]
+    ld a, 2
+    ldh [rSVBK], a
+    ldh a, [hXR]                ; the window test of DoPiece
+    cp b
+    jr nc, .r2
+    ld b, a
+.r2:
+    ldh a, [hXL]
+    cp c
+    jr c, .r1
+    ld c, a
+.r1:
+    ld a, c
+    cp b
+    jr c, .full
+.skip0:
+    ldh a, [hPPtr]
+    add 10
+    ldh [hPPtr], a
+    jr nc, .rpiece
+    ldh a, [hPPtr + 1]
+    inc a
+    ldh [hPPtr + 1], a
+    jr .rpiece
+.skip:
+    ld a, 2
+    ldh [rSVBK], a
+    jr .skip0
+.full:
     call DoPiece
-    jr .piece
+    jr .rpiece
+
+; Remember the current piece's unclipped extent [wC1, B) for this frame. hPPtr is past the
+; record. Keeps B.
+StoreExtent:
+    ldh a, [hPPtr]
+    sub 7
+    ld l, a
+    ldh a, [hPPtr + 1]
+    sbc 0
+    sub HIGH(PIECES)
+    ld h, a
+    swap a
+    and $0F
+    add PCBANK
+    ldh [rSVBK], a
+    ld a, h
+    and $0F
+    or $D0
+    ld h, a
+    ldh a, [hFrame]
+    ld [hl+], a
+    ld a, [wC1]
+    ld [hl+], a
+    ld [hl], b
+    ld a, 2
+    ldh [rSVBK], a
+    ret
 
 ; Front sector variables from hSec. MAPBANK must be mapped.
 LoadSector:
@@ -880,6 +1021,7 @@ DoPiece:
     pop hl
     call ScreenCol              ; right end (lo angle)
     ld b, a
+    call StoreExtent
     ldh a, [hXR]
     cp b
     jr nc, .c2ok
