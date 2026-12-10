@@ -194,6 +194,9 @@ valid. Turning — the motion the eye judges most harshly — would then respond
 With 4–7 shades, distant walls are black anyway. Stop portal recursion beyond the distance where
 everything quantises to black. That caps the worst case in large open areas and looks like DOOM.
 
+In practice the governor sets the fog at 384–1536 units, well short of black, so a fogged window left black read as holes, most visibly while turning. Now a portal beyond the fog is drawn as a **backdrop**: a wall at the fog distance across its open columns, with the back sector's ceiling and floor above and below it (their heights projected at that distance, so the floor and ceiling run on to a horizon), and the wall in the shade the sector's light gives at that depth.
+It reuses `MakeEdge` with a zero step and `DrawWallS`. The model has the same rule (`Renderer.fog_wall`), and `rcheck.py` gives 0 differing views at fog 384, 512 and 1024 (with random doors). It costs about 3 % of `RenderView` at fog 512 and under 1 % at 1024.
+
 ### ★ 3.8 Dynamic resolution
 If the previous frame was slow, drop from 80 to 40 effective columns (4-px columns). Column and
 raster cost halve; geometry cost does not change. It is a cheap safety valve for heavy scenes.
