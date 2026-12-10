@@ -58,6 +58,12 @@ canvas{display:block;width:100%;aspect-ratio:160/144;image-rendering:pixelated;i
 .stat .num{font-size:clamp(26px,3.4vw,36px);line-height:1.05;color:var(--amber);white-space:nowrap}
 .stat .lab{color:var(--mute);font-size:13px}
 .wide{grid-column:1/-1}
+.guide{display:flex;align-items:center;gap:14px}
+.guide svg{width:56px;height:56px;flex:none}
+.guide .arrow{transition:transform .12s linear;transform-origin:28px 28px}
+.mapbox{margin-top:16px;background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:10px}
+.mapbox canvas{aspect-ratio:auto;image-rendering:auto;background:#170f0d;height:auto}
+.mapbox .lab{color:var(--mute);font-size:13px;margin-top:6px}
 .keys{margin:22px 0 0;padding:0;list-style:none;display:grid;gap:8px}
 .keys li{display:flex;gap:12px;align-items:baseline}
 kbd{font:500 13px "Chakra Petch",sans-serif;background:#2a1f1b;border:1px solid #4a3830;border-bottom-width:3px;border-radius:5px;padding:2px 7px;white-space:nowrap;color:var(--ink)}
@@ -113,8 +119,13 @@ footer a,.lede a{color:var(--ink)}
       <div class="stats">
         <div class="stat"><div class="num" id="fps">–</div><div class="lab">frames per second rendered by the GBC</div></div>
         <div class="stat"><div class="num" id="spd">–</div><div class="lab">emulation speed vs. real hardware</div></div>
-        <div class="stat wide"><div class="num" id="pos">–</div><div class="lab">player position in map units</div></div>
+        <div class="stat"><div class="num" id="pos">–</div><div class="lab">player position in map units</div></div>
+        <div class="stat guide"><svg viewBox="0 0 56 56" aria-hidden="true"><circle cx="28" cy="28" r="26" fill="none" stroke="#4a3830" stroke-width="2"/>
+          <path class="arrow" id="arrow" d="M28 6 L42 34 L32 30 L32 48 L24 48 L24 30 L14 34 Z" fill="#f0c448"/></svg>
+          <div><div class="num" id="togo">–</div><div class="lab" id="way">way to the exit: up is straight ahead</div></div></div>
       </div>
+      <div class="mapbox"><canvas id="map" width="560" height="360" aria-label="Map of E1M1 with the way to the exit"></canvas>
+        <div class="lab">Map: you (amber arrow), the way to the exit switch (dashed), doors (orange).</div></div>
       <ul class="keys">
         <li><kbd>↑</kbd><kbd>↓</kbd> walk forward and back</li>
         <li><kbd>←</kbd><kbd>→</kbd> turn</li>
@@ -138,7 +149,7 @@ footer a,.lede a{color:var(--ink)}
   <h2>What the handheld is doing each frame</h2>
   <div><div class="num">80 × 96</div><p>render columns, each a short list of spans: ceiling, wall, floor. Two screen pixels per column; seven shades from four colours by dithering. The page blends the dither, as the handheld's small, soft screen does; press D to see the crisp pixels.</p></div>
   <div><div class="num">0 multiplies</div><p>Projection runs in the log domain: products and quotients are table lookups and additions, so a wall's edges cost an add per column.</p></div>
-  <div><div class="num">199 cells</div><p>The level is split into convex cells joined by portals. The view recurses through visible portals, front to back, clipping each to the open columns.</p></div>
+  <div><div class="num">190 cells</div><p>The level is split into convex cells joined by portals. The view recurses through visible portals, front to back, clipping each to the open columns.</p></div>
   <div><div class="num">1,500 views</div><p>were checked against a bit-exact Python model of the renderer: identical span lists in every column. Collision uses the same cells.</p></div>
   <div><div class="num">60 Hz turning</div><p>The VBlank interrupt applies the turn every display frame and scrolls the last image by it, while each new frame is rendered at the angle it will be shown at.</p></div>
   <div><div class="num">3 VBlanks</div><p>to copy a finished frame into the hidden video bank by DMA, while the CPU is already rendering the next one. Then the two banks swap.</p></div>
@@ -157,6 +168,7 @@ const keys = {up: 0, right: 0, down: 0, left: 0, a: 0, b: 0, select: 0, start: 0
 let ex = null, mem = null, paused = false, acc = 0, last = 0, rom = null, blend = true;
 let lcdcOff = 0, hramOff = 0, twOff = 0, fogOff = 0, prevL = -1, flips = [], emuFrames = 0, wall0 = 0, emu0 = 0;
 
+const MAP = __MAP_JSON__;
 const b64 = s => Uint8Array.from(atob(s), c => c.charCodeAt(0));
 async function gunzip(bytes) {
   const ds = new DecompressionStream('gzip');
@@ -188,6 +200,9 @@ function boot() {
   hramOff = ex.getWasmBoyOffsetFromGameBoyOffset(0xFF80);
   twOff = ex.getWasmBoyOffsetFromGameBoyOffset(0xB036);
   fogOff = ex.getWasmBoyOffsetFromGameBoyOffset(0xB03D);
+  posOff = ex.getWasmBoyOffsetFromGameBoyOffset(0xB001);
+  angOff = ex.getWasmBoyOffsetFromGameBoyOffset(0xB030);
+  cellNow = -1;
   prevL = -1; flips = []; emuFrames = 0; acc = 0;
   wall0 = performance.now(); emu0 = 0;
 }
@@ -248,6 +263,56 @@ function stats(now) {
   $('tw').textContent = m[twOff] ? 'on' : 'off';
   $('fog').textContent = m[fogOff] ? 'auto' : 'off';
 }
+// Map and guide arrow, from the player's position and facing in WRAM (wPosX, wPosY, wLiveAng).
+const mapC = $('map'), mctx = mapC.getContext('2d');
+let mapBg = null, posOff = 0, angOff = 0, cellNow = -1;
+const mb = (() => { let x0 = 1e9, y0 = 1e9, x1 = -1e9, y1 = -1e9;
+  for (const [ax, ay, bx, by] of MAP.walls) { x0 = Math.min(x0, ax, bx); x1 = Math.max(x1, ax, bx); y0 = Math.min(y0, ay, by); y1 = Math.max(y1, ay, by); }
+  const k = Math.min((mapC.width - 16) / (x1 - x0), (mapC.height - 16) / (y1 - y0));
+  return {k, ox: (mapC.width - k * (x1 - x0)) / 2 - k * x0, oy: (mapC.height - k * (y1 - y0)) / 2 + k * y1}; })();
+const MX = x => mb.ox + mb.k * x, MY = y => mb.oy - mb.k * y;
+function seg(c, [ax, ay, bx, by]) { c.moveTo(MX(ax), MY(ay)); c.lineTo(MX(bx), MY(by)); }
+function mapBackground() {
+  const c = document.createElement('canvas'); c.width = mapC.width; c.height = mapC.height;
+  const g = c.getContext('2d');
+  g.lineWidth = 1.5; g.lineCap = 'round'; g.strokeStyle = '#a8968a'; g.beginPath(); MAP.walls.forEach(w => seg(g, w)); g.stroke();
+  g.lineWidth = 3; g.strokeStyle = '#e8743a'; g.beginPath(); MAP.doors.forEach(w => seg(g, w)); g.stroke();
+  g.fillStyle = '#7fd36a'; g.beginPath(); g.arc(MX(MAP.exit[0]), MY(MAP.exit[1]), 5, 0, 7); g.fill();
+  return c;
+}
+function inCell(c, x, y) {             // the cell's pieces run clockwise: inside is to the right of each
+  for (const [ax, ay, dx, dy] of MAP.cells[c]) if (dx * (y - ay) - dy * (x - ax) > 0) return false;
+  return true;
+}
+function locate(x, y) {
+  if (cellNow >= 0 && inCell(cellNow, x, y)) return cellNow;
+  for (let c = 0; c < MAP.cells.length; c++) if (inCell(c, x, y)) return c;
+  return -1;
+}
+function guide() {
+  const m = getMem(), s16 = v => v > 32767 ? v - 65536 : v;
+  const x = s16(m[posOff] | m[posOff + 1] << 8), y = s16(m[posOff + 3] | m[posOff + 4] << 8);
+  const ang = (m[angOff] | m[angOff + 1] << 8) / 65536 * 2 * Math.PI;
+  const c = locate(x, y); if (c >= 0) cellNow = c;
+  const path = [[x, y]];                 // portal midpoints to the exit
+  for (let k = cellNow, n = 0; k >= 0 && MAP.via[k] && n < 200; n++) { const [mx, my, nb] = MAP.via[k]; path.push([mx, my]); k = nb; }
+  path.push(MAP.exit);
+  let t = 1;                             // aim at the first waypoint not almost reached
+  while (t < path.length - 1 && Math.hypot(path[t][0] - x, path[t][1] - y) < 24) t++;
+  let togo = 0; for (let i = 1; i < path.length; i++) togo += Math.hypot(path[i][0] - path[i - 1][0], path[i][1] - path[i - 1][1]);
+  const rel = Math.atan2(path[t][1] - y, path[t][0] - x) - ang;
+  $('arrow').style.transform = 'rotate(' + (-rel * 180 / Math.PI).toFixed(1) + 'deg)';
+  $('togo').textContent = togo < 40 ? 'here' : Math.round(togo);
+  $('way').textContent = togo < 40 ? 'at the exit switch: walk into it' : 'units to the exit; the arrow points the way, up is straight ahead';
+  if (!mapBg) mapBg = mapBackground();
+  mctx.clearRect(0, 0, mapC.width, mapC.height); mctx.drawImage(mapBg, 0, 0);
+  mctx.setLineDash([5, 5]); mctx.lineWidth = 2; mctx.strokeStyle = '#7fd36a'; mctx.beginPath();
+  path.forEach(([px, py], i) => i ? mctx.lineTo(MX(px), MY(py)) : mctx.moveTo(MX(px), MY(py))); mctx.stroke(); mctx.setLineDash([]);
+  mctx.save(); mctx.translate(MX(x), MY(y)); mctx.rotate(-ang);
+  mctx.fillStyle = '#f0c448'; mctx.strokeStyle = '#170f0d'; mctx.lineWidth = 1.5;
+  mctx.beginPath(); mctx.moveTo(10, 0); mctx.lineTo(-6, 6); mctx.lineTo(-3, 0); mctx.lineTo(-6, -6); mctx.closePath(); mctx.fill(); mctx.stroke();
+  mctx.restore();
+}
 let statT = 0;
 function frame(now) {
   requestAnimationFrame(frame);
@@ -267,6 +332,7 @@ function frame(now) {
   if (emuFrames % 600 === 0 && ex.clearAudioBuffer) ex.clearAudioBuffer();
   if (n) draw();
   if (now - statT > 250) { stats(now); statT = now; }
+  if (n) guide();
 }
 // input
 const KEYMAP = {ArrowUp: 'up', ArrowDown: 'down', ArrowLeft: 'left', ArrowRight: 'right', KeyZ: 'a', KeyX: 'b', KeyC: 'select', KeyV: 'start', KeyW: 'up', KeyS: 'down'};
