@@ -597,6 +597,41 @@ python3 tools/gbmodel/tcheck.py build/rtest.gbc build/rtest.sym build/tables bui
 python3 tools/gbmodel/tcheck.py build/rtest.gbc build/rtest.sym build/tables build/maps/E1M1.cells build/map/things.bin x 150 near
 ```
 
+### 5.5 Frame rate by pose
+
+How much does the frame rate depend on where you stand and which way you face? `tools/gbmodel/posesurvey.py` measures it on the ROM.
+It renders every walkable point of a 64-unit grid over E1M1 (1118 positions) at 8 facings, in the cycle-counting simulator.
+Each render is `RenderView`, `RasterFrame` and `DrawThings`, with doors open, things in place and no fog.
+fps here is 2²¹ / (those cycles + 15 k for the game), capped at the 19.9 fps of the 3-VBlank copy.
+
+![fps by position: mean over facings, and the worst facing with its direction](img/gbc-pose-fps.png)
+
+| | median | p10 | p1 | worst |
+|---|---|---|---|---|
+| all 8944 poses | 13.0 | 4.7 | 3.0 | 1.7 |
+| worst facing at each position | 5.1 | 3.2 | | |
+| best facing at each position | 19.9 (capped) | | | |
+
+| Facing | E | NE | N | NW | W | SW | S | SE |
+|---|---|---|---|---|---|---|---|---|
+| median fps | 10.9 | 12.8 | 15.7 | 12.2 | 10.4 | 13.5 | 15.8 | 12.8 |
+
+* **Facing matters more than position.** At a typical position the best facing renders 3.5× faster than the worst (p90 5.9×, max 11.5×).
+  Nearly every position has a facing at the 19.9 fps cap, usually into a nearby wall, and one below 6 fps.
+* **The slow facings run along the map's long east–west axis.** Looking east or west down the chain of rooms through the central hall sees the most cells and portals.
+  North and south look into nearby walls and run about 50 % faster.
+* **The heaviest places** are the centre of the hall, the computer room at the top and the corridor west of the hall. Their worst facings fall to 2–4 fps.
+  The start room, the far-west room and the eastern zig-zag stay at 12–20 fps on average.
+* These are the same 13.0 fps median and 4.7 fps p10 as the random views of §5.3. The game's fog governor lifts the tail to about 6 fps at p10.
+  Turning stays at 60 Hz whatever the render costs (timewarp, §3.6), so a slow pose shows up as stutter when walking, not when turning.
+
+Reproduce (about 25 min on 4 cores):
+
+```
+python3 tools/gbmodel/posesurvey.py build/rtest.gbc build/rtest.sym build/tables build/maps/E1M1.cells build/map/things.bin build/poses.csv 64
+python3 tools/gbmodel/poseplot.py build/maps/E1M1.cells build/poses.csv docs/img/gbc-pose-fps.png
+```
+
 ---
 
 ## 6. Plan
