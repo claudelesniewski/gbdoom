@@ -1,0 +1,20 @@
+# gbdoom: DOOM E1M1 on the Game Boy Color
+
+Design notes and measurements live in `docs/gbc-renderer-research.md`. The WAD goes in `wad/DOOM1.WAD` (git-ignored, never commit it).
+
+## Build and check
+
+- Build the game ROM: `sh tools/gbgame/build.sh` (writes `build/game.gbc`).
+- `tools/gbmodel/gbrender.py` is the bit-exact spec. After a renderer change, run `rcheck.py` and `tcheck.py` (commands in §5.3 and §5.4 of the doc). Expect 0 differing views.
+
+## After every significant optimisation round
+
+Rerun the pose survey. Update §5.5 of the doc (the tables and `docs/img/gbc-pose-fps.png`) with before/after numbers:
+
+```
+python3 tools/gbasm/asm.py gb/rtest/rtest.asm -I gb/include -I gb/src -I build/tables -I build/map -o build/rtest.gbc --sym build/rtest.sym
+python3 tools/gbmodel/posesurvey.py build/rtest.gbc build/rtest.sym build/tables build/maps/E1M1.cells build/map/things.bin build/poses.csv 64
+python3 tools/gbmodel/poseplot.py build/maps/E1M1.cells build/poses.csv docs/img/gbc-pose-fps.png
+```
+
+The survey takes about 25 minutes on 4 cores. Run it in the background and do not pipe it through `head`.
