@@ -25,6 +25,8 @@ LOG100 = round(math.log2(100) * 2048)
 VCAP, SCAP = 0x200000, 0x10000   # edge offset and per-column step limits (16.8)
 LOGC_MIN = -16384                # line distances below 1/256 unit are clamped
 MAXDEPTH = 28                    # recursion limit (stack space on the GBC)
+MAXVISITS = 200                  # cell walks per frame (queued traversal)
+MAXPEND = 32                     # queued windows (a window that does not fit stays dark)
 
 
 def satadd(B, L):
@@ -283,11 +285,24 @@ class Renderer:
         self.eye = W.sectors[W.cells[cell][0]][0] + EYE
         self.vcache = {}
         self.stats = dict(cells=0, pieces=0, axis_front=0, front=0, verts=0, ranges_wall=0, ranges_portal=0,
-                          ranges_implicit=0, cols_wall=0, cols_portal=0, recursions=0, maxdepth=0)
+                          ranges_implicit=0, cols_wall=0, cols_portal=0, recursions=0, maxdepth=0,
+                          visits=0, merges=0)
         f = Frame()
         if self.things is not None:
             self.things.begin(self)
-        self.cell_(f, cell, 0, NCOLS, 0)
+        if self.queued:
+            self.pend = [[0, 0, cell, 0, NCOLS, 0]]      # key, order, cell, xl, xr, depth
+            self.lastpend = {cell: self.pend[0]}
+            self.seq = 1
+            while self.pend and self.stats["visits"] < MAXVISITS:
+                e = min(self.pend)                       # nearest entry portal first, then oldest
+                self.pend.remove(e)
+                if self.lastpend.get(e[2]) is e:
+                    del self.lastpend[e[2]]
+                self.stats["visits"] += 1
+                self.cell_(f, e[2], e[3], e[4], e[5])
+        else:
+            self.cell_(f, cell, 0, NCOLS, 0)
         for x in range(NCOLS):                       # holes (should not happen): fill black
             t, b = f.clip[x]
             if t <= b:
@@ -295,6 +310,31 @@ class Renderer:
                 f.clip[x] = [0xFF, 0]
         self.frame = f
         return f
+
+    queued = True                    # False: the old depth-first walk (one cell walk per window)
+
+    def enter(self, f, c, xl, xr, depth, key=0):
+        """Pass window [xl, xr) on to cell c through a portal whose nearer vertex is at log
+        distance key (gb/src/render.asm Enqueue). Each open column belongs to exactly one queued
+        window, and a window is only made when the cell in front of it is walked, so any order
+        of walking queued windows keeps every column front to back. Nearest portal first makes a
+        cell's windows tend to arrive before it is walked: a window that touches the cell's last
+        queued window is merged into it, and the cell is walked once for both."""
+        if not self.queued:
+            self.cell_(f, c, xl, xr, depth)
+            return
+        e = self.lastpend.get(c)
+        if e is not None and xl <= e[4] and xr >= e[3]:
+            e[3], e[4] = min(e[3], xl), max(e[4], xr)
+            e[0] = min(e[0], key)
+            self.stats["merges"] += 1
+            return
+        if len(self.pend) >= MAXPEND:
+            return
+        e = [key, self.seq, c, xl, xr, depth]
+        self.pend.append(e)
+        self.lastpend[c] = e
+        self.seq += 1
 
     def vert(self, v):
         if v not in self.vcache:
@@ -343,9 +383,9 @@ class Renderer:
             Bs = W.sectors[p.back] if p.kind == 1 else None
             if Bs is not None and not p.isseg and p.back == sec_i:
                 st["ranges_implicit"] += 1
-                if depth + 1 < MAXDEPTH:
+                if self.queued or depth + 1 < MAXDEPTH:
                     st["recursions"] += 1
-                    self.cell_(f, p.nbr, c1, c2, depth + 1)
+                    self.enter(f, p.nbr, c1, c2, depth + 1, min(A[1], B[1]))
                 continue
             if Bs is not None and Bs[1] <= Bs[0]:
                 Bs = None                            # a closed door is drawn as a wall
@@ -391,9 +431,9 @@ class Renderer:
             first, last = self.draw_portal(f, c1, c2, top, bot, btop, bbot, sc, sw, sf)
             if logc > self.fog:
                 continue                             # fog: the far side stays dark
-            if first is not None and depth + 1 < MAXDEPTH:
+            if first is not None and (self.queued or depth + 1 < MAXDEPTH):
                 st["recursions"] += 1
-                self.cell_(f, p.nbr, first, last + 1, depth + 1)
+                self.enter(f, p.nbr, first, last + 1, depth + 1, min(A[1], B[1]))
 
 
 LZMIN = 4 * 2048                     # things nearer than 16 units are not drawn

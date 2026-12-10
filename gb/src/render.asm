@@ -19,14 +19,21 @@ DEF SECTORS   EQU $4C00
 DEF CELLS     EQU $4F00
 DEF wVStamp   EQU $D000         ; vertex cache pages: +0 stamp, +3 theta lo, +6 theta hi,
                                 ; +9 log dist lo, +12 log dist hi ($80 = degenerate)
-DEF PIECES    EQU $5300         ; piece records, 10 bytes each
-; Piece extent cache: a piece's unclipped screen extent depends only on the view, so it is kept
-; for the frame and a cell visited again (through another window) skips pieces outside the new
-; window with a compare. The slot of the piece at PIECES + off is at off + 3 .. off + 5 of
-; WRAMX banks 5-7 taken as one 12 KB space (stamp, left column, right column; no slot crosses
-; a bank). Cell visit stamps are in bank 7 (past the last slot).
-DEF PCBANK    EQU 5
-DEF wCStamp   EQU $DE00         ; bank 7: frame stamp of each cell's first visit
+; Window queue (bank 7). Cells are walked one queued window at a time, nearest entry portal
+; first; a window that touches its cell's last queued window is merged into it. At any time
+; each open column belongs to one queued window, so any walking order keeps every column front
+; to back. Entries are kept as parallel arrays of MAXPEND bytes.
+DEF QBANK     EQU 7
+DEF MAXPEND   EQU 32
+DEF MAXVISITS EQU 200
+DEF wQ        EQU $DD00         ; +0 key hi, +32 key lo, +64 sequence, +96 cell, +128 xl, +160 xr
+DEF QKH       EQU 0
+DEF QKL       EQU 32
+DEF QSQ       EQU 64
+DEF QCL       EQU 96
+DEF QXL       EQU 128
+DEF QXR       EQU 160
+DEF wLastQ    EQU $DF00         ; per cell: index of its last queued window, $FF = none
 
 ; WRAM0 range-setup temporaries
 DEF wTA    EQU wRange + 0       ; theta of vertex a
@@ -50,6 +57,9 @@ DEF wVar   EQU wRange + 30      ; portal variant: bit0 upper wall, bit1 lower wa
 DEF wRecF  EQU wRange + 32      ; the current piece record + 4 (phi ...)
 DEF wPrevV EQU wRange + 34      ; last vertex b fetched (a cell's pieces chain: the next
 DEF wPrevT EQU wRange + 36      ; piece's a is usually this b): index, theta, log distance
+DEF wQN    EQU wRange + 40      ; queued windows
+DEF wQSeq  EQU wRange + 41      ; windows queued so far this frame
+DEF wQVis  EQU wRange + 42      ; cell walks so far this frame
 
 SECTION "render hram", HRAM
 hFrame::    ds 1
@@ -124,32 +134,12 @@ RenderView::
     call ThingsBegin
     ld a, $FF
     ld [wPrevV + 1], a          ; no vertex remembered (indices are < $FF00)
-    ldh a, [hFrame]
-    and a
-    jr z, .inval                ; first frame: the caches hold garbage
-    inc a
-    jr nz, .stamp
-.inval:                         ; (or the stamp wrapped): invalidate every cache
-    ld b, PCBANK
-.bank:
-    ld a, b
-    ldh [rSVBK], a
-    ld hl, $D000
-    xor a
-    ld c, a
-.clrp:
-    REPT 16
-    ld [hl+], a
-    ENDR
-    dec c
-    jr nz, .clrp
-    inc b
-    ld a, b
-    cp PCBANK + 3
-    jr nz, .bank
     ld a, 2
     ldh [rSVBK], a
-    ld hl, wVStamp
+    ldh a, [hFrame]
+    inc a
+    jr nz, .stamp
+    ld hl, wVStamp              ; stamp wrapped: invalidate the whole cache
     ld bc, 3 * 256
 .clr:
     xor a
@@ -160,10 +150,6 @@ RenderView::
     jr nz, .clr
     inc a
 .stamp:
-    ld b, a
-    ld a, 2
-    ldh [rSVBK], a
-    ld a, b
     ldh [hFrame], a
     ld a, MAPBANK
     ld [rROMB0], a
@@ -179,9 +165,45 @@ RenderView::
     ldh [hEye + 1], a
     xor a
     ldh [hDepth], a
-    ldh a, [hCell]
+    ld [wQN], a
+    ld [wQSeq], a
+    ld [wQVis], a
+    ld a, QBANK
+    ldh [rSVBK], a
+    ld hl, wLastQ
+    ld a, $FF
+    ld c, 256 / 16
+.clq:
+    REPT 16
+    ld [hl+], a
+    ENDR
+    dec c
+    jr nz, .clq
+    ld hl, 0                    ; the viewer's cell, all columns
     ld bc, NCOLS
+    ldh a, [hCell]
+    call Enqueue7
+.walk:
+    ld a, [wQN]
+    and a
+    jr z, .walked
+    ld a, [wQVis]
+    cp MAXVISITS
+    jr z, .walked
+    inc a
+    ld [wQVis], a
+    ld a, QBANK
+    ldh [rSVBK], a
+    call PopMin
+    ld e, a
+    ld a, 2
+    ldh [rSVBK], a
+    ld a, e
     call RenderCell
+    jr .walk
+.walked:
+    ld a, 2
+    ldh [rSVBK], a
     call FillHoles
     ld a, 1
     ldh [rSVBK], a
@@ -235,124 +257,15 @@ RenderCell:
     ldh [hPPtr], a
     ld a, [hl]
     ldh [hPPtr + 1], a
-    ld a, PCBANK + 2            ; has a visit of this cell finished in this frame?
-    ldh [rSVBK], a
-    ld h, HIGH(wCStamp)
-    ld l, e
-    ldh a, [hFrame]
-    cp [hl]
-    ld a, 2
-    ldh [rSVBK], a
-    jr z, .again
-    push de
     call LoadSector
 .piece:
-    ldh a, [hPCnt]
-    and a
-    jr z, .done
-    dec a
-    ldh [hPCnt], a
-    call DoPiece
-    jr .piece
-.done:                          ; every piece now has its extent, or was culled for this view
-    pop de
-    ld a, PCBANK + 2
-    ldh [rSVBK], a
-    ld h, HIGH(wCStamp)
-    ld l, e
-    ldh a, [hFrame]
-    ld [hl], a
-    ld a, 2
-    ldh [rSVBK], a
-    ret
-.again:                         ; visited before: skip pieces whose cached extent misses the window
-    call LoadSector
-.rpiece:
     ldh a, [hPCnt]
     and a
     ret z
     dec a
     ldh [hPCnt], a
-    ldh a, [hPPtr]
-    add 3
-    ld l, a
-    ldh a, [hPPtr + 1]
-    adc 0
-    sub HIGH(PIECES)
-    ld h, a
-    swap a
-    and $0F
-    add PCBANK
-    ldh [rSVBK], a
-    ld a, h
-    and $0F
-    or $D0
-    ld h, a
-    ldh a, [hFrame]
-    cp [hl]
-    jr nz, .skip                ; culled before its extent was known: culled again
-    inc hl
-    ld a, [hl+]
-    ld c, a
-    ld b, [hl]
-    ld a, 2
-    ldh [rSVBK], a
-    ldh a, [hXR]                ; the window test of DoPiece
-    cp b
-    jr nc, .r2
-    ld b, a
-.r2:
-    ldh a, [hXL]
-    cp c
-    jr c, .r1
-    ld c, a
-.r1:
-    ld a, c
-    cp b
-    jr c, .full
-.skip0:
-    ldh a, [hPPtr]
-    add 10
-    ldh [hPPtr], a
-    jr nc, .rpiece
-    ldh a, [hPPtr + 1]
-    inc a
-    ldh [hPPtr + 1], a
-    jr .rpiece
-.skip:
-    ld a, 2
-    ldh [rSVBK], a
-    jr .skip0
-.full:
     call DoPiece
-    jr .rpiece
-
-; Remember the current piece's unclipped extent [wC1, B) for this frame. hPPtr is past the
-; record. Keeps B.
-StoreExtent:
-    ldh a, [hPPtr]
-    sub 7
-    ld l, a
-    ldh a, [hPPtr + 1]
-    sbc 0
-    sub HIGH(PIECES)
-    ld h, a
-    swap a
-    and $0F
-    add PCBANK
-    ldh [rSVBK], a
-    ld a, h
-    and $0F
-    or $D0
-    ld h, a
-    ldh a, [hFrame]
-    ld [hl+], a
-    ld a, [wC1]
-    ld [hl+], a
-    ld [hl], b
-    ld a, 2
-    ldh [rSVBK], a
-    ret
+    jr .piece
 
 ; Front sector variables from hSec. MAPBANK must be mapped.
 LoadSector:
@@ -400,52 +313,266 @@ DoorCeil:
     ld d, [hl]
     ret
 
-; Recurse into cell A with window [B, C), saving and restoring this level's state.
-Recurse:
+; Queue window [B, C) of cell A, entered through the current piece: its key is the nearer of
+; the piece's vertex distances (log). Called from DoPiece (bank 2), returns in bank 2.
+Enqueue:
     ld e, a
-    ldh a, [hDepth]
-    inc a
-    cp MAXDEPTH
-    ret nc
-    ldh [hDepth], a
-    ldh a, [hPPtr]
+    ld a, [wLA]
     ld l, a
-    ldh a, [hPPtr + 1]
+    ld a, [wLA + 1]
     ld h, a
-    push hl
-    ldh a, [hPCnt]
-    ld h, a
-    ldh a, [hSec]
+    ld a, [wPrevT + 2]          ; vertex b nearer?
+    sub l
+    ld a, [wPrevT + 3]
+    sbc h
+    jr nc, .ka
+    ld a, [wPrevT + 2]
     ld l, a
-    push hl
-    ldh a, [hXL]
+    ld a, [wPrevT + 3]
     ld h, a
-    ldh a, [hXR]
-    ld l, a
-    push hl
+.ka:
+    ld a, QBANK
+    ldh [rSVBK], a
     ld a, e
-    call RenderCell
-    pop hl
-    ld a, h
-    ldh [hXL], a
+    call Enqueue7
+    ld a, 2
+    ldh [rSVBK], a
+    ret
+
+; Queue window [B, C) of cell A with key HL. Bank 7 is mapped.
+Enqueue7:
+    ld e, a
+    ld d, h                     ; key hi
     ld a, l
-    ldh [hXR], a
-    pop hl
-    ld a, h
-    ldh [hPCnt], a
+    ldh [hTmp], a               ; key lo
+    ld h, HIGH(wLastQ)
+    ld l, e
+    ld a, [hl]
+    cp $FF
+    jr z, .new
+    ld h, HIGH(wQ)              ; does it touch the cell's last queued window?
+    add QXR
+    ld l, a
+    ld a, [hl]
+    cp b
+    jr c, .new                  ; ends before xl
     ld a, l
-    ldh [hSec], a
-    pop hl
+    sub QXR - QXL
+    ld l, a
+    ld a, c
+    cp [hl]
+    jr c, .new                  ; starts after xr
+    ld a, b                     ; merge: xl = min, xr = max, key = min
+    cp [hl]
+    jr nc, .m1
+    ld [hl], b
+.m1:
     ld a, l
-    ldh [hPPtr], a
-    ld a, h
-    ldh [hPPtr + 1], a
-    ldh a, [hDepth]
+    add QXR - QXL
+    ld l, a
+    ld a, [hl]
+    cp c
+    jr nc, .m2
+    ld [hl], c
+.m2:
+    ld a, l
+    sub QXR - QKH
+    ld l, a
+    ld a, d
+    cp [hl]
+    jr c, .mk                   ; new key hi smaller
+    ret nz
+    ld a, l
+    add QKL
+    ld l, a
+    ldh a, [hTmp]
+    cp [hl]
+    ret nc
+    ld [hl], a
+    ret
+.mk:
+    ld [hl], d
+    ld a, l
+    add QKL
+    ld l, a
+    ldh a, [hTmp]
+    ld [hl], a
+    ret
+.new:
+    ld a, [wQN]
+    cp MAXPEND
+    ret z                       ; full (never seen): the window stays dark
+    ld l, a
+    inc a
+    ld [wQN], a
+    ld h, HIGH(wLastQ)
+    ld a, l
+    ld l, e
+    ld [hl], a
+    ld l, a
+    ld h, HIGH(wQ)
+    ld [hl], d                  ; key hi
+    ld a, l
+    add QKL
+    ld l, a
+    ldh a, [hTmp]
+    ld [hl], a
+    ld a, l
+    add QSQ - QKL
+    ld l, a
+    ld a, [wQSeq]
+    ld [hl], a
+    inc a
+    ld [wQSeq], a
+    ld a, l
+    add QCL - QSQ
+    ld l, a
+    ld [hl], e
+    ld a, l
+    add QXL - QCL
+    ld l, a
+    ld [hl], b
+    ld a, l
+    add QXR - QXL
+    ld l, a
+    ld [hl], c
+    ret
+
+; Take the queued window with the smallest (key, sequence): A = cell, B = xl, C = xr.
+; Bank 7 is mapped.
+PopMin:
+    ld h, HIGH(wQ)
+    ld c, 0                     ; best
+    ld e, 1                     ; candidate
+.scan:
+    ld a, [wQN]
+    cp e
+    jr z, .found
+    jr c, .found
+    ld l, c
+    ld a, [hl]
+    ld l, e
+    cp [hl]
+    jr c, .next                 ; best key hi smaller
+    jr nz, .take
+    ld a, c
+    add QKL
+    ld l, a
+    ld d, [hl]
+    ld a, e
+    add QKL
+    ld l, a
+    ld a, d
+    cp [hl]
+    jr c, .next
+    jr nz, .take
+    ld a, c
+    add QSQ
+    ld l, a
+    ld d, [hl]
+    ld a, e
+    add QSQ
+    ld l, a
+    ld a, d
+    cp [hl]
+    jr c, .next
+.take:
+    ld c, e
+.next:
+    inc e
+    jr .scan
+.found:
+    ld a, c                     ; read the window
+    add QCL
+    ld l, a
+    ld e, [hl]
+    add QXL - QCL
+    ld l, a
+    ld a, [hl]
+    ldh [hTmp], a
+    ld a, l
+    add QXR - QXL
+    ld l, a
+    ld a, [hl]
+    ldh [hTmp + 1], a
+    ld h, HIGH(wLastQ)          ; no longer queued
+    ld l, e
+    ld a, [hl]
+    cp c
+    jr nz, .nl
+    ld [hl], $FF
+.nl:
+    ld a, [wQN]                 ; move the last entry into its place
     dec a
-    ldh [hDepth], a
-    ld a, MAPBANK
-    ld [rROMB0], a
-    jp LoadSector
+    ld [wQN], a
+    cp c
+    jr z, .done
+    ld b, a                     ; B = last index, C = freed index
+    ld h, HIGH(wQ)
+    ld a, b
+    add 0
+    ld l, a
+    ld d, [hl]
+    ld a, c
+    add 0
+    ld l, a
+    ld [hl], d
+    ld a, b
+    add 32
+    ld l, a
+    ld d, [hl]
+    ld a, c
+    add 32
+    ld l, a
+    ld [hl], d
+    ld a, b
+    add 64
+    ld l, a
+    ld d, [hl]
+    ld a, c
+    add 64
+    ld l, a
+    ld [hl], d
+    ld a, b
+    add 96
+    ld l, a
+    ld d, [hl]
+    ld a, c
+    add 96
+    ld l, a
+    ld [hl], d
+    ld a, b
+    add 128
+    ld l, a
+    ld d, [hl]
+    ld a, c
+    add 128
+    ld l, a
+    ld [hl], d
+    ld a, b
+    add 160
+    ld l, a
+    ld d, [hl]
+    ld a, c
+    add 160
+    ld l, a
+    ld [hl], d
+    ld a, c
+    add QCL
+    ld l, a
+    ld l, [hl]                  ; the moved window's cell: its last-queued index moves too
+    ld h, HIGH(wLastQ)
+    ld a, [hl]
+    cp b
+    jr nz, .done
+    ld [hl], c
+.done:
+    ldh a, [hTmp]
+    ld b, a
+    ldh a, [hTmp + 1]
+    ld c, a
+    ld a, e
+    ret
 
 ; HL = vertex id -> DE = theta, BC = log distance; carry set if the vertex is at the viewer.
 GetVertex:
@@ -1021,7 +1148,6 @@ DoPiece:
     pop hl
     call ScreenCol              ; right end (lo angle)
     ld b, a
-    call StoreExtent
     ldh a, [hXR]
     cp b
     jr nc, .c2ok
@@ -1066,7 +1192,7 @@ DoPiece:
     ld b, c
     ld c, a
     ldh a, [hPNbr]
-    jp Recurse                  ; same-sector split: nothing to draw, pass the window on
+    jp Enqueue                  ; same-sector split: nothing to draw, pass the window on
 .notimplicit:
     ; log c = log dist(a) + log|sin(theta_a - phi)|, clamped to >= -16384
     ld hl, hPPhi
@@ -1431,7 +1557,7 @@ DoPiece:
     inc a
     ld c, a
     ldh a, [hPNbr]
-    jp Recurse
+    jp Enqueue
 
 PortalFast:
     dw DrawPortal, DrawPortalU, DrawPortalL, DrawPortalUL
