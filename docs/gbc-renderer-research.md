@@ -174,6 +174,7 @@ A rasteriser then builds 2 bpp planar tile data **one 8-pixel-wide strip at a ti
 
 Cost: ~0.5 cycle per pixel for runs plus ~35 cycles per transition.
 Ordered dithering (alternating row patterns) turns 4 shades into ~7 at no extra cost.
+The live ROM uses a 1-pixel checker of the two neighbouring palette colours for the odd shades. §5.6 compares it with other patterns and shows how the web page presents it.
 
 ### ★ 3.5 Hardware-assisted presentation
 * Double-buffer tile data across the two VRAM banks; flip by switching BG map (`LCDC` bit 3).
@@ -548,6 +549,7 @@ It alternates between two buffers: one in cartridge RAM and one in WRAMX bank 3.
 This helps only light views. Most frames are CPU-bound: the median frame needs about 4.6 VBlanks of work against the 3-VBlank copy.
 
 **Web demo.** `tools/gbgame/mkpage.py` wraps the ROM and the WasmBoy 0.7.1 core (GPL-3.0) into one self-contained HTML page, with keyboard and touch controls.
+By default the page blends the dither checker into flat shades. The "Blend dither" button or the D key shows the crisp pixels (§5.6).
 
 Reproduce with (after the §5.1 map compile):
 
@@ -656,6 +658,61 @@ Reproduce (about 25 min on 4 cores):
 python3 tools/gbmodel/posesurvey.py build/rtest.gbc build/rtest.sym build/tables build/maps/E1M1.cells build/map/things.bin build/poses.csv 64
 python3 tools/gbmodel/poseplot.py build/maps/E1M1.cells build/poses.csv docs/img/gbc-pose-fps.png
 ```
+
+### 5.6 Dither on the web page
+
+The view has 7 shades, but palette 0 has only 4 colours. The odd shades are a 1-pixel checker of the two neighbouring colours (`vtab` in `tools/gbtables/gen.py`).
+Over 300 random views, 54 % of the view's pixels are dithered.
+The web page scales the 160 × 144 screen up about 3× without smoothing, so the checker reads as a grid. A user asked whether the "crosshatch" on grey walls was intentional.
+The handheld's own screen is small and soft, so there the checker shows as an even tone.
+
+I compared four kinds of fix on a frame from the page's own emulator core (WasmBoy), at the page's scale.
+The page filters run on that frame, and the patterns come from ROMs built with them. The temporal frames and the per-tile palettes are simulated from the frame.
+
+![Dither options side by side, at the page's 3× scale](img/gbc-dither-options.png)
+
+**1. Page-side filters (no ROM change).**
+
+* **Checker blend (chosen).** A view pixel that is part of a 2 × 2 checker block shows the mean of its two colours.
+  A pixel is in such a block if its left or right neighbour differs from it, and the row above or below has the same two colours swapped. No other pixel changes.
+  The result is the renderer's own picture of 80 columns in 7 flat shades, with sharp edges. The test is local, so it does not need to know the timewarp scroll (`SCX`).
+  A dithered span only 1 row tall stays dithered. Sprites are drawn in 2-pixel columns, which never form a checker. A future OAM weapon could form one, rarely.
+* **Vertical 2-tap blend**, (pixel + pixel below) / 2. It cancels the checker everywhere, whatever `SCX` is, but it leaves a dotted row at every span edge: the last dithered row mixes with the next span.
+* **Blur** (a 3 × 3 tent, or CSS `blur()`). It removes the checker, but it softens every edge. CSS blur also softens the HUD text.
+* **Ghosting**, blending each frame with the previous one, as a slow LCD does. It does nothing to a static checker.
+
+**2. Temporal dithering.** The ROM could add 1 to `SCX` on odd VBlanks, which is about 5 cycles in the VBlank handler. That flips the checker's phase, and the mean of the two phases is flat.
+But on a PC monitor, the page shows each phase for one 60 Hz refresh, so half the view flickers at 30 Hz and every edge shifts by 1 px.
+The page runs 0–3 emulator frames per display frame, so a phase sometimes repeats, which makes the flicker beat.
+A 1-pixel column at the view's edge would also flicker. Alternating the pattern between the two tile buffers instead would flip at the render rate, 10–20 Hz, which is worse.
+Only a slow LCD averages the phases. On the page, it would still need option 1. **Rejected.**
+
+**3. Other static patterns.** These cost nothing, because they only change the contents of `pattab`, and the raster is driven by that table.
+`RasterFrame` measured with the pose survey's `measure` on 50 poses gives a mean of 30 099 cycles (max 58 615) for both the checker and the column-pair pattern.
+
+* Horizontal lines (alternating rows) read as venetian blinds.
+* Vertical 1-pixel lines read as stripes.
+* The column-pair checker (2 × 1 bricks, one per render column) is coarser, so it is more visible.
+
+The 1-pixel checker has the highest spatial frequency of any 50 % pattern, so it is the one that the eye, the LCD and a filter average best. **Keep it.**
+
+**4. Palettes.**
+
+* **An even ramp from palette 0.** An LCD, or the eye, mixes the two colours of a dither in linear light. That makes each odd shade lighter than the L\* midpoint of its colours.
+  With palette 0 as shown on the page (5-bit values × 8, as WasmBoy does), the 7 levels step by 18, 9, 18, 11, 15 and 11 L\*.
+  No choice of the two middle colours makes that even. With the end colours fixed, the best choice still has steps of up to 17 L\*, against 18 for the current palette. **No gain.**
+  The page's checker blend averages the display values (sRGB) instead. That gives an even ramp, with steps of 13, 13, 15, 14, 13 and 13 L\*.
+* **Through the GBC's LCD response** (SameBoy's CGB colour curve), the step from shade 2 to shade 3 is 26 L\*, so the middle checker is the most visible one.
+  Changing colour 2 from (21, 17, 12) to (18, 15, 10) would lower the largest step to 20 L\*, but on the page it would rise from 18 to 19. **Not done**, since the page is where the game is seen. It is worth revisiting on hardware.
+* **Per-tile palettes.** Over 300 random views, 45 % of the view's tiles are one odd shade, and they hold 83 % of the dithered pixels.
+  Three more BG palettes, (g0, g2, g5, g5), (g0, g3, g3, g6) and (g1, g1, g4, g6), would show such tiles flat: both checker colours map to the mixed grey.
+  To use them, the raster would test each event for 4 equal odd shades. There are 97 events a frame, and 30 of them start a run of 4 equal odd shades. It would then write the attributes of the tiles that the run covers.
+  It would also have to clear 240 attribute bytes a frame. `DrawThings` would have to reset the tiles it draws into, and each flip would need a 384-byte attribute GDMA.
+  I estimate 4–5 k cycles a frame: about 15 % more `RasterFrame`, or about 2 % of a frame. The dither would also stay in the tiles at span edges, so the result is a patchwork of flat and dithered tiles. **Not done.**
+
+**Result.** The page-side checker blend is the cheapest good option. It is on by default, and the "Blend dither" button or the D key shows the crisp pixels.
+It changes nothing in the ROM, the model or the checks. In node, it takes 0.3–0.8 ms of JavaScript per drawn frame.
+Run in node on dumped emulator frames, the page's filter matches a Python reference pixel for pixel. Headless Chrome screenshots of the built page show both settings.
 
 ---
 
