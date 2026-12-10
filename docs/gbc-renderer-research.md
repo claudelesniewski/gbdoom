@@ -554,6 +554,47 @@ python3 tools/gbgame/autoplay.py build/game.gbc build/game.sym build/map/col.bin
 python3 tools/gbgame/mkpage.py path/to/wasmboy/dist/core/getWasmBoyWasmCore.umd.js build/game.gbc build/web/index.html
 ```
 
+### 5.4 Things (Phase 6, first part)
+
+E1M1's 110 things are now drawn: items, decorations, bodies, and the zombies, which do not move yet. The pictures below are the ROM's own output, from the simulator.
+
+![Things in E1M1 on the GBC](img/gbc-things.png)
+
+**Sprites.** `tools/gbmodel/mkthings.py` reduces each sprite to texels of 2 × 2 map units in 4 colours. Each texel column is stored as runs. The 20 sprites, the thing table and the per-cell lists fill 7.8 KB of one ROM bank.
+
+**Clipping by cell windows instead of drawsegs.** DOOM clips each sprite against every wall segment saved during the frame (§2.5). The portal renderer already has what is needed.
+* When traversal enters a cell, `wClip` over the cell's column window is exactly the part of the screen through which the cell is seen.
+* Each thing is listed in every cell its footprint touches: a disc with the sprite's half width.
+* When a cell is entered, its things are projected once per frame. The cell's window is then merged (as a union) into each thing's own clip window.
+* After the raster, `DrawThings` draws the visible things back to front into the strip buffer. Each is clipped to its window.
+
+There is no per-wall work, and occlusion is exact for a thing inside one cell.
+
+The union can be wrong only where a sprite straddles cells that are also separated by a step. There it may draw over the lip of a lower wall.
+
+**Drawing.** A run's colour sets or clears each bitplane bit of its 2-pixel column, never a mix. So each colour has its own unrolled row writer of 6 bytes per row, entered by a computed jump, and a row costs 10 cycles.
+
+**Correctness.** The model's `Things` class is the spec. `tools/gbmodel/tcheck.py` compares the ROM's final 2bpp strips with it, pixel for pixel: 300 random views and 150 views close to things, all identical.
+
+**Cost** (double-speed M-cycles):
+
+| | random views | views near things |
+|---|---|---|
+| visible things | 4.1 | 5.4 |
+| `DrawThings` | 12 k mean, 101 k max | 21 k mean, 169 k max |
+| projection and window merges, inside `RenderView` | | 20 k mean (1.85 k per projected thing) |
+
+The scripted walk drops from 15.8 to 15.3 fps, and the autopilot still finishes the level. Most of a projection is `VertexAngle` and the texel-row table, at 25 cycles per row.
+
+**Pickups.** Things in the player's cell whose centre is within 31 units on both axes disappear if they are pickups. Health and armour bonuses count towards DOOM's items tally, shown on the complete screen ("ITEMS nn/38").
+
+Reproduce with:
+
+```
+python3 tools/gbmodel/tcheck.py build/rtest.gbc build/rtest.sym build/tables build/maps/E1M1.cells build/map/things.bin build/s_doors.csv 300
+python3 tools/gbmodel/tcheck.py build/rtest.gbc build/rtest.sym build/tables build/maps/E1M1.cells build/map/things.bin x 150 near
+```
+
 ---
 
 ## 6. Plan
@@ -566,7 +607,7 @@ python3 tools/gbgame/mkpage.py path/to/wasmboy/dist/core/getWasmBoyWasmCore.umd.
 | 3 | **GBC skeleton** (RGBDS): double-buffered tile framebuffer, HDMA, HUD window, input, timewarp; microbenchmarks of log lookup, column step and strip raster | Runs in an emulator; measured cycles match the model. Done ✅ (§5.2, §5.3) |
 | 4 | Port the renderer to SM83 asm; profile in an emulator with cycle counters | Walk around E1M1 at the target frame rate. Walkable, bit-exact against the model, 12.9 fps median (§5.3) ✅; heavy tail still below target |
 | 5 | Movement, collision, doors and lifts (16-bit sim at reduced tic rate) | Can complete E1M1 without monsters ✅ (§5.3: doors and the exit switch; the autopilot finishes in 25 s). The lift is not needed on the route and is still to do |
-| 6 | Things: items and monsters (prescaled silhouettes), weapon sprites, simple AI, sound effects | Playable E1M1 |
+| 6 | Things: items and monsters (prescaled silhouettes), weapon sprites, simple AI, sound effects | Playable E1M1. Things are drawn and clipped, bit-exact, and items can be picked up (§5.4); monsters do not move or fight yet |
 | 7 | Polish: CGB palette hues per material, floor shade bands, cheap procedural "textures" (stripes and panels from the wall u-coordinate) | Looks like DOOM, squinting |
 
 Toolchain: RGBDS for the renderer core (cycle-critical), optionally GBDK-2020/SDCC for non-critical game
@@ -625,4 +666,8 @@ Closing the gap to the §5.2 targets now depends on the heavy-tail work: fog, dy
      * Per-viewer-cell back-face sets would skip only about 14 pieces per view, about 2 %. Most back-facing pieces are axis-aligned, and those are already culled by one compare.
      * Merging portals between sectors that look the same: there are none in E1M1.
    * What is left is dynamic resolution, at 40 columns (§3.8). By the fitted cost model (cycles ≈ 544·cells + 158·pieces + 250·front-facing + 496·vertices + 1.6–1.9 k·ranges + about 200·columns, R² = 0.999), it would save about 15 % on a median view.
-7. ~~Doors and the exit.~~ Done, see §5.3. Next is things: items, then monsters as prescaled silhouettes clipped against the span lists (§6, phase 6).
+7. ~~Doors and the exit.~~ Done, see §5.3.
+8. ~~Things: sprites clipped by cell windows, pickups.~~ Done, see §5.4. Next steps:
+   * Monster rotations (5 frames, 3 of them mirrored).
+   * Monsters that wake, walk and shoot, with a RAM thing table that moves things between cells' lists.
+   * A weapon on OAM sprites.
