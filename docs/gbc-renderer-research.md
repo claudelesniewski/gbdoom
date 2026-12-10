@@ -737,6 +737,7 @@ Closing the gap to the §5.2 targets now depends on the heavy-tail work: fog, dy
    * Flat shading should hide repeated tiles inside walls. The artefacts are at wall edges and at the pop when the true frame arrives.
 8. Dynamic resolution, interlaced columns, distance LOD, frame-to-frame coherence, a faster `GetVertex`/`VertexAngle`, raster skipping of unchanged strips.
 9. Game: monsters that wake, walk and shoot; a weapon on OAM sprites with bob; the lift; sound; CGB hues; procedural wall textures; a cycle-count regression check in CI.
+10. Low priority: fair baselines for the optimisation log (`optimization-log.md`). Back each optimisation out of the feature-complete version, instead of surveying old commits that lack later features.
 
 **History:**
 1. ~~Obtain `DOOM1.WAD`.~~ Done. Place it at `wad/DOOM1.WAD` (git-ignored).

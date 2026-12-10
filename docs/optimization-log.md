@@ -26,12 +26,24 @@ python3 tools/gbmodel/fpscdf.py plot
 
 Then paste the printed table here and add a bullet below.
 
-## Rounds
+## Rounds and feature additions
 
-**Before the survey** (no CDF; these numbers are from random views and scripted walks):
+The log is a timeline. **Optimisation** entries should move the CDF right. **Feature** entries add work, and so move it left; they are marked so that a later round is not mistaken for a regression, nor an older renderer for a faster one.
+For example, the first SM83 renderer (4116b82) and the per-piece cuts (66e7102) look about 7 % faster than round 0 on the same poses. That is only because they predate sprites, doors and fog, which cost 9–14 k cycles a frame.
+The surveys of those two commits are about two-thirds done, paused to free the CPU. They borrow round 0's `DrawThings` cycles, since sprites did not exist yet.
 
-* **Per-piece cuts** (39b37a3, 66e7102). An axis-aligned early cull, reuse of the shared vertex of chained pieces, and copying a piece's record only once it passes the window test. `DoPiece` cost fell by about 5 %.
-* **Fog culling with a governor** (2e481fe). Portals beyond a fog distance are not entered, and the distance steps in or out by how long the last frame took. p10 over random views rose from 4.8 to 6.1 fps. The survey runs without fog, so later rounds do not show this.
+| Commit | Kind | Change |
+|---|---|---|
+| 4116b82 | baseline | First SM83 renderer: depth-first portal traversal, span lists, raster |
+| 39b37a3, 66e7102 | optimisation | Per-piece cuts: axis-aligned early cull, shared-vertex reuse, record copy only for windowed pieces. `DoPiece` −5 % |
+| 2e481fe | optimisation (fog only) | Fog culling with a frame-time governor. Random-view p10 4.8 → 6.1 fps with the governor. The survey runs without fog |
+| 99aaab4 | **feature** | Doors: door ceilings read from RAM, closed doors drawn as walls |
+| c323b8d, 57e9a48 | **feature** | Things: sprites projected during traversal (`ThingsBegin`/`ThingsInCell`, about 8–9 % of `RenderView`) and drawn over the frame (`DrawThings`). Monster rotations |
+| 9c90d27 | survey | **Round 0**, the first pose survey |
+| afa0e2f | optimisation | Per-frame piece extent cache for cell revisits. Superseded by queued traversal. Survey two-thirds done (paused) |
+| 020d15d | optimisation | **Round 1**, queued traversal |
+| 5e792b4 | feature (game loop) | Latency prediction for walking. Not in the survey |
+| 3faadce | optimisation (fog only) | Segment fog test, also at internal portals. Not in the survey |
 
 **0. First survey** (9c90d27). The baseline: depth-first portal traversal, as in PR #5. Heavy views walk the same cells many times: 94 cell visits for 32 distinct cells.
 
@@ -43,3 +55,8 @@ The CDF moves right below about 15 fps: p1 3.0 → 4.1 fps, p10 4.7 → 5.9 fps,
 
 * **Latency prediction for walking** (5e792b4). Each frame is rendered from where the player will be when it is shown. This costs about 2.5 k cycles a frame in the game loop.
 * **Segment fog test** (3faadce). Fog tests a portal's nearest point, not its infinite line, and also applies at internal portals. The survey has no fog. On the 300 heaviest poses with fog at 384 units, the median is 8.5 fps (5.7 with the old test and depth-first traversal).
+
+## To do (low priority)
+
+* **Fair baselines.** Once the game is feature-complete, measure each optimisation by backing it out of the final version, rather than surveying old commits that lack later features.
+* **Finish the paused surveys** of 4116b82, 66e7102 and afa0e2f, each about 10 minutes of CPU. Partial results are kept outside the repository.
