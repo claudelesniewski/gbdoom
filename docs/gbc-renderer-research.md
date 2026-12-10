@@ -502,6 +502,26 @@ So each frame is now rendered at a predicted angle: the live angle plus the curr
 
 **Floors and ceilings** are shaded as if at fixed depths, 512 for floors and 128 for ceilings. This replaces a single shared depth, so the floor and the ceiling contrast with each other and with the walls (`LOG_FLOOR_Z`, `LOG_CEIL_Z`).
 
+**Fog culling (§3.7).** A portal whose line lies farther than the fog distance is not entered, so its window stays black.
+The test is one compare of the line's log distance, which the range setup has already computed. It is bit-exact in the model and in `rcheck.py` (pass the fog distance as a 7th argument).
+At these distances, DOOM's light diminishing has already taken far walls to one of the darkest shades, so the change is barely visible.
+
+| Fog | median fps | p10 fps | worst | ≥ 10 fps |
+|---|---|---|---|---|
+| off | 12.9 | 4.8 | 2.4 | 61 % |
+| 1024 | 13.0 | 5.6 | 2.9 | 62 % |
+| 768 | 13.2 | 6.1 | 3.0 | 64 % |
+
+The game sets the distance with a governor. After each render it steps between off, 1536, 1024 and 768 units, depending on whether the frame took 6 or more VBlanks, or 3 or fewer. Start turns the governor off.
+
+**Double-buffered tiles.** The raster can run with interrupts enabled:
+
+* It fills strips from the highest address down, so an interrupt's pushes land only on bytes not yet written.
+* There is a free page below each buffer.
+
+It alternates between two buffers: one in cartridge RAM and one in WRAMX bank 3. So frame N+1 is rasterised while frame N is copied to VRAM.
+This helps only light views. Most frames are CPU-bound: the median frame needs about 4.6 VBlanks of work against the 3-VBlank copy.
+
 **Web demo.** `tools/gbgame/mkpage.py` wraps the ROM and the WasmBoy 0.7.1 core (GPL-3.0) into one self-contained HTML page, with keyboard and touch controls.
 
 Reproduce with (after the §5.1 map compile):
@@ -580,8 +600,10 @@ Closing the gap to the §5.2 targets now depends on the heavy-tail work: fog, dy
 3. ~~Phase 3 microbenchmarks.~~ Done, see §5.2.
 4. ~~SM83 traversal and range setup; render E1M1 live.~~ Done, see §5.3.
 5. ~~Input, HUD in the window layer, timewarp turning.~~ Done, see §5.3.
-6. **Heavy tail.** p90 views are 3.4× the median: the courtyard views walk many cells that add few columns. Three steps:
-   * Fog culling at about 1024 units (§3.7).
-   * Per-cell bounding angles, so a whole cell is skipped when its arc is already covered.
-   * Dynamic resolution: 40 columns when the last frame was slow (§3.8).
+6. **Heavy tail.** p90 views are 3.4× the median: the courtyard views walk many cells that add few columns.
+   * ~~Fog culling (§3.7).~~ Done, with a governor: p10 rises from 4.8 to 6.1 fps.
+   * Two things were measured and set aside:
+     * Per-viewer-cell back-face sets would skip only about 14 pieces per view, about 2 %. Most back-facing pieces are axis-aligned, and those are already culled by one compare.
+     * Merging portals between sectors that look the same: there are none in E1M1.
+   * What is left is dynamic resolution, at 40 columns (§3.8). By the fitted cost model (cycles ≈ 544·cells + 158·pieces + 250·front-facing + 496·vertices + 1.6–1.9 k·ranges + about 200·columns, R² = 0.999), it would save about 15 % on a median view.
 7. Doors and lifts (moving heights per sector), then things (§6, phases 5–6).
