@@ -174,6 +174,7 @@ A rasteriser then builds 2 bpp planar tile data **one 8-pixel-wide strip at a ti
 
 Cost: ~0.5 cycle per pixel for runs plus ~35 cycles per transition.
 Ordered dithering (alternating row patterns) turns 4 shades into ~7 at no extra cost.
+The live ROM uses a 1-pixel checker of the two neighbouring palette colours for the odd shades. §5.6 compares it with other patterns and shows how the web page presents it.
 
 ### ★ 3.5 Hardware-assisted presentation
 * Double-buffer tile data across the two VRAM banks; flip by switching BG map (`LCDC` bit 3).
@@ -537,7 +538,32 @@ At these distances, DOOM's light diminishing has already taken far walls to one 
 | 1024 | 13.0 | 5.6 | 2.9 | 62 % |
 | 768 | 13.2 | 6.1 | 3.0 | 64 % |
 
-The game sets the distance with a governor. After each render it steps between off, 1536, 1024, 768, 512 and 384 units, depending on whether the frame took 6 or more VBlanks, or 3 or fewer. Start turns the governor off.
+The game sets the distance with a governor. It steps between off, 1536, 1024, 768, 512 and 384 units by how many VBlanks the snapshot and the traversal took. Start turns the governor off.
+
+* **Moving.** A frame of 6 or more VBlanks brings the fog in one step at once. The fog steps out only after 3 frames in a row of 3 or fewer VBlanks.
+* **At rest.** No direction is held, the view is not predicted, and the render pose (position, angle, cell) is the one last rendered. Each frame then steps the fog one step out, up to off, and never back in (`RestCheck`).
+  Once the fog is off, nothing is rendered until the pose changes or a door moves or changes state. The main loop still runs once per interrupt, so it notices a key press within a VBlank.
+  Moving again restores at once the level the governor had when the player stopped, so the first moving frame is as fast as before.
+  A static view with a direction held (pushing against a wall) is not rendered again either, and its level does not change.
+
+The governor used to step out after a single frame of 3 or fewer VBlanks, and the view then flickered while standing still (the web demo's "wall that goes back and forth").
+One fog step changes the cost by about 1.5×, so the 4–5 VBlank dead band was too narrow. The same work also counts one VBlank more or less, depending on where the snapshot falls against VBlank.
+At some fixed views, level L took 5–6 VBlanks and level L+1 took 3–4, so the level and a far wall toggled. Prediction, things and the double buffer were ruled out: one render pose and two images.
+
+`tools/gbgame/restlog.py` hooks `RenderView`, `FogGovernor`, the end of the frame and the buffer flip in PyBoy. It logs each frame's fog level, VBlanks, pose and a hash of the view on screen while standing at fixed spots.
+It then presses Up after 8–240 LCD frames at rest, and counts the VBlanks to the first frame shown from a new position. Over 25 s at 11 spots:
+
+| | before | after |
+|---|---|---|
+| spots with a flickering view | 4 of 11: 1376,−3360 NE (fog 1↔2), 1760,−3680 N (3↔4), 1504,−3232 NW (3↔4), 1632,−2144 S (3↔4, in bursts) | none |
+| flicker period | 0.23–0.51 s per cycle; at 1632,−2144 bursts recur every ~1.4 s | — |
+| fog at rest in the heavy rooms (top room, west corridor) | 384 units, 5.7–6.7 fps for ever | off, after 1.2–1.4 s |
+| Up-to-moved-frame, mean / median / max over 60 trials | 13.4 / 13 / 21 VBlanks | 11.5 / 10 / 23 VBlanks |
+
+In a random sample of 60 heavy poses (3–8 VBlanks of traversal), 7 flickered with the old governor.
+While refining, a key press can wait for one slow frame: up to 23 VBlanks in the top room at fog off. Once refined, the response is faster than before, because the loop is idle.
+Walking renders the same frames as before (play.py: 35 vs 34 and 99 vs 98 frames over its two open stretches). The autopilot finishes in 26.6 s (26.3 s before).
+play.py's overall fps falls from 15.8 to 11.1 only because its walk spends about 5 s pushing into walls, where nothing is re-rendered now.
 
 **Double-buffered tiles.** The raster can run with interrupts enabled:
 
@@ -548,6 +574,7 @@ It alternates between two buffers: one in cartridge RAM and one in WRAMX bank 3.
 This helps only light views. Most frames are CPU-bound: the median frame needs about 4.6 VBlanks of work against the 3-VBlank copy.
 
 **Web demo.** `tools/gbgame/mkpage.py` wraps the ROM and the WasmBoy 0.7.1 core (GPL-3.0) into one self-contained HTML page, with keyboard and touch controls.
+By default the page blends the dither checker into flat shades. The "Blend dither" button or the D key shows the crisp pixels (§5.6).
 
 Reproduce with (after the §5.1 map compile):
 
@@ -558,6 +585,7 @@ python3 tools/gbasm/asm.py gb/rtest/rtest.asm -I gb/include -I gb/src -I build/t
 python3 tools/gbmodel/rcheck.py build/rtest.gbc build/rtest.sym build/tables build/maps/E1M1.cells build/s_doors.csv 300
 python3 tools/gbgame/movecheck.py build/game.gbc build/game.sym build/map/col.bin build/maps/E1M1.cells 4000 1500 -2496
 python3 tools/gbgame/autoplay.py build/game.gbc build/game.sym build/map/col.bin build/maps/E1M1.cells
+python3 tools/gbgame/restlog.py build/game.gbc build/game.sym build/maps/E1M1.cells build/rest.csv 25   # standing still
 python3 tools/gbgame/mkpage.py path/to/wasmboy/dist/core/getWasmBoyWasmCore.umd.js build/game.gbc build/web/index.html
 ```
 
@@ -613,22 +641,22 @@ fps here is 2²¹ / (those cycles + 15 k for the game), capped at the 19.9 fps o
 
 ![fps by position: mean over facings, and the worst facing with its direction](img/gbc-pose-fps.png)
 
-The map shows the current renderer. Each table gives the first survey (depth-first traversal) → the current one (queued traversal, see the to-do list below).
+The map shows the current renderer. Each table gives the first survey (depth-first traversal) → the current one (queued traversal and the visible-arc walk). `optimization-log.md` has every round's CDF.
 
 | | median | p10 | p1 | worst |
 |---|---|---|---|---|
-| all 8944 poses | 13.0 → 13.6 | 4.7 → 5.9 | 3.0 → 4.1 | 1.7 → 2.8 |
-| worst facing at each position | 5.1 → 6.1 | 3.2 → 4.3 | | |
+| all 8944 poses | 13.0 → 13.9 | 4.7 → 6.2 | 3.0 → 4.3 | 1.7 → 3.0 |
+| worst facing at each position | 5.1 → 6.4 | 3.2 → 4.5 | | |
 | best facing at each position | 19.9 (capped) | | | |
 
 | Facing | E | NE | N | NW | W | SW | S | SE |
 |---|---|---|---|---|---|---|---|---|
-| median fps | 10.9 → 11.4 | 12.8 → 13.5 | 15.7 → 16.5 | 12.2 → 12.6 | 10.4 → 11.4 | 13.5 → 13.7 | 15.8 → 16.2 | 12.8 → 13.3 |
-| p10 fps | 4.4 → 5.7 | 4.9 → 6.3 | 6.5 → 7.6 | 4.5 → 5.6 | 4.0 → 5.0 | 4.3 → 5.3 | 6.1 → 7.4 | 4.7 → 5.7 |
+| median fps | 10.9 → 11.7 | 12.8 → 13.8 | 15.7 → 16.8 | 12.2 → 12.7 | 10.4 → 11.7 | 13.5 → 14.1 | 15.8 → 16.5 | 12.8 → 13.6 |
+| p10 fps | 4.4 → 5.9 | 4.9 → 6.6 | 6.5 → 7.9 | 4.5 → 5.8 | 4.0 → 5.3 | 4.3 → 5.5 | 6.1 → 7.6 | 4.7 → 6.0 |
 
-Queued traversal helps the heavy tail most: p1 rises by 37 % and the worst pose by 65 %, the median by 5 %. The best/worst facing ratio at a position falls from 3.5× to 3.0× (max 11.5× → 6.4×).
+The two rounds help the heavy tail most: p1 rises by 43 % and the worst pose by 76 %, the median by 7 %. The best/worst facing ratio at a position falls from 3.5× to 2.9× (max 11.5× → 6.1×).
 
-* **Facing matters more than position.** At a typical position the best facing renders 3.0× faster than the worst (p90 4.5×, max 6.4×; first survey 3.5×, 5.9×, 11.5×).
+* **Facing matters more than position.** At a typical position the best facing renders 2.9× faster than the worst (p90 4.2×, max 6.1×; first survey 3.5×, 5.9×, 11.5×).
   Nearly every position has a facing at the 19.9 fps cap, usually into a nearby wall, and one below 6 fps.
 * **The slow facings run along the map's long east–west axis.** Looking east or west down the chain of rooms through the central hall sees the most cells and portals.
   North and south look into nearby walls and run about 50 % faster.
@@ -656,6 +684,61 @@ Reproduce (about 25 min on 4 cores):
 python3 tools/gbmodel/posesurvey.py build/rtest.gbc build/rtest.sym build/tables build/maps/E1M1.cells build/map/things.bin build/poses.csv 64
 python3 tools/gbmodel/poseplot.py build/maps/E1M1.cells build/poses.csv docs/img/gbc-pose-fps.png
 ```
+
+### 5.6 Dither on the web page
+
+The view has 7 shades, but palette 0 has only 4 colours. The odd shades are a 1-pixel checker of the two neighbouring colours (`vtab` in `tools/gbtables/gen.py`).
+Over 300 random views, 54 % of the view's pixels are dithered.
+The web page scales the 160 × 144 screen up about 3× without smoothing, so the checker reads as a grid. A user asked whether the "crosshatch" on grey walls was intentional.
+The handheld's own screen is small and soft, so there the checker shows as an even tone.
+
+I compared four kinds of fix on a frame from the page's own emulator core (WasmBoy), at the page's scale.
+The page filters run on that frame, and the patterns come from ROMs built with them. The temporal frames and the per-tile palettes are simulated from the frame.
+
+![Dither options side by side, at the page's 3× scale](img/gbc-dither-options.png)
+
+**1. Page-side filters (no ROM change).**
+
+* **Checker blend (chosen).** A view pixel that is part of a 2 × 2 checker block shows the mean of its two colours.
+  A pixel is in such a block if its left or right neighbour differs from it, and the row above or below has the same two colours swapped. No other pixel changes.
+  The result is the renderer's own picture of 80 columns in 7 flat shades, with sharp edges. The test is local, so it does not need to know the timewarp scroll (`SCX`).
+  A dithered span only 1 row tall stays dithered. Sprites are drawn in 2-pixel columns, which never form a checker. A future OAM weapon could form one, rarely.
+* **Vertical 2-tap blend**, (pixel + pixel below) / 2. It cancels the checker everywhere, whatever `SCX` is, but it leaves a dotted row at every span edge: the last dithered row mixes with the next span.
+* **Blur** (a 3 × 3 tent, or CSS `blur()`). It removes the checker, but it softens every edge. CSS blur also softens the HUD text.
+* **Ghosting**, blending each frame with the previous one, as a slow LCD does. It does nothing to a static checker.
+
+**2. Temporal dithering.** The ROM could add 1 to `SCX` on odd VBlanks, which is about 5 cycles in the VBlank handler. That flips the checker's phase, and the mean of the two phases is flat.
+But on a PC monitor, the page shows each phase for one 60 Hz refresh, so half the view flickers at 30 Hz and every edge shifts by 1 px.
+The page runs 0–3 emulator frames per display frame, so a phase sometimes repeats, which makes the flicker beat.
+A 1-pixel column at the view's edge would also flicker. Alternating the pattern between the two tile buffers instead would flip at the render rate, 10–20 Hz, which is worse.
+Only a slow LCD averages the phases. On the page, it would still need option 1. **Rejected.**
+
+**3. Other static patterns.** These cost nothing, because they only change the contents of `pattab`, and the raster is driven by that table.
+`RasterFrame` measured with the pose survey's `measure` on 50 poses gives a mean of 30 099 cycles (max 58 615) for both the checker and the column-pair pattern.
+
+* Horizontal lines (alternating rows) read as venetian blinds.
+* Vertical 1-pixel lines read as stripes.
+* The column-pair checker (2 × 1 bricks, one per render column) is coarser, so it is more visible.
+
+The 1-pixel checker has the highest spatial frequency of any 50 % pattern, so it is the one that the eye, the LCD and a filter average best. **Keep it.**
+
+**4. Palettes.**
+
+* **An even ramp from palette 0.** An LCD, or the eye, mixes the two colours of a dither in linear light. That makes each odd shade lighter than the L\* midpoint of its colours.
+  With palette 0 as shown on the page (5-bit values × 8, as WasmBoy does), the 7 levels step by 18, 9, 18, 11, 15 and 11 L\*.
+  No choice of the two middle colours makes that even. With the end colours fixed, the best choice still has steps of up to 17 L\*, against 18 for the current palette. **No gain.**
+  The page's checker blend averages the display values (sRGB) instead. That gives an even ramp, with steps of 13, 13, 15, 14, 13 and 13 L\*.
+* **Through the GBC's LCD response** (SameBoy's CGB colour curve), the step from shade 2 to shade 3 is 26 L\*, so the middle checker is the most visible one.
+  Changing colour 2 from (21, 17, 12) to (18, 15, 10) would lower the largest step to 20 L\*, but on the page it would rise from 18 to 19. **Not done**, since the page is where the game is seen. It is worth revisiting on hardware.
+* **Per-tile palettes.** Over 300 random views, 45 % of the view's tiles are one odd shade, and they hold 83 % of the dithered pixels.
+  Three more BG palettes, (g0, g2, g5, g5), (g0, g3, g3, g6) and (g1, g1, g4, g6), would show such tiles flat: both checker colours map to the mixed grey.
+  To use them, the raster would test each event for 4 equal odd shades. There are 97 events a frame, and 30 of them start a run of 4 equal odd shades. It would then write the attributes of the tiles that the run covers.
+  It would also have to clear 240 attribute bytes a frame. `DrawThings` would have to reset the tiles it draws into, and each flip would need a 384-byte attribute GDMA.
+  I estimate 4–5 k cycles a frame: about 15 % more `RasterFrame`, or about 2 % of a frame. The dither would also stay in the tiles at span edges, so the result is a patchwork of flat and dithered tiles. **Not done.**
+
+**Result.** The page-side checker blend is the cheapest good option. It is on by default, and the "Blend dither" button or the D key shows the crisp pixels.
+It changes nothing in the ROM, the model or the checks. In node, it takes 0.3–0.8 ms of JavaScript per drawn frame.
+Run in node on dumped emulator frames, the page's filter matches a Python reference pixel for pixel. Headless Chrome screenshots of the built page show both settings.
 
 ---
 
@@ -725,7 +808,17 @@ Closing the gap to the §5.2 targets now depends on the heavy-tail work: fog, dy
    On the 300 heaviest poses, a frame makes 44 cell visits instead of 94 (32 distinct cells), tests 297 pieces instead of 651, and sets up 57 ranges instead of 92. `RenderView` there falls from about 600 k to 400 k cycles.
    The queue lives in WRAMX bank 7 (32 windows, 200 visits a frame at most). The picture differs from depth-first order in about 0.3 % of pixels, at shade edges of far walls. The model is the spec, and `rcheck.py` and `tcheck.py` give 0 differing views.
 2. ~~**Latency prediction for movement.**~~ Done, see §5.3. Frames are rendered from where the player will be when shown, checked with `TryMove`. It costs about 2.5 k cycles a frame, and the frame rate is unchanged within noise.
-3. **Walk only the visible arc of a cell.** A cell's pieces form one closed chain, so the ones inside the window are a contiguous arc. Walk outward from the entry portal and stop at the window edges.
+3. ~~**Walk only the visible arc of a cell.**~~ Done. A cell's pieces form one closed chain, and a front-facing piece has its start on the left. Walked forward from the piece after the entry portal's own reverse piece, the chain gives more back-facing pieces of the near side, then the far side from left to right, then the near side again.
+   So a queued window now carries its entry piece, and the walk starts after it. It stops at the first front-facing piece whose right column, before the clamp to the window, reaches xr: every later piece is right of the window or back-facing. A window merged into another keeps that one's entry, as any entry portal is on the near side.
+   * Data: `mkmap.py` stores the reverse piece's index in the piece record's back-sector byte. A portal reads its back sector from the neighbour's cell record instead.
+   * Walked whole, from piece 0: the viewer's cell, the 5 portals with no exact reverse (T-junctions), and the 21 cells that rounding to integer vertices made non-convex. In those cells, the stop skipped 1-unit wall stubs: in 20 of 20 000 random views, up to 93 pixels each.
+   * Check: the model can test every skipped piece against the window. None would have been visible, over 20 000 random views and the 300 heaviest poses.
+   * `DoPiece` also finds the right column first, and drops a piece that ends left of xl before the second `ScreenCol`.
+
+   On the 300 heaviest poses, a frame tests 184 pieces instead of 297, and transforms 89 vertices instead of 99. `RenderView` falls from 374 k to 351 k cycles (−6.4 %), p90 from 440 k to 413 k, and the worst from 580 k to 531 k.
+   Over `rcheck.py`'s 300 views: mean 142 k → 135 k, p90 291 k → 274 k, max 404 k → 370 k. With fog at 512: mean 107 k → 104 k.
+   On 30 heavy views, `DoPiece` is entered 196 times instead of 314, for the same 59 ranges. The waste left is the near-side pieces before the far side, and the far pieces left of the window.
+   The changed walking order changes a few merges and draw-order ties. 2 of the 300 heavy and 1 of 300 random views differ, in 0.0036 % of pixels. The same views differ when the walk is only rotated, without the stop. `rcheck.py` (also with fog and random doors) and `tcheck.py` give 0 differing views.
 4. **A better fog test.** ~~Test the segment distance, not the infinite line, and test it at internal portals too.~~ Done (`FogFar`): a portal's nearest point is the foot of the perpendicular if it falls between the ends (the ends' `cos(θ − φ)` differ in sign), otherwise its nearer end. Bit-exact; see the fog table in §5.5. The game's governor now steps down to 512 and 384 units as well.
    Still to do: a per-(cell, octant) table of fog distances, to set the budget before rendering instead of reacting a frame late.
 5. **Prune or merge cells** that add almost nothing to the view. Make portal ranges cheaper: they cost about 1.9 k cycles each, the costliest term in the cost model.

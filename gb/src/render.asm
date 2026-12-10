@@ -26,13 +26,15 @@ DEF wVStamp   EQU $D000         ; vertex cache pages: +0 stamp, +3 theta lo, +6 
 DEF QBANK     EQU 7
 DEF MAXPEND   EQU 32
 DEF MAXVISITS EQU 200
-DEF wQ        EQU $DD00         ; +0 key hi, +32 key lo, +64 sequence, +96 cell, +128 xl, +160 xr
+DEF wQ        EQU $DD00         ; +0 key hi, +32 key lo, +64 sequence, +96 cell, +128 xl, +160 xr,
+                                ; +192 entry piece
 DEF QKH       EQU 0
 DEF QKL       EQU 32
 DEF QSQ       EQU 64
 DEF QCL       EQU 96
 DEF QXL       EQU 128
 DEF QXR       EQU 160
+DEF QEN       EQU 192
 DEF wLastQ    EQU $DF00         ; per cell: index of its last queued window, $FF = none
 
 ; WRAM0 range-setup temporaries
@@ -69,7 +71,11 @@ hFog::      ds 2        ; in: fog limit, log2(distance)*2048 ^ $8000; portals be
 hDepth:     ds 1
 hXL:        ds 1        ; current window [hXL, hXR)
 hXR:        ds 1
-hPCnt:      ds 1        ; pieces left in the current cell
+hPCnt:      ds 1        ; pieces left in the current run of the current cell
+hPCnt2:     ds 1        ; pieces in the second run (from the cell's first piece)
+hPBase:     ds 2        ; the current cell's first piece record
+hStop:      ds 1        ; nonzero: stop the walk at the first front piece reaching hXR
+hEntry:     ds 1        ; entry piece of the window PopMin took ($FF: none)
 hPPtr:      ds 2        ; next piece record
 hSec:       ds 1        ; current cell's sector
 hFH:        ds 2        ; floor - eye
@@ -82,7 +88,7 @@ hPVa:       ds 2
 hPVb:       ds 2
 hPPhi:      ds 2
 hPNbr:      ds 1
-hPBack:     ds 1
+hPRev:      ds 1        ; portals: the reverse piece's index in cell hPNbr ($FF: none)
 hPFlags:    ds 1
 hPLight:    ds 1
 hEi:        ds 1
@@ -179,7 +185,9 @@ RenderView::
     ENDR
     dec c
     jr nz, .clq
-    ld hl, 0                    ; the viewer's cell, all columns
+    ld a, $FF                   ; the viewer's cell, all columns, walked whole
+    ldh [hPRev], a
+    ld hl, 0
     ld bc, NCOLS
     ldh a, [hCell]
     call Enqueue7
@@ -236,7 +244,11 @@ FillHoles:
     jr nz, .col
     ret
 
-; A = cell, B = xl, C = xr
+; A = cell, B = xl, C = xr, hEntry = entry piece. A cell's pieces form one closed chain. Entered
+; through a portal, the walk starts after the portal's reverse piece k (seen from behind): more
+; back-facing pieces of the near side, then the front-facing far side from left to right, then
+; the near side again. So it stops at the first front piece whose right column reaches xr
+; (DoPiece), and pieces k+1..n-1 are walked, then 0..k-1. With no entry, all n from piece 0.
 RenderCell:
     ld e, a
     ld a, b
@@ -252,19 +264,66 @@ RenderCell:
     ld a, [hl+]
     ldh [hSec], a
     ld a, [hl+]
-    ldh [hPCnt], a
+    ld d, a                     ; n
     ld a, [hl+]
-    ldh [hPPtr], a
+    ldh [hPBase], a
+    ld e, a
     ld a, [hl]
+    ldh [hPBase + 1], a
+    ld h, a
+    ld l, e
+    ldh a, [hEntry]
+    cp $FF
+    jr z, .whole
+    ldh [hPCnt2], a             ; second run: k pieces from the first
+    cpl
+    add d
+    ldh [hPCnt], a              ; first run: n - 1 - k pieces from k + 1
+    ld a, 1
+    ldh [hStop], a
+    ldh a, [hEntry]
+    inc a
+    ld e, a
+    add a
+    add a
+    add e
+    add a                       ; 10 * (k + 1)
+    add l
+    ld l, a
+    jr nc, .ptr
+    inc h
+    jr .ptr
+.whole:
+    ld a, d
+    ldh [hPCnt], a
+    xor a
+    ldh [hPCnt2], a
+    ldh [hStop], a
+.ptr:
+    ld a, l
+    ldh [hPPtr], a
+    ld a, h
     ldh [hPPtr + 1], a
     call LoadSector
 .piece:
     ldh a, [hPCnt]
     and a
-    ret z
+    jr z, .run2
     dec a
     ldh [hPCnt], a
     call DoPiece
+    jr .piece
+.run2:
+    ldh a, [hPCnt2]
+    and a
+    ret z
+    ldh [hPCnt], a
+    xor a
+    ldh [hPCnt2], a
+    ldh a, [hPBase]
+    ldh [hPPtr], a
+    ldh a, [hPBase + 1]
+    ldh [hPPtr + 1], a
     jr .piece
 
 ; Front sector variables from hSec. MAPBANK must be mapped.
@@ -430,7 +489,9 @@ Enqueue:
     ldh [rSVBK], a
     ret
 
-; Queue window [B, C) of cell A with key HL. Bank 7 is mapped.
+; Queue window [B, C) of cell A with key HL and entry piece hPRev. A window merged into the
+; cell's last queued window keeps that one's entry (any entry portal is on the near side).
+; Bank 7 is mapped.
 Enqueue7:
     ld e, a
     ld d, h                     ; key hi
@@ -527,10 +588,14 @@ Enqueue7:
     add QXR - QXL
     ld l, a
     ld [hl], c
+    add QEN - QXR
+    ld l, a
+    ldh a, [hPRev]
+    ld [hl], a
     ret
 
-; Take the queued window with the smallest (key, sequence): A = cell, B = xl, C = xr.
-; Bank 7 is mapped.
+; Take the queued window with the smallest (key, sequence): A = cell, B = xl, C = xr,
+; hEntry = entry piece. Bank 7 is mapped.
 PopMin:
     ld h, HIGH(wQ)
     ld c, 0                     ; best
@@ -574,6 +639,11 @@ PopMin:
     jr .scan
 .found:
     ld a, c                     ; read the window
+    add QEN
+    ld l, a
+    ld a, [hl]
+    ldh [hEntry], a
+    ld a, c
     add QCL
     ld l, a
     ld e, [hl]
@@ -646,6 +716,14 @@ PopMin:
     ld d, [hl]
     ld a, c
     add 160
+    ld l, a
+    ld [hl], d
+    ld a, b
+    add 192
+    ld l, a
+    ld d, [hl]
+    ld a, c
+    add 192
     ld l, a
     ld [hl], d
     ld a, c
@@ -808,13 +886,14 @@ Exp24:
     ret
 
 ; HL = j (0..$4000, view angle + 8192) -> A = first column whose centre is right of it.
+; Uses DE; keeps BC.
 ScreenCol:
     bit 6, h
     jr nz, .edge
-    LOOKUP16 TAN88_LO, TAN88_HI, c, b
-    ld a, c
+    LOOKUP16 TAN88_LO, TAN88_HI, e, d
+    ld a, e
     add 127
-    ld a, b
+    ld a, d
     adc 0
     ret
 .edge:
@@ -1233,18 +1312,29 @@ DoPiece:
     ld a, h
     sub $60
     ld h, a
-    push de
-    call ScreenCol              ; left end (hi angle)
-    ld [wC1], a
-    pop hl
+    push hl
+    ld h, d
+    ld l, e
     call ScreenCol              ; right end (lo angle)
+    pop hl
     ld b, a
+    ldh a, [hXL]
+    cp b
+    ret nc                      ; it ends at or left of xl
     ldh a, [hXR]
     cp b
+    jr z, .stop
     jr nc, .c2ok
     ld b, a
+.stop:                          ; the right end reaches xr: the rest of the walk is right of
+    ldh a, [hStop]              ; the window or back-facing (RenderCell)
+    and a
+    jr z, .c2ok
+    xor a
+    ldh [hPCnt], a
+    ldh [hPCnt2], a
 .c2ok:
-    ld a, [wC1]
+    call ScreenCol              ; left end (hi angle)
     ld c, a
     ldh a, [hXL]
     cp c
@@ -1257,7 +1347,7 @@ DoPiece:
     ld [wC1], a
     ld a, b
     ld [wC2], a
-    ld a, MAPBANK               ; copy phi, nbr, back, flags, light
+    ld a, MAPBANK               ; copy phi, nbr, rev, flags, light
     ld [rROMB0], a
     ld a, [wRecF]
     ld l, a
@@ -1270,7 +1360,7 @@ DoPiece:
     ld a, [hl+]
     ldh [hPNbr], a
     ld a, [hl+]
-    ldh [hPBack], a
+    ldh [hPRev], a
     ld a, [hl+]
     ldh [hPFlags], a
     ld a, [hl]
@@ -1452,7 +1542,9 @@ DoPiece:
     jp z, .heights
     ld a, MAPBANK               ; back sector heights
     ld [rROMB0], a
-    ldh a, [hPBack]
+    ldh a, [hPNbr]              ; the back sector is the neighbour cell's
+    CELLADDR
+    ld a, [hl]
     SECTADDR
     ldh a, [hEye]
     ld c, a

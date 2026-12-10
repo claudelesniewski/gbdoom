@@ -122,10 +122,12 @@ footer a,.lede a{color:var(--ink)}
         <li><kbd>X</kbd> hold to run (B button)</li>
         <li><kbd>C</kbd> timewarp on or off (Select): compare turning</li>
         <li><kbd>V</kbd> fog on or off (Start): far rooms stay dark when frames get slow</li>
+        <li><kbd>D</kbd> dither blend on or off: off shows the crisp pixels, with the checker pattern that makes the in-between shades</li>
         <li>Doors open when you walk into them. The exit switch is in the far south-east, past three doors; touch it to finish. Health and armour bonuses count towards the items tally</li>
       </ul>
       <div class="row">
         <button class="btn" id="pause">Pause</button>
+        <button class="btn" id="blend" aria-pressed="true">Blend dither: on</button>
         <button class="btn" id="reset">Restart</button>
       </div>
       <p class="msg" id="msg">Loading the emulator…</p>
@@ -134,7 +136,7 @@ footer a,.lede a{color:var(--ink)}
 </main>
 <section class="band how">
   <h2>What the handheld is doing each frame</h2>
-  <div><div class="num">80 × 96</div><p>render columns, each a short list of spans: ceiling, wall, floor. Two screen pixels per column; seven shades from four colours by dithering.</p></div>
+  <div><div class="num">80 × 96</div><p>render columns, each a short list of spans: ceiling, wall, floor. Two screen pixels per column; seven shades from four colours by dithering. The page blends the dither, as the handheld's small, soft screen does; press D to see the crisp pixels.</p></div>
   <div><div class="num">0 multiplies</div><p>Projection runs in the log domain: products and quotients are table lookups and additions, so a wall's edges cost an add per column.</p></div>
   <div><div class="num">199 cells</div><p>The level is split into convex cells joined by portals. The view recurses through visible portals, front to back, clipping each to the open columns.</p></div>
   <div><div class="num">1,500 views</div><p>were checked against a bit-exact Python model of the renderer: identical span lists in every column. Collision uses the same cells.</p></div>
@@ -152,7 +154,7 @@ const FR = 59.7275, $ = id => document.getElementById(id);
 const scr = $('scr'), ctx = scr.getContext('2d'), img = ctx.createImageData(160, 144);
 const msg = $('msg'), led = $('led');
 const keys = {up: 0, right: 0, down: 0, left: 0, a: 0, b: 0, select: 0, start: 0};
-let ex = null, mem = null, paused = false, acc = 0, last = 0, rom = null;
+let ex = null, mem = null, paused = false, acc = 0, last = 0, rom = null, blend = true;
 let lcdcOff = 0, hramOff = 0, twOff = 0, fogOff = 0, prevL = -1, flips = [], emuFrames = 0, wall0 = 0, emu0 = 0;
 
 const b64 = s => Uint8Array.from(atob(s), c => c.charCodeAt(0));
@@ -197,7 +199,42 @@ function draw() {
   for (let i = 0, j = 0; i < 160 * 144 * 3; i += 3, j += 4) {
     d[j] = m[f + i]; d[j + 1] = m[f + i + 1]; d[j + 2] = m[f + i + 2]; d[j + 3] = 255;
   }
+  if (blend) blendDither(d);
   ctx.putImageData(img, 0, 0);
+}
+// Dither blend. The odd shades are a 1-pixel checker of two palette colours. Scaled up
+// crisply it reads as a grid; the handheld's small, soft LCD shows an even in-between shade.
+// In the 3D view (rows 0-95; the HUD below is the window layer), a pixel that is part of a
+// 2x2 checker block shows the mean of its two colours: its left or right neighbour differs
+// from it, and the row above or below has the same two colours swapped. Everything else is
+// left alone, so edges stay sharp. This needs no knowledge of the timewarp scroll (SCX).
+const VW = 160, VH = 96, pix = new Int32Array(VW * VH);
+function blendDither(d) {
+  for (let i = 0; i < VW * VH; i++) pix[i] = d[4 * i] << 16 | d[4 * i + 1] << 8 | d[4 * i + 2];
+  for (let y = 0, i = 0; y < VH; y++) {
+    for (let x = 0; x < VW; x++, i++) {
+      const p = pix[i];
+      for (let s = 1; s >= -1; s -= 2) {          // the right neighbour, then the left one
+        if (x + s < 0 || x + s >= VW) continue;
+        const q = pix[i + s];
+        if (q === p) continue;
+        if ((y < VH - 1 && pix[i + VW] === q && pix[i + s + VW] === p) ||
+            (y > 0 && pix[i - VW] === q && pix[i + s - VW] === p)) {
+          const j = 4 * i;
+          d[j] = ((p >> 16) + (q >> 16) + 1) >> 1;
+          d[j + 1] = ((p >> 8 & 255) + (q >> 8 & 255) + 1) >> 1;
+          d[j + 2] = ((p & 255) + (q & 255) + 1) >> 1;
+          break;
+        }
+      }
+    }
+  }
+}
+function setBlend(on) {
+  blend = on;
+  $('blend').textContent = 'Blend dither: ' + (on ? 'on' : 'off');
+  $('blend').setAttribute('aria-pressed', on);
+  if (ex) draw();
 }
 function stats(now) {
   const recent = flips.filter(t => t > emuFrames - 2 * FR);
@@ -234,6 +271,7 @@ function frame(now) {
 // input
 const KEYMAP = {ArrowUp: 'up', ArrowDown: 'down', ArrowLeft: 'left', ArrowRight: 'right', KeyZ: 'a', KeyX: 'b', KeyC: 'select', KeyV: 'start', KeyW: 'up', KeyS: 'down'};
 addEventListener('keydown', e => { const k = KEYMAP[e.code]; if (!k) return; e.preventDefault(); keys[k] = 1; pushKeys(); });
+addEventListener('keydown', e => { if (e.code === 'KeyD' && !e.repeat && !e.ctrlKey && !e.metaKey && !e.altKey) setBlend(!blend); });
 addEventListener('keyup', e => { const k = KEYMAP[e.code]; if (!k) return; e.preventDefault(); keys[k] = 0; pushKeys(); });
 addEventListener('blur', () => { for (const k in keys) keys[k] = 0; pushKeys(); });
 for (const b of document.querySelectorAll('[data-k]')) {
@@ -246,6 +284,7 @@ for (const b of document.querySelectorAll('[data-k]')) {
   b.addEventListener('lostpointercapture', off);
   b.addEventListener('contextmenu', e => e.preventDefault());
 }
+$('blend').addEventListener('click', () => setBlend(!blend));
 $('pause').addEventListener('click', () => {
   paused = !paused;
   $('pause').textContent = paused ? 'Resume' : 'Pause';

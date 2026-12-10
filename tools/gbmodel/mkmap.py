@@ -5,7 +5,9 @@ Layout (bank-relative addresses, bank mapped at $4000):
   $4C00 sectors, 8 bytes: floor(2) ceil(2) ceiling shade, floor shade, sky, door slot + 1
         (doors: the renderer reads the current ceiling from wDoorC instead)
   $4F00 cells, 4 bytes: sector, piece count, piece pointer (2)
-  $5300 pieces, 10 bytes: va(2) vb(2) phi(2) nbr back flags lightrow
+  $5300 pieces, 10 bytes: va(2) vb(2) phi(2) nbr rev flags lightrow
+        rev (portals): index of the same segment reversed in cell nbr, where the renderer
+        starts walking nbr ($FF: none, walk all of it); the back sector is nbr's sector
         flags bits 0-1: 0 wall, 1 portal, 2 implicit portal; bit 2: sky hack;
         bit 3: vertical line, bit 4: horizontal line; bit 5: faces the viewer iff the
         viewer's x (vertical) or y (horizontal) is greater than the line's
@@ -63,9 +65,10 @@ def build(T, W, doors=()):
             if p.kind == 1:
                 kind = 2 if (not p.isseg and p.back == sec) else 1
                 sky = 4 if (F[3] and W.sectors[p.back][3]) else 0
-                back = p.back
+                assert W.cells[p.nbr][0] == p.back
+                rev = p.rev & 0xFF
             else:
-                kind, sky, back = 0, 0, 0
+                kind, sky, rev = 0, 0, 0
             lightrow = min(max(F[2] + p.axis, 0), 255) >> 3
             ax, ay, bx, by = W.vx[p.va], W.vy[p.va], W.vx[p.vb], W.vy[p.vb]
             if ax == bx:                         # vertical: front iff px > ax (b above a)
@@ -74,7 +77,7 @@ def build(T, W, doors=()):
                 axis = 0x10 | (0x20 if bx < ax else 0)
             else:
                 axis = 0
-            rec = struct.pack("<HHHBBBB", p.va, p.vb, p.phi, max(p.nbr, 0), back, kind | sky | axis, lightrow)
+            rec = struct.pack("<HHHBBBB", p.va, p.vb, p.phi, max(p.nbr, 0), rev, kind | sky | axis, lightrow)
             rom[ptr - 0x4000:ptr - 0x4000 + 10] = rec
             ptr += 10
     assert ptr <= 0x8000, hex(ptr)
