@@ -538,7 +538,32 @@ At these distances, DOOM's light diminishing has already taken far walls to one 
 | 1024 | 13.0 | 5.6 | 2.9 | 62 % |
 | 768 | 13.2 | 6.1 | 3.0 | 64 % |
 
-The game sets the distance with a governor. After each render it steps between off, 1536, 1024, 768, 512 and 384 units, depending on whether the frame took 6 or more VBlanks, or 3 or fewer. Start turns the governor off.
+The game sets the distance with a governor. It steps between off, 1536, 1024, 768, 512 and 384 units by how many VBlanks the snapshot and the traversal took. Start turns the governor off.
+
+* **Moving.** A frame of 6 or more VBlanks brings the fog in one step at once. The fog steps out only after 3 frames in a row of 3 or fewer VBlanks.
+* **At rest.** No direction is held, the view is not predicted, and the render pose (position, angle, cell) is the one last rendered. Each frame then steps the fog one step out, up to off, and never back in (`RestCheck`).
+  Once the fog is off, nothing is rendered until the pose changes or a door moves or changes state. The main loop still runs once per interrupt, so it notices a key press within a VBlank.
+  Moving again restores at once the level the governor had when the player stopped, so the first moving frame is as fast as before.
+  A static view with a direction held (pushing against a wall) is not rendered again either, and its level does not change.
+
+The governor used to step out after a single frame of 3 or fewer VBlanks, and the view then flickered while standing still (the web demo's "wall that goes back and forth").
+One fog step changes the cost by about 1.5×, so the 4–5 VBlank dead band was too narrow. The same work also counts one VBlank more or less, depending on where the snapshot falls against VBlank.
+At some fixed views, level L took 5–6 VBlanks and level L+1 took 3–4, so the level and a far wall toggled. Prediction, things and the double buffer were ruled out: one render pose and two images.
+
+`tools/gbgame/restlog.py` hooks `RenderView`, `FogGovernor`, the end of the frame and the buffer flip in PyBoy. It logs each frame's fog level, VBlanks, pose and a hash of the view on screen while standing at fixed spots.
+It then presses Up after 8–240 LCD frames at rest, and counts the VBlanks to the first frame shown from a new position. Over 25 s at 11 spots:
+
+| | before | after |
+|---|---|---|
+| spots with a flickering view | 4 of 11: 1376,−3360 NE (fog 1↔2), 1760,−3680 N (3↔4), 1504,−3232 NW (3↔4), 1632,−2144 S (3↔4, in bursts) | none |
+| flicker period | 0.23–0.51 s per cycle; at 1632,−2144 bursts recur every ~1.4 s | — |
+| fog at rest in the heavy rooms (top room, west corridor) | 384 units, 5.7–6.7 fps for ever | off, after 1.2–1.4 s |
+| Up-to-moved-frame, mean / median / max over 60 trials | 13.4 / 13 / 21 VBlanks | 11.5 / 10 / 23 VBlanks |
+
+In a random sample of 60 heavy poses (3–8 VBlanks of traversal), 7 flickered with the old governor.
+While refining, a key press can wait for one slow frame: up to 23 VBlanks in the top room at fog off. Once refined, the response is faster than before, because the loop is idle.
+Walking renders the same frames as before (play.py: 35 vs 34 and 99 vs 98 frames over its two open stretches). The autopilot finishes in 26.6 s (26.3 s before).
+play.py's overall fps falls from 15.8 to 11.1 only because its walk spends about 5 s pushing into walls, where nothing is re-rendered now.
 
 **Double-buffered tiles.** The raster can run with interrupts enabled:
 
@@ -560,6 +585,7 @@ python3 tools/gbasm/asm.py gb/rtest/rtest.asm -I gb/include -I gb/src -I build/t
 python3 tools/gbmodel/rcheck.py build/rtest.gbc build/rtest.sym build/tables build/maps/E1M1.cells build/s_doors.csv 300
 python3 tools/gbgame/movecheck.py build/game.gbc build/game.sym build/map/col.bin build/maps/E1M1.cells 4000 1500 -2496
 python3 tools/gbgame/autoplay.py build/game.gbc build/game.sym build/map/col.bin build/maps/E1M1.cells
+python3 tools/gbgame/restlog.py build/game.gbc build/game.sym build/maps/E1M1.cells build/rest.csv 25   # standing still
 python3 tools/gbgame/mkpage.py path/to/wasmboy/dist/core/getWasmBoyWasmCore.umd.js build/game.gbc build/web/index.html
 ```
 

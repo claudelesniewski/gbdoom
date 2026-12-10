@@ -117,6 +117,12 @@ DEF wViewCell EQU $B075         ; cell of the render position hPX, hPY
 DEF wSimCell  EQU $B076         ; the player's cell (hCell) while hCell is wViewCell
 DEF wPredOn   EQU $B077         ; 1 if the render position is a predicted one
 DEF wMoveAx   EQU $B078         ; the move made: 0 both axes, 1 x only, 2 y only
+DEF wStill    EQU $B080         ; 1 at rest: the fog steps out each frame (RestCheck)
+DEF wSame     EQU $B081         ; 1 if this frame's render pose is the last one rendered
+DEF wFogMv    EQU $B082         ; the governor's fog level when the player came to rest
+DEF wFogRun   EQU $B083         ; fast frames in a row (FogGovernor)
+DEF wLastPose EQU $B084         ; hPX, hPY, hViewAngle (6) and wViewCell of the last render
+DEF wLastDoor EQU $B08B         ; wDoorSt at the last render (NDOORS)
 DEF MAXPRED   EQU 54            ; longest predicted step: the longest real one (RUN * 3)
 ; The exit switch (E1M1 linedef 330, x = 2912, y -4800..-4736, facing east): touching it ends
 ; the level. The player's centre stays RADIUS away, so this box is "pressed against it".
@@ -232,6 +238,11 @@ Start:
     ld [wViewCell], a
     xor a
     ld [wPredOn], a
+    ld [wStill], a
+    ld [wSame], a
+    ld [wFogRun], a
+    ld a, $FF
+    ld [wLastPose + 6], a       ; no cell $FF: the first frame is never "the same"
     call InitDoors
     call ThingsInit
     xor a
@@ -323,6 +334,8 @@ MainLoop:
     call UpdateDoors
     call LevelClock
     jp c, Complete
+    call RestCheck              ; nothing changed and nothing left to refine: do not render
+    jr c, .idle
     ldh a, [hCell]              ; render from the (predicted) view cell
     ld [wSimCell], a
     ld a, [wViewCell]
@@ -360,41 +373,66 @@ MainLoop:
     ld a, 1
     ld [wPend], a
     jp MainLoop
+.idle:
+    halt
+    jp MainLoop
 
 ; ---------------------------------------------------------------- fog governor
 ; Portals farther than the fog distance are not entered (their window stays dark). After each
-; render, the level steps one way or the other by how many VBlanks the frame took.
+; render from a new pose, the level steps by how many VBlanks the snapshot and the traversal
+; took: in at once after a slow frame (6 or more), out only after FOGRUN fast ones (3 or
+; fewer) in a row. One step changes the cost by about 1.5x, and the same work can count one
+; VBlank more or less depending on where the snapshot falls against VBlank, so with a single
+; fast frame the level could flip back and forth between two steps at a fixed view.
+; The level does not change when the pose has not changed (RestCheck below decides that).
 DEF FOGMAX EQU 5
+DEF FOGRUN EQU 3
 FogGovernor:
+    ld a, [wFogOn]
+    and a
+    jr z, FogSet                ; governor off: A = 0, fog off
+    ld a, [wSame]
+    and a
+    ret nz                      ; same view as before: no new information
     ld a, [wSnap]
     ld b, a
     ld a, [wVbl]
     sub b                       ; VBlanks spent on movement and traversal
     ld b, a
-    ld a, [wFogOn]
-    and a
     ld a, [wFogLv]
-    jr z, .off
     ld c, a
     ld a, b
     cp 6
-    jr c, .fast
-    ld a, c                     ; slow (under 10 fps): bring the fog in
-    cp FOGMAX
-    jr nc, .set
-    inc a
-    jr .set
-.fast:
-    cp 4
+    jr c, .notslow
+    xor a                       ; slow (under 10 fps): bring the fog in
+    ld [wFogRun], a
     ld a, c
-    jr nc, .set
-    and a                       ; fast (15 fps or more): push the fog out
-    jr z, .set
+    cp FOGMAX
+    jr nc, FogSet
+    inc a
+    jr FogSet
+.notslow:
+    cp 4
+    ld a, 0
+    jr nc, .run                 ; 4 or 5 VBlanks: stay, and start counting again
+    ld a, [wFogRun]             ; fast (15 fps or more)
+    inc a
+    cp FOGRUN
+    jr c, .run
+    xor a                       ; FOGRUN in a row: push the fog out
+    ld [wFogRun], a
+    ld a, c
+    and a
+    jr z, FogSet
     dec a
-    jr .set
-.off:
-    xor a
-.set:
+    jr FogSet
+.run:
+    ld [wFogRun], a
+    ld a, c
+    ; fall through
+
+; A = fog level: wFogLv, hFog
+FogSet:
     ld [wFogLv], a
     add a
     ld l, a
@@ -406,6 +444,108 @@ FogGovernor:
     ld a, [hl]
     ldh [hFog + 1], a
     ret
+
+; ---------------------------------------------------------------- rest: progressive refinement
+; Called before each render. If the render pose (hPX, hPY, hViewAngle, view cell) is the one
+; last rendered, nothing in the view moved, so there is no need to render it again, unless:
+;  * the player is at rest (no direction held, no predicted view): then each frame is
+;    rendered with the fog one step farther out, up to off, and never back in. Moving again
+;    (a new pose or a direction pressed) restores at once the level the governor had when
+;    the player stopped, so the first moving frame is as fast as before;
+;  * a door is moving, or has changed state since the last render.
+; (Things do not move yet. When they do, a change of theirs must also force a render.)
+; Returns carry set if this frame need not be rendered.
+RestCheck:
+    ld hl, wLastPose
+    ld c, LOW(hPX)              ; hPX, hPY, hViewAngle: 6 bytes
+    ld b, 6
+.cmp:
+    ldh a, [c]
+    cp [hl]
+    jr nz, .new
+    inc hl
+    inc c
+    dec b
+    jr nz, .cmp
+    ld a, [wViewCell]
+    cp [hl]
+    jr nz, .new
+    ld a, 1
+    ld [wSame], a
+    ld a, [wPad]
+    and $F0                     ; a direction held: about to move (or pushing a wall)
+    jr nz, .go
+    ld a, [wPredOn]
+    and a
+    jr nz, .go
+    ld a, [wStill]              ; at rest
+    and a
+    jr nz, .rest
+    inc a
+    ld [wStill], a
+    ld a, [wFogLv]
+    ld [wFogMv], a
+.rest:
+    ld a, [wFogLv]
+    and a
+    jr z, .doors
+    dec a                       ; refine: one step out
+    call FogSet
+    jr .render
+.go:
+    call .moving
+.doors:                         ; nothing to refine: render only if a door changed
+    ld hl, wDoorSt
+    ld de, wLastDoor
+    ld b, NDOORS
+.door:
+    ld a, [de]
+    cp [hl]
+    jr nz, .render
+    rra                         ; 1 opening, 3 closing
+    jr c, .render
+    inc hl
+    inc de
+    dec b
+    jr nz, .door
+    scf
+    ret
+.new:
+    xor a
+    ld [wSame], a
+    call .moving
+.render:                        ; remember what is rendered
+    ld hl, wLastPose
+    ld c, LOW(hPX)
+    ld b, 6
+.sp:
+    ldh a, [c]
+    ld [hl+], a
+    inc c
+    dec b
+    jr nz, .sp
+    ld a, [wViewCell]
+    ld [hl], a
+    ld hl, wDoorSt
+    ld de, wLastDoor
+    ld b, NDOORS
+.sd:
+    ld a, [hl+]
+    ld [de], a
+    inc de
+    dec b
+    jr nz, .sd
+    and a                       ; carry clear: render
+    ret
+.moving:                        ; leaving rest: the governor's level again
+    ld a, [wStill]
+    and a
+    ret z
+    xor a
+    ld [wStill], a
+    ld [wFogRun], a
+    ld a, [wFogMv]
+    jp FogSet
 
 FogTab:                         ; log2(distance) * 2048, biased by $8000
     dw $FFFF, $8000 + 21678, $8000 + 20480, $8000 + 19630   ; off, 1536, 1024, 768
