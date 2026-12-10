@@ -3,7 +3,7 @@ import csv, sys
 MCYC = 2097152          # double-speed M-cycles per second
 LOGIC = 25000           # simplified game logic per frame (estimate)
 cols = ["cells", "pieces", "axis_pieces", "implicit", "front", "verts", "ranges_wall", "ranges_portal",
-        "colsteps_wall", "colsteps_portal", "recursions", "transitions", "est"]
+        "colsteps_wall", "colsteps_portal", "recursions", "transitions", "strip_events", "est"]
 def pct(v, q): return v[min(len(v) - 1, int(q * len(v)))]
 for path in sys.argv[1:]:
     rows = list(csv.DictReader(open(path)))
