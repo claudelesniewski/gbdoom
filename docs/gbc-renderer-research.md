@@ -482,7 +482,7 @@ Three cuts brought `DoPiece` down by about 5 % in total:
 The per-piece code is now close to minimal. Big further gains need fewer pieces examined, not cheaper ones (see the next steps).
 
 **Game loop.** The renderer writes tiles to SRAM at `$A000`. Four VBlank-time GDMAs of 1280 bytes then copy them into the hidden VRAM bank, and LCDC bit 3 flips the BG map.
-The HUD lives in the window layer, so a flip never touches it. A 32 Hz timer drives movement, so speed does not depend on frame rate.
+The HUD lives in the window layer, so a flip never touches it. A 32 Hz timer drives movement, so speed does not depend on frame rate (every tick is moved, in steps of at most 3 ticks).
 
 **Collision** uses the convex cells directly, with no blockmap.
 
@@ -519,12 +519,32 @@ The render position is therefore pushed at least 3 units inside the cell. The co
 On its own, this hit its ±24 px clamp during a steady turn. The time from snapshot to display is about 7 VBlanks.
 So each frame is now rendered at a predicted angle: the live angle plus the current turn rate times the last measured latency. With that, steady turns stay close to centred. Select toggles timewarp, to compare.
 
-**Movement prediction.** Walking is predicted the same way. After the real move, `Predict` adds the move held now, continued for the last measured latency at 32/60 tick per VBlank. That is 34 units when walking with the usual latency of 7 VBlanks, capped at 54, the longest real step. If the real move slid along a wall, only that axis is predicted.
+**Movement prediction.** Walking is predicted the same way. After the real move, `Predict` adds the move held now, continued from the last 32 Hz tick to the expected display time: the tick fraction at the snapshot (read from `TIMA`) plus the expected snapshot-to-display time. That is about 34 units when walking with the usual latency of 7 VBlanks, capped at 54, the longest real step. If the real move slid along a wall, only that axis is predicted.
 The predicted point is checked with `TryMove`, like a real move, which also finds its cell. `hCell` holds that cell only while `RenderView` runs.
-If the point is blocked, the last predicted view is kept while it is still ahead of the player; otherwise the real position is shown.
-Collision, pickups, doors, the exit and the HUD use only the real position, so the game plays exactly as before. Over 8000 random simulated frames, the old and new `UpdatePlayer` give identical positions, and every view lies inside its cell, at least 3 units from its portals.
-`TryMove` now also reports whether `NudgeView` would move the point; `movecheck.py` checks this flag. Only about 3 % of points need the nudge, so it is usually skipped. That pays for most of the extra `TryMove`: `UpdatePlayer` costs 11.0 k cycles on average instead of 8.6 k.
-Scripted walks run at the same frame rate within noise (15.2 → 15.4 fps on the default `play.py` walk). When the player stops, the view pulls back by the predicted distance, because the frames already rendered ran ahead. There is no warp to hide this, as SCX does for turning.
+If the point is blocked, half the distance is tried (down to 8 units); then the last predicted view is kept while it is still ahead of the player; otherwise the real position is shown.
+`TryMove` also reports whether `NudgeView` would move the point; `movecheck.py` checks this flag. Only about 3 % of points need the nudge, so it is usually skipped.
+
+The first version (extrapolate by the previous frame's latency, snap back to the real position on release) made walking "jumpy on every step". `tools/gbgame/motionlog.py` measures why. It hooks `RenderView` and the buffer flip in PyBoy, and for every shown frame compares the view position with the real trajectory at the moment of the flip. It walks seven straight lines (heavy: the start into the big hall, the corridor west of the hall twice, the top room twice; light: south-east and far west) with Up held, then the same lines in taps (Up for 6 VBlanks, released for 10). The four suspects:
+
+1. **Pull-back on release: the main cause.** Every tap lunged forward by the prediction and then jumped back by up to 54 units when released: 48 backward steps (2000 units in all) in 58 taps with the governor on, 44 with it off, and one on every release from a walk.
+   Fix: **coasting.** On release, the real player walks on, through `TryMove`, to the last predicted view (`wCoast` units with the last move's pad bits), and the view stays there. The view never moves backward: 0 backward steps on release, 0–1 (6 units, a nudge) in the taps. Collision, pickups, doors and the exit still see every step of the coast. A tap now moves the player about 30 units plus the prediction (about 35), like DOOM's own slide after letting go of walk (about 80 units). Pressing another direction cancels the coast.
+2. **The 3-tick cap per frame.** `UpdatePlayer` moved at most 3 ticks a frame, so below 10.7 fps the player walked slower than real time (39–90 % of DOOM's speed on the heavy lines), while the prediction assumed full speed. The move now covers every tick since the last frame, up to 8, in steps of at most 3 ticks, so no single `TryMove` step is longer than before. Walking speed is now the same at any frame rate (98–100 % on every line). The steps are longer at low frame rates (60–75 units a frame at 4.5 fps), which is the real motion.
+3. **Tick quantization.** The real position moves in 9-unit ticks, which do not line up with the 3-VBlank frames of light views (1.6 ticks a frame): steps alternated between 9 and 18 units. Predicting from the tick time instead of the snapshot fixes it: on the light far-west line the step std falls from 4.3 to 0.5 units, and the speed std from 1.44 to 0.16 units per VBlank.
+4. **Noisy latency estimate.** The latency does vary (std 1–3 VBlanks on the heavy lines), but it mostly drifts as the view changes; it seldom alternates frame to frame. Replayed on the logged latencies, a moving average does no better than the last frame's value (error std 3.9 units for ½, 4.7 for ¼, 4.0 for the last frame). The game now uses the ½ average in 1/256 tick (`wLatT`, measured from snapshot to flip with `TIMA`), which removes the error spikes (worst 80 → 29 units).
+   Pacing (`PACE` in `game.asm`: hold a frame that is ready early until its predicted time) cuts the remaining speed jitter by a third (speed CV 0.19 → 0.13, governor on) but costs about 8 % fps, because a held frame stalls the next one. It is off.
+
+Measured on the seven lines with `motionlog.py` (means over the lines; before = the fog governor with rest refinement, after = this change on top of it):
+
+| | fps | real speed | speed CV | error std | backward steps (release / taps) |
+|---|---|---|---|---|---|
+| governor on, before | 11.0 | 0.79 | 0.18 | 3.7 | 7 / 48 |
+| governor on, after | 13.1 | 1.00 | 0.19 | 4.9 | 0 / 1 |
+| governor off, before | 9.8 | 0.67 | 0.12 | 2.8 | 7 / 44 |
+| governor off, after | 11.7 | 0.99 | 0.12 | 5.6 | 0 / 1 |
+| governor on, after, with pacing | 12.1 | 0.98 | 0.13 | 3.8 | 0 / 0 |
+
+Speed CV is the std of the shown step divided by the time between flips, over its mean. Error std is the shown position less the real one at the flip, in units; it grows with speed, and with the governor off the heavy lines run at 4–5 fps, where the 54-unit cap leaves the view 20 units behind. The fps differ partly because the faster walk covers more of each line. `play.py` gives 11.1 → 11.4 fps on its default walk (it counts the frames not rendered at rest).
+The governor itself was not changed. Its old one-fast-frame step out could make the latency alternate; the hysteresis of the rest refinement (3 fast frames in a row) already removes that.
 
 **Floors and ceilings** are shaded as if at fixed depths, 512 for floors and 128 for ceilings. This replaces a single shared depth, so the floor and the ceiling contrast with each other and with the walls (`LOG_FLOOR_Z`, `LOG_CEIL_Z`).
 
@@ -585,6 +605,7 @@ python3 tools/gbasm/asm.py gb/rtest/rtest.asm -I gb/include -I gb/src -I build/t
 python3 tools/gbmodel/rcheck.py build/rtest.gbc build/rtest.sym build/tables build/maps/E1M1.cells build/s_doors.csv 300
 python3 tools/gbgame/movecheck.py build/game.gbc build/game.sym build/map/col.bin build/maps/E1M1.cells 4000 1500 -2496
 python3 tools/gbgame/autoplay.py build/game.gbc build/game.sym build/map/col.bin build/maps/E1M1.cells
+python3 tools/gbgame/motionlog.py build/game.gbc build/game.sym build/maps/E1M1.cells   # walking smoothness, ~1 min
 python3 tools/gbgame/restlog.py build/game.gbc build/game.sym build/maps/E1M1.cells build/rest.csv 25   # standing still
 python3 tools/gbgame/mkpage.py path/to/wasmboy/dist/core/getWasmBoyWasmCore.umd.js build/game.gbc build/web/index.html
 ```
