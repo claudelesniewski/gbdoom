@@ -1,4 +1,10 @@
-"""Compile a map into cells/portals: python3 build.py WAD MAP OUTDIR [--nomerge]"""
+"""Compile a map into cells/portals: python3 build.py WAD MAP OUTDIR [--nomerge | --bsp | --repart PLAN]
+
+Default: cells cut from the sectors' outlines (repart.py) with the per-sector cut directions of
+plan_MAP.txt next to this file (made by choose.py; without one, all cuts are horizontal).
+--repart PLAN: one of repart.DIRS for every sector (x vertical cuts, y horizontal, a/b diagonal,
+g both x and y), or a plan file. --bsp: the BSP subsectors, merged greedily (cells.py, the
+decomposition before §5.6 of the doc); --nomerge: the raw subsectors."""
 import os, sys, math, collections
 from wad import Wad, Map
 from cells import build_cells, merge_cells, export, WALL, PORTAL
@@ -21,14 +27,29 @@ def report(tag, cells):
                 if not any(q.kind == PORTAL and q.nbr == c.idx for q in cells[p.nbr].pieces):
                     bad += 1
     area = sum(abs(sum(p.a[0]*p.b[1]-p.b[0]*p.a[1] for p in c.pieces))/2 for c in cells)
-    print(f"{tag}: cells={len(cells)} walls(seg)={np[(WALL,True)]} walls(void)={np[(WALL,False)]} "
+    # convexity as the renderer sees it: vertices rounded to integers
+    reflex = 0
+    for c in cells:
+        P = [(round(p.a[0]), round(p.a[1])) for p in c.pieces]
+        for i in range(len(P)):
+            a, b, d = P[i - 1], P[i], P[(i + 1) % len(P)]
+            reflex += (b[0]-a[0])*(d[1]-b[1]) - (b[1]-a[1])*(d[0]-b[0]) > 0
+    print(f"{tag}: cells={len(cells)} pieces={sum(np.values())} walls(seg)={np[(WALL,True)]} walls(void)={np[(WALL,False)]} "
           f"portals(2-sided seg)={np[(PORTAL,True)]} portals(implicit)={np[(PORTAL,False)]} "
-          f"unmatched={bad} area={area:.0f}")
+          f"unmatched={bad} area={area:.0f} reflex(rounded)={reflex}")
 
 report("subsectors", cells)
-if "--nomerge" not in sys.argv:
+if "--nomerge" in sys.argv:
+    pass
+elif "--bsp" in sys.argv:
     cells = merge_cells(cells)
     report("merged", cells)
+else:
+    import repart
+    spec = sys.argv[sys.argv.index("--repart") + 1] if "--repart" in sys.argv else \
+        os.path.join(os.path.dirname(os.path.abspath(__file__)), f"plan_{name}.txt")
+    cells = repart.build(m, repart.read_plan(spec))
+    report("outlines", cells)
 export(m, cells, os.path.join(out, f"{name}.cells"))
 
 # SVG dump
