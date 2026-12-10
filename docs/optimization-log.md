@@ -27,6 +27,8 @@ A curve further right is better: fewer poses fall below each frame rate. The jum
 
 \* Before sprites and doors (features, see below), so these renderers did less work per frame than later ones. Their `DrawThings` cycles are borrowed from round 0. The about 7 % they appear to gain over round 0 is the cost of those features, not a regression.
 
+\* Before sprites and doors (features, see below), so these renderers did less work per frame than later ones. Their `DrawThings` cycles are borrowed from round 0. The about 7 % they appear to gain over round 0 is the cost of those features, not a regression.
+
 To add a round, after the survey of `CLAUDE.md`:
 
 ```
@@ -55,7 +57,7 @@ For example, the first SM83 renderer (4116b82) and the per-piece cuts (66e7102) 
 | 3faadce | optimisation (fog only) | Segment fog test, also at internal portals. Not in the survey |
 | 9217456 | optimisation | **Round 2**, visible-arc cell walk |
 | 83050d9 | game loop | Fog governor hysteresis; at rest the fog steps out to off and the loop stops re-rendering. Not in the survey (fog off) |
-| bb13aac | game loop | Smooth walking: coast on release, real-time speed in heavy views, prediction from the tick time. Not in the survey |
+| 524eb7e | game loop | Smooth walking: coast on release, real-time speed in heavy views, prediction from the tick time. Not in the survey |
 | 43ebb98 | optimisation | **Round 3**, cells cut from sector outlines, cut direction chosen per sector. 24 grid points that fell in BSP gaps now count (8968 poses) |
 | (this PR) | optimisation | **Round 4**, narrow-range setup. The survey now takes only standable poses (7952) |
 
