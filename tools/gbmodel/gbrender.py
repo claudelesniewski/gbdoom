@@ -312,6 +312,20 @@ class Renderer:
         return f
 
     queued = True                    # False: the old depth-first walk (one cell walk per window)
+    fogseg = True                    # False: the old fog test (line distance, real portals only)
+
+    def fogged(self, A, B, p, logc=None):
+        """Is portal piece p (vertices A, B) entirely beyond the fog distance? Its nearest point
+        is the foot of the perpendicular from the viewer if that lies between A and B (the two
+        ends' along-line offsets, cos(theta - phi), differ in sign), otherwise the nearer end."""
+        if self.fog >= 0x7FFF:
+            return False
+        if ((A[0] - p.phi + 0x4000) ^ (B[0] - p.phi + 0x4000)) & 0x8000:
+            if logc is None:
+                ls, _ = self.T.logsin(A[0] - p.phi)
+                logc = max(s16(A[1] + ls), LOGC_MIN)
+            return logc > self.fog
+        return min(A[1], B[1]) > self.fog
 
     def enter(self, f, c, xl, xr, depth, key=0):
         """Pass window [xl, xr) on to cell c through a portal whose nearer vertex is at log
@@ -383,6 +397,8 @@ class Renderer:
             Bs = W.sectors[p.back] if p.kind == 1 else None
             if Bs is not None and not p.isseg and p.back == sec_i:
                 st["ranges_implicit"] += 1
+                if self.fogseg and self.fogged(A, B, p):
+                    continue                         # fog: the far side stays dark
                 if self.queued or depth + 1 < MAXDEPTH:
                     st["recursions"] += 1
                     self.enter(f, p.nbr, c1, c2, depth + 1, min(A[1], B[1]))
@@ -429,7 +445,7 @@ class Renderer:
                 btop = ((48 + YBIAS) * 256, 0) if btop is None else btop
                 bbot = (-(1 << 20), 0)
             first, last = self.draw_portal(f, c1, c2, top, bot, btop, bbot, sc, sw, sf)
-            if logc > self.fog:
+            if (self.fogged(A, B, p, logc) if self.fogseg else logc > self.fog):
                 continue                             # fog: the far side stays dark
             if first is not None and (self.queued or depth + 1 < MAXDEPTH):
                 st["recursions"] += 1

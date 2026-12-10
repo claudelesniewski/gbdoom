@@ -364,7 +364,7 @@ MainLoop:
 ; ---------------------------------------------------------------- fog governor
 ; Portals farther than the fog distance are not entered (their window stays dark). After each
 ; render, the level steps one way or the other by how many VBlanks the frame took.
-DEF FOGMAX EQU 3
+DEF FOGMAX EQU 5
 FogGovernor:
     ld a, [wSnap]
     ld b, a
@@ -409,6 +409,7 @@ FogGovernor:
 
 FogTab:                         ; log2(distance) * 2048, biased by $8000
     dw $FFFF, $8000 + 21678, $8000 + 20480, $8000 + 19630   ; off, 1536, 1024, 768
+    dw $8000 + 18432, $8000 + 17582                         ; 512, 384
 
 ; ---------------------------------------------------------------- VBlank: copy, flip, turn
 VBlankISR:

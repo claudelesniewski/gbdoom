@@ -313,6 +313,97 @@ DoorCeil:
     ld d, [hl]
     ret
 
+; Carry if the current portal piece lies wholly beyond the fog distance hFog. Its nearest point
+; is the foot of the perpendicular from the viewer if that falls between its ends (their
+; along-line offsets, cos(theta - phi), differ in sign), else its nearer end. A = 0: wLogc
+; holds the line distance; else it is worked out here. Keeps BC.
+FogFar:
+    ld e, a
+    ldh a, [hFog + 1]
+    cp $FF
+    ret z                       ; fog off (carry clear)
+    ld hl, hPPhi
+    ld a, [wTA]
+    sub [hl]
+    inc l
+    ld a, [wTA + 1]
+    sbc [hl]
+    add $40
+    ld d, a
+    dec l
+    ld a, [wPrevT]
+    sub [hl]
+    inc l
+    ld a, [wPrevT + 1]
+    sbc [hl]
+    add $40
+    xor d
+    bit 7, a
+    jr z, .ends
+    ld a, e                     ; the foot: line distance
+    and a
+    jr z, .known
+    push bc
+    ld hl, hPPhi
+    ld a, [wTA]
+    sub [hl]
+    ld e, a
+    inc l
+    ld a, [wTA + 1]
+    sbc [hl]
+    ld d, a
+    call LogSin
+    pop bc
+    and a
+    ret z                       ; through the viewer: near (carry clear)
+    ld a, [wLA]
+    add e
+    ld e, a
+    ld a, [wLA + 1]
+    adc d
+    ld d, a
+    bit 7, d
+    jr z, .cmp
+    cp $C0
+    jr nc, .cmp
+    ld de, $C000
+    jr .cmp
+.known:
+    ld a, [wLogc]
+    ld e, a
+    ld a, [wLogc + 1]
+    ld d, a
+    jr .cmp
+.ends:                          ; the nearer end (signed compare)
+    ld a, [wLA]
+    ld e, a
+    ld a, [wLA + 1]
+    ld d, a
+    xor $80
+    ld h, a
+    ld a, [wPrevT + 3]
+    xor $80
+    ld l, a
+    ld a, [wPrevT + 2]
+    sub e
+    ld a, l
+    sbc h
+    jr nc, .cmp
+    ld a, [wPrevT + 2]
+    ld e, a
+    ld a, [wPrevT + 3]
+    ld d, a
+.cmp:                           ; carry iff DE (signed log) > fog
+    ld a, d
+    xor $80
+    ld d, a
+    ldh a, [hFog + 1]
+    cp d
+    ret nz
+    ldh a, [hFog]
+    cp e
+    ret
+
 ; Queue window [B, C) of cell A, entered through the current piece: its key is the nearer of
 ; the piece's vertex distances (log). Called from DoPiece (bank 2), returns in bank 2.
 Enqueue:
@@ -1191,6 +1282,9 @@ DoPiece:
     ld a, b
     ld b, c
     ld c, a
+    ld a, 1
+    call FogFar
+    ret c                       ; fog: the far side stays dark
     ldh a, [hPNbr]
     jp Enqueue                  ; same-sector split: nothing to draw, pass the window on
 .notimplicit:
@@ -1536,19 +1630,9 @@ DoPiece:
     ldh a, [hFirst]
     cp $FF
     ret z
-    ld a, [wLogc + 1]           ; fog: the line is farther than hFog, leave its window dark
-    xor $80
-    ld d, a
-    ldh a, [hFog + 1]
-    cp d
+    xor a                       ; fog: the portal is farther than hFog, leave its window dark
+    call FogFar
     ret c
-    jr nz, .near
-    ld a, [wLogc]
-    ld d, a
-    ldh a, [hFog]
-    cp d
-    ret c
-.near:
     ldh a, [hFirst]
     srl a
     ld b, a
