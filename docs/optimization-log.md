@@ -14,9 +14,14 @@ A curve further right is better: fewer poses fall below each frame rate. The jum
 
 | Round | p1 | p5 | p10 | p25 | median | ≥ 10 fps | ≥ 15 fps |
 |---|---|---|---|---|---|---|---|
+| First SM83 renderer (4116b82)* | 3.0 | 4.1 | 4.9 | 7.4 | 13.8 | 63% | 47% |
+| Per-piece cuts (66e7102)* | 3.2 | 4.3 | 5.1 | 7.6 | 14.0 | 64% | 47% |
 | 0. First survey (depth-first traversal) | 3.0 | 4.0 | 4.7 | 6.9 | 13.0 | 60% | 44% |
+| Extent cache (afa0e2f) | 3.2 | 4.3 | 5.0 | 7.2 | 13.1 | 61% | 45% |
 | 1. Queued traversal | 4.1 | 5.1 | 5.9 | 8.0 | 13.6 | 64% | 46% |
 | 2. Visible-arc cell walk | 4.3 | 5.3 | 6.2 | 8.3 | 13.9 | 65% | 47% |
+
+\* Before sprites and doors (features, see below), so these renderers did less work per frame than later ones. Their `DrawThings` cycles are borrowed from round 0. The about 7 % they appear to gain over round 0 is the cost of those features, not a regression.
 
 To add a round, after the survey of `CLAUDE.md`:
 
@@ -31,7 +36,6 @@ Then paste the printed table here and add a bullet below.
 
 The log is a timeline. **Optimisation** entries should move the CDF right. **Feature** entries add work, and so move it left; they are marked so that a later round is not mistaken for a regression, nor an older renderer for a faster one.
 For example, the first SM83 renderer (4116b82) and the per-piece cuts (66e7102) look about 7 % faster than round 0 on the same poses. That is only because they predate sprites, doors and fog, which cost 9–14 k cycles a frame.
-The surveys of those two commits are about two-thirds done, paused to free the CPU. They borrow round 0's `DrawThings` cycles, since sprites did not exist yet.
 
 | Commit | Kind | Change |
 |---|---|---|
@@ -41,12 +45,13 @@ The surveys of those two commits are about two-thirds done, paused to free the C
 | 99aaab4 | **feature** | Doors: door ceilings read from RAM, closed doors drawn as walls |
 | c323b8d, 57e9a48 | **feature** | Things: sprites projected during traversal (`ThingsBegin`/`ThingsInCell`, about 8–9 % of `RenderView`) and drawn over the frame (`DrawThings`). Monster rotations |
 | 9c90d27 | survey | **Round 0**, the first pose survey |
-| afa0e2f | optimisation | Per-frame piece extent cache for cell revisits. Superseded by queued traversal. Survey two-thirds done (paused) |
+| afa0e2f | optimisation | Per-frame piece extent cache for cell revisits: p1 3.0 → 3.2, p10 4.7 → 5.0 fps. Superseded by queued traversal |
 | 020d15d | optimisation | **Round 1**, queued traversal |
 | 5e792b4 | feature (game loop) | Latency prediction for walking. Not in the survey |
 | 3faadce | optimisation (fog only) | Segment fog test, also at internal portals. Not in the survey |
 | 9217456 | optimisation | **Round 2**, visible-arc cell walk |
 | 83050d9 | game loop | Fog governor hysteresis; at rest the fog steps out to off and the loop stops re-rendering. Not in the survey (fog off) |
+| 524eb7e | game loop | Smooth walking: coast on release, real-time speed in heavy views, prediction from the tick time. Not in the survey |
 
 **0. First survey** (9c90d27). The baseline: depth-first portal traversal, as in PR #5. Heavy views walk the same cells many times: 94 cell visits for 32 distinct cells.
 
@@ -67,4 +72,3 @@ p1 4.1 → 4.3 fps, p10 5.9 → 6.2, median 13.6 → 13.9. The worst pose rises 
 ## To do (low priority)
 
 * **Fair baselines.** Once the game is feature-complete, measure each optimisation by backing it out of the final version, rather than surveying old commits that lack later features.
-* **Finish the paused surveys** of 4116b82, 66e7102 and afa0e2f, each about 10 minutes of CPU. Partial results are kept outside the repository.
