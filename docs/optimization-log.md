@@ -77,6 +77,7 @@ For example, the first SM83 renderer (4116b82) and the per-piece cuts (66e7102) 
 | (this PR) | **feature** | Secrets count: entering a secret sector (special 9) counts once; "SECRET n/3" on the level-end screen (§5.4). No ROM0 bytes |
 | (this PR) | **feature** | Music: an original 16-bar E-minor riff on channel 3 with drums on channel 4 that pause during noise effects; driver in WRAMX bank 5, 6 bytes of ROM0, 90 M-cycles a VBlank on average (§5.4). B + Select toggles it |
 | (this PR) | `DrawThings` run setup | Negated `Mul6` table, run counter in D, slot page in HRAM: about 11 cycles less per run, `DrawThings` −5.5 % and the total −0.4 % on the `cyclecheck` views (bit-exact). Too small to show in the survey, not rerun |
+| (this PR) | `DrawThings` close up | A magnified sprite draws the columns of a strip byte that share a texel column and clip window in one pass (`MergeCols`), and a run below the window ends the column: a zombie at 24–32 units −44 to −50 %, the 12 worst-things poses 126.6 k → 84.2 k mean, `DrawThings` −7.4 % and the total −0.5 % on the `cyclecheck` views (bit-exact). Survey not rerun |
 
 **0. First survey** (9c90d27). The baseline: depth-first portal traversal, as in PR #5. Heavy views walk the same cells many times: 94 cell visits for 32 distinct cells.
 
@@ -95,6 +96,13 @@ The poses that were heaviest with BSP cells get about 10 % cheaper, but others o
 **4. Narrow-range setup** (`render.asm`). Range setup cost about 2,000 cycles a range whatever its width, and a third of the ranges in heavy views are one column wide.
 A one-column range now computes only each edge's start: no last-column angle, no `LogCos`, no steps, and its wall shade reuses the first column's log sine. Ranges up to 6 columns always take the 16.8 column loop, since qualifying for the 8.8 one costs more than it saves there.
 A one-column range costs 1,205 cycles instead of 2,012, and `RenderView` falls by 4.7 % on the 30 heaviest poses (2.3 % on random ones). On standable poses (against round 3s): p1 4.4 → 4.5 fps, p5 5.3 → 5.5, p10 6.0 → 6.2, median 13.3 → 13.4. The worst pose rises from 3.0 to 3.1 fps.
+
+**5. Sprite drawing** (`things.asm`). Two `DrawThings` changes: the run setup (negated `Mul6`, run counter in D, slot page in HRAM) and one pass for the columns of a magnified sprite that share a texel column and clip window (`MergeCols`), with a run below the window ending the column. Bit-exact. On the standable poses against round 4 the CDF is flat (median 13.4, p10 6.2, p1 4.5 fps; p5 5.5 → 5.4, within the cost of the monster sprites added since), because things are a small share of most poses. Against an earlier survey of the same poses, taken before both changes, `DrawThings` falls from 10.3 k to 8.9 k M-cycles on average (−13 %) and from 164 k to 110 k at worst (−33 %).
+
+| Round | p1 | p5 | p10 | p25 | median | ≥ 10 fps | ≥ 15 fps |
+|---|---|---|---|---|---|---|---|
+| 4. Narrow-range setup | 4.5 | 5.5 | 6.2 | 8.3 | 13.4 | 65% | 45% |
+| 5. Sprite drawing (run setup, close up) | 4.5 | 5.4 | 6.2 | 8.3 | 13.4 | 64% | 45% |
 
 **Not in the CDF** (they change no surveyed cost):
 
