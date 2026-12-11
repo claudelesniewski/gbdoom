@@ -68,6 +68,7 @@ For example, the first SM83 renderer (4116b82) and the per-piece cuts (66e7102) 
 | 0ffcdbf | **feature** | Monsters wake, face the player and shoot; health on the HUD, red flash, restart at 0 % (§5.4). `ThingThink` about 510 cycles per awake monster per frame |
 | (this PR) | **feature** | Monsters walk toward the player: movers leave the ROM cell lists for per-cell chains in RAM (bit-exact in the model), two steps a frame with `TryMove`, about 5.2 k cycles (§5.4). Tour 3.92 → 4.18 VBlanks a frame, as the monsters now stay in view. Live monsters are solid (`Solid` after `TryMove`) |
 | (this PR) | **feature** | Sound effects: pistol, monster shots, pain, death, the player hurt, pickups, doors (§5.4). A few register writes per event |
+| (this PR) | **feature** | Health bonuses, stimpacks and medikits heal (§5.4) |
 | (this PR) | **feature** | A firing monster is drawn full bright for 8 ticks and stands still; blocked monsters sidestep (§5.4) |
 
 **0. First survey** (9c90d27). The baseline: depth-first portal traversal, as in PR #5. Heavy views walk the same cells many times: 94 cell visits for 32 distinct cells.

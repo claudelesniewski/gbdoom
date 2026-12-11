@@ -216,6 +216,8 @@ if __name__ == "__main__":
         struct.pack_into("<hBB", info, 4 * c, sec[0], min(max(sec[2], 0), 255) >> 3, 0)
     open(os.path.join(sys.argv[3], "cellinfo.bin"), "wb").write(info)
     with open(os.path.join(sys.argv[3], "things.inc"), "w") as f:
+        for t in sorted(PICKUP):                 # pickups' sprite numbers, 255 if not in the level
+            f.write(f"DEF SPR_{SPRITE[t][:4]} EQU {names.index(SPRITE[t]) if SPRITE[t] in names else 255}\n")
         f.write(f"DEF NTHINGS EQU {len(things)}\nDEF NSPRITES EQU {len(sprites)}\n"
                 f"DEF NITEMS EQU {sum(1 for t in things if sprites[t[3]][3] & 2)}\n")
     if len(sys.argv) > 4:
