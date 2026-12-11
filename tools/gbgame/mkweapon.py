@@ -92,9 +92,10 @@ def main():
                     preview.append((bx + x, by + y, PALS[p][v - 1], tag))
                 objs.append((by + 16, bx + 8, 2 * len(tiles), p))
                 tiles.append(bytes(t))
-        inc.append(f"WFRAME_{tag}:   ; {name}, {len(objs)} objects\n    db {len(objs)}\n")
+        inc.append(f"WFRAME_{tag}:   ; {name}, {len(objs)} objects, then 0\n")
         for y, x, tl, p in objs:
             inc.append(f"    db {y}, {x}, {tl}, {p}\n")
+        inc.append("    db 0\n")
     assert 2 * len(tiles) <= 128, len(tiles)
     inc.append("WeaponPals:\n")
     for cols in PALS:
