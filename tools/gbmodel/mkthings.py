@@ -8,8 +8,10 @@ cells (gb/src/things.asm, Things in gbrender.py).
 Layout (bank-relative addresses, bank mapped at $4000):
   $4000 per cell: pointer to its thing list (2), $0000 = none
   $4400 things, 16 bytes: x(2) y(2) floor(2) sprite lightrow facing (256ths of a turn) cell,
-        6 spare (the game copies this table to RAM, where things can move)
-  $4C00 sprites, 8 bytes: texel columns, texel rows, left offset (units), top offset (2,
+        then for monsters health, first of the 2 extra sprites (hit or dying, dead),
+        pain chance (256ths), state, timer (0 here), its own sprite. The game copies this
+        table to RAM, where things can move, be hurt and die.
+  $4C00 sprites (32 at most), 8 bytes: texel columns, texel rows, left offset (units), top offset (2,
         units above the floor), pointer to the column table (2), kind: bit 0 picked up when
         touched, bit 1 counted in the level's items tally, bit 2 rotates: the next 4 sprites
         are its rotations 2-5 (DOOM's A2A8, A3A7, A4A6, A5; 6-8 are 4-2 mirrored)
@@ -40,6 +42,8 @@ SPRITE = {
 }
 PICKUP = {2014, 2015, 2011, 2012, 2007, 2008, 2018, 2019, 2001, 2002, 2003, 2046, 2048, 2049}
 COUNTED = {2014, 2015}                   # DOOM's "items" tally: the bonuses
+MONSTER = {"POSS": (20, 200), "SPOS": (30, 170)}   # health, pain chance (256ths), from info.c
+EXTRA = ("H0", "L0")                     # hit (pain, and the start of dying), dead
 GAIN = 1.7                               # luminance -> colour: sprites are dark, lift them
 
 
@@ -109,7 +113,7 @@ def build(w, m, W):
     pl = w.lump_by_name("PLAYPAL")
     pal = [0.299 * pl[3 * i] + 0.587 * pl[3 * i + 1] + 0.114 * pl[3 * i + 2] for i in range(256)]
     rom = bytearray(0x4000)
-    names, sprites, things = [], [], []
+    names, sprites, things, extra = [], [], [], {}
     for t in m.things:
         if t.type not in SPRITE or not t.flags & 4 or t.flags & 16:
             continue
@@ -123,6 +127,12 @@ def build(w, m, W):
                 names.append(name if k == 0 else lump)
                 px, lo, to = patch(w, lump)
                 sprites.append((quantise(px, pal), lo, to, kind if k == 0 else 0))
+            if name in MONSTER:
+                extra[name] = len(sprites)
+                for f in EXTRA:
+                    names.append(name + f)
+                    px, lo, to = patch(w, name + f)
+                    sprites.append((quantise(px, pal), lo, to, 0))
         c = W.locate(t.x, t.y)
         if c < 0:                        # on a cell boundary after rounding: nearest cell
             c = next(iter(disc_cells(W, t.x, t.y, 2)), -1)
@@ -130,12 +140,13 @@ def build(w, m, W):
                 print("skipped: outside the map", t)
                 continue
         sec = W.sectors[W.cells[c][0]]
+        hp, pain = MONSTER.get(name, (0, 0))
         things.append((t.x, t.y, sec[0], names.index(name), min(max(sec[2], 0), 255) >> 3, c,
-                       round(t.angle / 360 * 256) & 0xFF))
+                       round(t.angle / 360 * 256) & 0xFF, hp, extra.get(name, 0), pain))
     assert len(things) <= 128 and len(sprites) <= 32
     ptr = DATA
     lists = {}
-    for i, (x, y, _, s, _, c, _) in enumerate(things):
+    for i, (x, y, _, s, _, c, *_) in enumerate(things):
         tex, lo, to, _ = sprites[s]
         r = max(lo, 2 * len(tex[0]) - lo)
         for cc in disc_cells(W, x, y, r):
@@ -146,8 +157,9 @@ def build(w, m, W):
         rom[ptr - 0x4000] = len(ids)
         rom[ptr - 0x4000 + 1:ptr - 0x4000 + 1 + len(ids)] = bytes(ids)
         ptr += 1 + len(ids)
-    for i, (x, y, fl, s, lr, c, ang) in enumerate(things):
-        struct.pack_into("<hhhBBBB", rom, THINGS - 0x4000 + 16 * i, x, y, fl, s, lr, ang, c)
+    for i, (x, y, fl, s, lr, c, ang, hp, ex, pain) in enumerate(things):
+        struct.pack_into("<hhhBBBBBBBBBB", rom, THINGS - 0x4000 + 16 * i, x, y, fl, s, lr, ang, c,
+                         hp, ex, pain, 0, 0, s)
     for s, (tex, lo, to, kind) in enumerate(sprites):
         tw, th = len(tex[0]), len(tex)
         ctab = ptr

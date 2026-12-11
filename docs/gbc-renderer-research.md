@@ -722,6 +722,14 @@ The scripted walk drops from 15.8 to 15.3 fps, and the autopilot still finishes 
 
 ![The weapon: walking, then firing](img/gbc-weapon.png)
 
+**Shooting** (`gb/game/combat.asm`). The shot is resolved with the renderer's own data rather than a ray cast through the map:
+* When the pistol fires, the next turn of the main loop looks through the last render's visible things, front to back. It takes the first monster whose clip window is open in one of the 4 columns about the screen centre (the centre is corrected by the timewarp scroll). A thing's window is the union of the windows of the cells it was seen through, so a wall in front closes it.
+* Damage is DOOM's: 5, 10 or 15. A monster in pain (DOOM's pain chance) or dying shows its hit frame (H) for 5 or 18 ticks; then it is back to normal or a corpse (L). Zombiemen have 20 health, shotgun guys 30.
+* `mkthings.py` adds the two frames to the sprite bank (32 sprites, the table's limit) and the health, pain chance and extra sprite to each monster's record. A changed sprite forces a render at rest.
+* `tcheck.py` still gives 0 differing views (300 random, 150 near things). A test in PyBoy kills a shotgun guy in 5 shots from 256 units, and misses at 8° off.
+
+![Firing at a shotgun guy until it falls](img/gbc-shoot.png)
+
 Reproduce with:
 
 ```
@@ -1002,7 +1010,7 @@ Closing the gap to the §5.2 targets now depends on the heavy-tail work: fog, dy
    * Horizontal zoom by rewriting the BG map, so that tile columns repeat or drop out, moves in 8-pixel steps. At the zoom of one VBlank of walking (a few %), that would be a visible jump of one tile column.
    * One zoom is right for only one depth, so the pop when the true frame arrives stays, only smaller.
 5. ~~**Dynamic resolution.**~~ Done (§3.8): 40 columns as the governor's top level. The whole frame is 15–16 % cheaper. On the tour, frames of 8+ VBlanks fall from 3.1 % to 1.2 %. Interlaced columns and distance LOD were not tried.
-6. **Game:** monsters that wake, walk and shoot (the weapon is done, §5.4); the lift; sound; CGB hues; procedural wall textures; a cycle-count regression check in CI.
+6. **Game:** monsters that wake, walk and shoot back (the weapon and shooting are done, §5.4); the lift; sound; CGB hues; procedural wall textures; a cycle-count regression check in CI.
 7. **Prune or merge cells.** Cells are cut from sector outlines (§5.7). What is left is real geometry, so pruning would have to drop cells that are actually seen. Low priority.
 8. **Low priority:** fair baselines for the optimisation log, and the view nudge at narrow corners (both in `optimization-log.md`).
 
