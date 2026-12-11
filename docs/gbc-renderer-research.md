@@ -697,6 +697,15 @@ The union can be wrong only where a sprite straddles cells that are also separat
 
 **Drawing.** A run's colour sets or clears each bitplane bit of its 2-pixel column, never a mix. So each colour has its own unrolled row writer of 6 bytes per row, entered by a computed jump, and a row costs 10 cycles.
 
+**Close up.** A strip byte holds 4 columns of 2 pixels. When a sprite is magnified (step under one texel a column, nearer than about 80 units), `MergeCols` (in `SPRBANK`) joins the following columns of the same byte that sample the same texel column through the same clip window to the first one: their bits are added to the masks, and all of them are drawn in one pass over the runs. A run that starts below the column's window ends the column, since the runs are sorted and the rest are below too. Both are bit-exact with the model, which is unchanged.
+
+| zombie (thing 63), facing 270° | 24 units | 32 | 48 | 64 | 96 | 128 |
+|---|---|---|---|---|---|---|
+| `DrawThings` before | 67.2 k | 52.0 k | 34.4 k | 27.2 k | 18.0 k | 13.8 k |
+| after | 33.3 k | 29.4 k | 24.5 k | 24.3 k | 18.1 k | 14.0 k |
+
+The 12 poses of the survey with the most expensive things fall from 126.6 k to 84.2 k mean (max 154.3 k → 110.4 k), 60 random views 16–64 units from a thing from 31.3 k to 24.4 k. In those heavy poses the row writers are now only a fifth of the cost: most of it is the per-run setup of many small, distant things. Unmagnified sprites pay about 9 cycles a column for the test (+0.9 % at 96 and 128 units).
+
 **Correctness.** The model's `Things` class is the spec. `tools/gbmodel/tcheck.py` compares the ROM's final 2bpp strips with it, pixel for pixel: 300 random views and 150 views close to things, all identical.
 
 **Cost** (double-speed M-cycles):
@@ -773,7 +782,7 @@ python3 tools/gbmodel/tcheck.py build/rtest.gbc build/rtest.sym build/tables bui
 GBMOVE=1 python3 tools/gbmodel/tcheck.py build/rtest.gbc build/rtest.sym build/tables build/maps/E1M1.cells build/map/things.bin x 100 near
 ```
 
-**Cycle-count check.** `tools/gbmodel/cyclecheck.py` catches slowdowns. It runs 50 fixed views through `RenderView`, `RasterFrame` and `DrawThings` on `build/rtest.gbc` (doors open, no fog): every 100th view of `build/s_doors.csv` and 10 views near things, made as in `tcheck.py`'s near mode. It compares the M-cycles with `docs/data/cycles-baseline.csv` (with `--half`, 40 columns, `cycles-baseline-half.csv`). It fails if the total rises by more than 1 % or any view by more than 5 %, and lists the worst views. The baseline stores the views, so the check needs only the build, and it takes about 5 s. CI cannot run it, because the tables come from the WAD. The baselines now hold 8.58 million M-cycles (`RenderView` 6.38 M, `RasterFrame` 1.60 M, `DrawThings` 0.60 M), and 7.11 million with `--half`.
+**Cycle-count check.** `tools/gbmodel/cyclecheck.py` catches slowdowns. It runs 50 fixed views through `RenderView`, `RasterFrame` and `DrawThings` on `build/rtest.gbc` (doors open, no fog): every 100th view of `build/s_doors.csv` and 10 views near things, made as in `tcheck.py`'s near mode. It compares the M-cycles with `docs/data/cycles-baseline.csv` (with `--half`, 40 columns, `cycles-baseline-half.csv`). It fails if the total rises by more than 1 % or any view by more than 5 %, and lists the worst views. The baseline stores the views, so the check needs only the build, and it takes about 5 s. CI cannot run it, because the tables come from the WAD. The baselines now hold 8.54 million M-cycles (`RenderView` 6.38 M, `RasterFrame` 1.60 M, `DrawThings` 0.55 M), and 7.06 million with `--half`.
 
 ```
 python3 tools/gbmodel/cyclecheck.py            # and with --half
@@ -1050,7 +1059,7 @@ Closing the gap to the §5.2 targets now depends on the heavy-tail work: fog, dy
    * `GetVertex` and `VertexAngle` cost about 200 cycles per vertex, all table lookups.
    * Since monsters walk up to the player, sprites at 64–128 units are common. One zombie at 96 units costs 19 k cycles in `DrawThings` (`RenderView` 72 k): 99 runs at about 157 cycles each, of which about 100 are `ThRun`'s per-run setup (row lookups, clipping, the row writer's entry address) and the rest 10 cycles a row. Cutting that setup would save perhaps 5 % of a frame with monsters close.
    * First cuts done: the `Mul6` table holds −6n so the writer's entry is an add, the run counter lives in D (clipping reads `rows[j1]` through HL), and the slot page sits in HRAM. That saves about 11 cycles a run: 19.1 k → 18.0 k at 96 units, 28.9 k → 27.2 k at 64 (−6 %), `DrawThings` −5.5 % on the `cyclecheck` views, bit-exact. Keeping the shade masks in B and C for a whole column needs more free registers; a per-colour entry table (about 16 cycles a run) needs 1 KiB that `SPRBANK` lacks.
-   * The one clear spike is `DrawThings` with a sprite close up: 140 of 7 952 poses spend over 60 k cycles on things, up to 164 k. Writing two 2-pixel columns at once where a magnified sprite gives them the same texel column would about halve that. Those poses are at about 6 fps, above the survey's p1, so this is low priority.
+   * ~~The one clear spike is `DrawThings` with a sprite close up: 140 of 7 952 poses spend over 60 k cycles on things, up to 164 k.~~ Done (§5.4, *Close up*): columns of a strip byte with the same texel column and window are drawn in one pass, and a run below the window ends the column. A zombie at 24–32 units costs 44–50 % less, the 12 worst poses 33 % less (126.6 k → 84.2 k mean), `DrawThings` −7.4 % on the `cyclecheck` views. Not done: sharing a run list across the strip boundary (the bytes differ, only the setup would be saved).
 4. **Timewarp for walking (experiment).** Deferred.
    * Vertical zoom about the horizon would change `SCY` at the scanlines where the source row steps (LYC interrupts). But the rasteriser runs with interrupts off while `SP` writes a strip, about 1.5 k cycles, which is 6–7 scanlines in double speed. So the `SCY` writes would land up to 7 lines late, and moving the zoom would make them jitter. The rasteriser would have to give way between strips first.
    * Horizontal zoom by rewriting the BG map, so that tile columns repeat or drop out, moves in 8-pixel steps. At the zoom of one VBlank of walking (a few %), that would be a visible jump of one tile column.

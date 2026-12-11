@@ -1240,8 +1240,11 @@ ThCol:
     ldh [hShadeC], a
     cpl
     ldh [hShadeW], a
+    ld a, [wDUS + 1]            ; magnified (step under a texel): the next columns of the
+    cp 2                        ; byte may show the same runs
+    call c, MergeCols
     pop hl
-ThRun:                          ; HL = run: first texel row, end texel row, colour
+ThRun:                         ; HL = run: first texel row, end texel row, colour
     ld a, [hl+]
     add P_ROWS
     ld e, a
@@ -1270,8 +1273,8 @@ ThRun:                          ; HL = run: first texel row, end texel row, colo
     ld a, [hl]
 .r1b:
     sub e
-    jr z, ThRowDone
-    jr c, ThRowDone
+    jr z, .none
+    jr c, .none
     add a                       ; 2 * rows -> Mul6 index (same page as StripOff)
     add LOW(Mul6)
     ld c, a
@@ -1301,6 +1304,13 @@ ThRun:                          ; HL = run: first texel row, end texel row, colo
     ldh a, [hShadeW]
     ld c, a
     ret                         ; into the row writer (SPRBANK), which returns to ThRowDone
+.none:                          ; no rows. A run that starts below the window: so do the rest
+    ldh a, [hYF]
+    dec a
+    cp e
+    jr nc, ThRowDone
+    pop hl
+    jr ThNextCol
 ThRowDone:
     pop hl
     dec d
@@ -1369,3 +1379,60 @@ RowEnd2:
     ROWBLK 3
 RowEnd3:
     jp ThRowDone
+
+; C = column x of a magnified sprite (D, the runs, and HL's push are kept). The next
+; columns of the same strip byte that sample the same texel column through the same clip
+; window get the same pixels, so they join this column's pass: their bits are added to
+; hShadeW / hShadeC, and wDX, wDU move to the last column joined.
+MergeCols:
+    ld e, c
+.next:
+    ld a, e
+    inc a
+    and 3
+    ret z                       ; the next column is in the next strip
+    ld a, [wDX1]
+    dec a
+    cp e
+    ret z                       ; the sprite's last column
+    ld hl, wDU                  ; BC = u of column E + 1
+    ld a, [wDUS]
+    add [hl]
+    ld b, a
+    inc l
+    ld a, [wDUS + 1]
+    adc [hl]
+    ld c, a
+    xor [hl]
+    and $FE
+    ret nz                      ; another texel column (or sign)
+    ldh a, [hShadeF]            ; slot page: the clip windows of E and E + 1
+    ld h, a
+    ld a, e
+    add a
+    ld l, a
+    ld a, [hl+]
+    inc l
+    cp [hl]
+    ret nz                      ; another top
+    dec l
+    ld a, [hl+]
+    inc l
+    cp [hl]
+    ret nz                      ; another bottom
+    ld hl, wDU
+    ld a, b
+    ld [hl+], a
+    ld [hl], c
+    inc e
+    ld a, e
+    ld [wDX], a
+    ldh a, [hShadeW]            ; bits of a run of columns ending at E - 1: add E's
+    ld b, a
+    srl a
+    srl a
+    or b
+    ldh [hShadeW], a
+    cpl
+    ldh [hShadeC], a
+    jr .next

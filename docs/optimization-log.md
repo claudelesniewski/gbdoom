@@ -77,6 +77,7 @@ For example, the first SM83 renderer (4116b82) and the per-piece cuts (66e7102) 
 | (this PR) | **feature** | Secrets count: entering a secret sector (special 9) counts once; "SECRET n/3" on the level-end screen (§5.4). No ROM0 bytes |
 | (this PR) | **feature** | Music: an original 16-bar E-minor riff on channel 3 with drums on channel 4 that pause during noise effects; driver in WRAMX bank 5, 6 bytes of ROM0, 90 M-cycles a VBlank on average (§5.4). B + Select toggles it |
 | (this PR) | `DrawThings` run setup | Negated `Mul6` table, run counter in D, slot page in HRAM: about 11 cycles less per run, `DrawThings` −5.5 % and the total −0.4 % on the `cyclecheck` views (bit-exact). Too small to show in the survey, not rerun |
+| (this PR) | `DrawThings` close up | A magnified sprite draws the columns of a strip byte that share a texel column and clip window in one pass (`MergeCols`), and a run below the window ends the column: a zombie at 24–32 units −44 to −50 %, the 12 worst-things poses 126.6 k → 84.2 k mean, `DrawThings` −7.4 % and the total −0.5 % on the `cyclecheck` views (bit-exact). Survey not rerun |
 
 **0. First survey** (9c90d27). The baseline: depth-first portal traversal, as in PR #5. Heavy views walk the same cells many times: 94 cell visits for 32 distinct cells.
 
