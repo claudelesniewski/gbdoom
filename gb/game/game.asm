@@ -37,10 +37,13 @@ INCLUDE "lookup.inc"
 INCLUDE "map.inc"
 
 DEF COLBANK EQU 50
+DEF ASSETBANK EQU 52            ; font, weapon tiles, fog budget table
+DEF WBANK   EQU 6               ; WRAMX bank of the OAM shadow
+DEF WOAM    EQU $D000           ; OAM shadow (160 bytes), copied by OAM DMA each VBlank
 DEF TURN    EQU 640             ; BAM per tick (32 ticks per second)
 DEF WALK    EQU 9               ; map units per tick
 DEF RUN     EQU 18
-DEF LCDC_BASE EQU LCDCF_ON | LCDCF_BGON | LCDCF_BG8000 | LCDCF_WINON | LCDCF_WIN9C00
+DEF LCDC_BASE EQU LCDCF_ON | LCDCF_BGON | LCDCF_WINON | LCDCF_WIN9C00 | LCDCF_OBJON | LCDCF_OBJ16   ; BG tiles at $8800-$97FF
 DEF TURN60  EQU 341             ; BAM per VBlank (TURN * 32 / 60)
 DEF TWMAX   EQU 3968            ; largest timewarp shift: 32 pixels
 DEF T_BORDER EQU 240            ; HUD tiles, bank 0
@@ -122,6 +125,17 @@ DEF wMoveAx   EQU $B078         ; the move made: 0 both axes, 1 x only, 2 y only
 DEF wFallC    EQU $B079         ; TryMove: neighbour of the first crossed portal, $FF if none
 DEF wPNbr     EQU $B07A         ; TryMove: neighbour of the portal being tested
 DEF wFogBias  EQU $B07B         ; the governor's correction to the FogBudget level (signed)
+DEF wWSt      EQU $B0C0         ; weapon state: 0 ready, 1-4 firing (WDur, WFrm)
+DEF wWTm      EQU $B0C1         ; VBlanks left in the state
+DEF wWFl      EQU $B0C2         ; VBlanks of muzzle flash left
+DEF wWPh      EQU $B0C3         ; bob phase, 8.8 (256 = one sideways cycle)
+DEF wWAmp     EQU $B0C5         ; bob amplitude, 1/16 pixel (up to 8 pixels)
+DEF wWBx      EQU $B0C6         ; bob offset, pixels (x signed)
+DEF wWBy      EQU $B0C7
+DEF wWEnd     EQU $B0C8         ; end of the objects written to the shadow last time
+DEF wWSv      EQU $B0C9         ; SVBK while the shadow is written
+DEF wWDty     EQU $B0CA         ; 1: write the shadow
+DEF wWDma     EQU $B0CB         ; 1: the shadow changed since the last OAM DMA
 DEF wStill    EQU $B080         ; 1 at rest: the fog steps out each frame (RestCheck)
 DEF wSame     EQU $B081         ; 1 if this frame's render pose is the last one rendered
 DEF wFogMv    EQU $B082         ; the governor's fog level when the player came to rest
@@ -159,6 +173,9 @@ DEF EXIT_Y0 EQU -4800
 DEF EXIT_H  EQU 64
 DEF DOORSPEED EQU 2             ; units per tick (DOOM: 2 per 1/35 s)
 DEF DOORWAIT  EQU 137           ; ticks a door stays open (DOOM: 150/35 s)
+
+SECTION "oam dma", HRAM[$FFF4]
+hOamDma: ds 10
 
 SECTION "vblank vector", ROM0[$0040]
     jp VBlankISR
@@ -200,6 +217,8 @@ Start:
     dec b
     jr nz, .pal
     ; VRAM: clear both banks, HUD tiles at 240-255 of each
+    ld a, ASSETBANK
+    ld [rROMB0], a
     ld a, 1
     call ClearVRAM
     ld hl, Font + 256
@@ -208,6 +227,7 @@ Start:
     call ClearVRAM
     ld hl, Font
     call CopyFont
+    call WeaponInit
     ; tile maps (bank 0) and attributes (bank 1)
     ld hl, $9800
     call MapIndices
@@ -638,6 +658,8 @@ FogPick:
     ld l, a
     ld de, FogBudget
     add hl, de
+    ld a, ASSETBANK
+    ld [rROMB0], a
     ld a, [hl]
     bit 5, b                    ; odd octant: high nibble
     jr z, .lo
@@ -785,6 +807,15 @@ FogTab:                         ; log2(distance) * 2048, biased by $8000
     dw $FFFF, $8000 + 21678, $8000 + 20480, $8000 + 19630   ; off, 1536, 1024, 768
     dw $8000 + 18432, $8000 + 17582, $8000 + 17582          ; 512, 384, 384 in 40 columns
 
+; The view's tiles 0..239, in the $8800 addressing the BG uses: tiles 0-127 at $9000-$97FF,
+; 128-239 at $8800-$8EFF (240-255 at $8F00 are the HUD's). $8000-$87FF is left to sprites.
+; Per chunk of 1280 bytes: transfers of (source page offset, destination page, blocks - 1),
+; then $FF.
+DmaTab:
+    db $00, $90, 79, $FF, 0, 0, 0     ; tiles 0-79
+    db $05, $95, 47, $08, $88, 31, $FF ; tiles 80-127, 128-159
+    db $0A, $8A, 79, $FF               ; tiles 160-239
+
 ; ---------------------------------------------------------------- VBlank: copy, flip, turn
 VBlankISR:
     push af
@@ -812,24 +843,33 @@ VBlankISR:
     ld a, BUF_BANK
     ldh [rSVBK], a
     ld a, [wPend]
-    dec a                       ; chunk k = 0..2 of 1280 bytes
+    dec a                       ; chunk k = 0..2 of 1280 bytes: DmaTab + 7k
     ld b, a
     add a
     add a
-    add b
-    ld b, a                     ; k * 5 pages
+    add a
+    sub b
+    add LOW(DmaTab)
+    ld l, a
+    adc HIGH(DmaTab)
+    sub l
+    ld h, a
+.dma:
     ld a, [wPendBuf]
-    add b
+    add [hl]
+    inc hl
     ldh [rHDMA1], a
     xor a
     ldh [rHDMA2], a
-    ld a, b
-    add $80
+    ld a, [hl+]
     ldh [rHDMA3], a
     xor a
     ldh [rHDMA4], a
-    ld a, 79                    ; 80 blocks of 16 bytes
+    ld a, [hl+]
     ldh [rHDMA5], a
+    ld a, [hl]
+    inc a
+    jr nz, .dma
     ld a, c
     ldh [rSVBK], a
     ld a, [wPend]
@@ -907,6 +947,23 @@ VBlankISR:
     sub b
     ld [wLat], a
 .turn:
+    ld a, [wWDma]               ; the sprites, if they changed and there is time left
+    and a
+    jr z, .nooam
+    ldh a, [rLY]
+    sub 144
+    cp 8
+    jr nc, .nooam
+    xor a
+    ld [wWDma], a
+    ldh a, [rSVBK]
+    ld c, a
+    ld a, WBANK
+    ldh [rSVBK], a
+    call hOamDma
+    ld a, c
+    ldh [rSVBK], a
+.nooam:
     call ReadPad
     ld b, a
     ld a, [wPadPrev]            ; Select (newly pressed) toggles timewarp
@@ -927,6 +984,8 @@ VBlankISR:
 .nostart:
     ld a, b
     ld [wPadPrev], a
+    call WeaponStep
+    ld a, [wPadPrev]
     bit 0, a                    ; A held: Left/Right strafe instead
     jr nz, .scx
     ld de, TURN60
@@ -2810,7 +2869,7 @@ HudAttrs:
     ld c, 6
 .row:
     ld b, 20
-    ld a, 1
+    ld a, $81                   ; palette 1, over sprites
 .a: ld [hl+], a
     dec b
     jr nz, .a
@@ -2831,7 +2890,7 @@ HudAttrs:
     inc de
     ld hl, $9C00
     add hl, bc
-    ld [hl], $09                ; palette 1, tile bank 1
+    ld [hl], $89                ; palette 1, tile bank 1, over sprites
     jr .lab
 
 ; HUD labels: window map offset (row * 32 + column), tile in bank 1
@@ -2870,6 +2929,8 @@ DoubleSpeed:
     stop
     ret
 
+INCLUDE "weapon.asm"
+
 MACRO RGB
     dw (\1 >> 3) | ((\2 >> 3) << 5) | ((\3 >> 3) << 10)
 ENDM
@@ -2879,14 +2940,11 @@ Palettes:
     RGB 168, 136, 96
     RGB 236, 214, 172
     RGB 12, 8, 8
-    RGB 64, 24, 16
+    RGB 12, 8, 8                ; the HUD's background (colour 1, so it hides sprites)
     RGB 150, 40, 24
     RGB 240, 196, 72
 
-INCLUDE "fogbudget.inc"
 
-Font:
-    INCBIN "font.bin"
 SinTab:
     INCBIN "sin.bin"
 
@@ -2901,3 +2959,10 @@ SECTION "map", ROMX[$4000], BANK[MAPBANK]
     INCBIN "map.bin"
 SECTION "collision", ROMX[$4000], BANK[COLBANK]
     INCBIN "col.bin"
+SECTION "assets", ROMX[$4000], BANK[ASSETBANK]
+Font:
+    INCBIN "font.bin"
+WeaponTiles:
+    INCBIN "weapon.bin"
+WeaponTilesEnd:
+INCLUDE "fogbudget.inc"
