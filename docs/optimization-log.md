@@ -79,6 +79,7 @@ For example, the first SM83 renderer (4116b82) and the per-piece cuts (66e7102) 
 | (this PR) | `DrawThings` run setup | Negated `Mul6` table, run counter in D, slot page in HRAM: about 11 cycles less per run, `DrawThings` −5.5 % and the total −0.4 % on the `cyclecheck` views (bit-exact). Too small to show in the survey, not rerun |
 | (this PR) | `DrawThings` close up | A magnified sprite draws the columns of a strip byte that share a texel column and clip window in one pass (`MergeCols`), and a run below the window ends the column: a zombie at 24–32 units −44 to −50 %, the 12 worst-things poses 126.6 k → 84.2 k mean, `DrawThings` −7.4 % and the total −0.5 % on the `cyclecheck` views (bit-exact). Survey not rerun |
 | (this PR) | **feature** | Moving floors: E1M1's closet (line 308, W1) and lift (line 195, WR). The renderer reads their floors from RAM, the lines next to them are passable only at some heights, and the walk-over lines start them. `cyclecheck` +0.05 %, ROM0 260 bytes smaller (door code moved to the assets bank) |
+| (this PR) | **feature** | A monster straddling a portal is listed in the chains of the cells it reaches (`Relist`, up to 3 more), so it is clipped by the union of their windows as a fixed thing is, not cut off at a doorway (§5.4). About 1.5 k M-cycles a step; bit-exact; ROM0 about 120 bytes smaller (`Pickups` moved to the sprite bank) |
 
 **0. First survey** (9c90d27). The baseline: depth-first portal traversal, as in PR #5. Heavy views walk the same cells many times: 94 cell visits for 32 distinct cells.
 

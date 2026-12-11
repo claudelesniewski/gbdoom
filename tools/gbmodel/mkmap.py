@@ -18,7 +18,8 @@ Collision bank (col.bin), for player movement:
   $4000 cells, 4 bytes: piece count, door slot + 1 of the cell's sector (0: none), record pointer (2)
   $4400 records, 12 bytes: ax(2) ay(2) dx(2) dy(2) T(2) nbr flags
         blocking lines (walls, steps over STEP, gaps under HEIGHT): T = RADIUS * |b - a|,
-        flags 0. Passable portals (crossing one moves the player into cell nbr):
+        flags 0, nbr $FF for a wall, else the cell beyond (read only by the game's Relist).
+        Passable portals (crossing one moves the player into cell nbr):
         T = NEAR * |b - a|, flags bit 0 set, bits 1-2 the unit step that moves a point
         away from the line into the cell (0 +x, 1 -x, 2 +y, 3 -y): the view is rendered
         from at least NEAR units inside the cell, as projection breaks down on the line.
@@ -199,10 +200,11 @@ def build_col(W, doors=()):
         for p in ps:
             ax, ay, bx, by = W.vx[p.va], W.vy[p.va], W.vx[p.vb], W.vy[p.vb]
             L = math.hypot(bx - ax, by - ay)
-            T, nbr, flags = min(round(RADIUS * L), 0xFFFF), 0, 0
+            T, nbr, flags = min(round(RADIUS * L), 0xFFFF), 0xFF, 0
             rng = pass_range(W, sec, p)
             dr = None
             if p.kind == 1:
+                nbr = p.nbr if p.nbr >= 0 else 0xFF   # (also for portals that block: Relist)
                 B = W.sectors[p.back]
                 if rng is not None and rng[0] <= rng[1]:
                     dr = (mk[sec if sec in mk else p.back], *rng)
@@ -242,7 +244,7 @@ def build_col(W, doors=()):
         for r in recs:
             rom[ptr - 0x4000:ptr - 0x4000 + 12] = r
             ptr += 12
-    assert ptr <= 0x8000, hex(ptr)
+    assert ptr <= 0x7800, hex(ptr)                # the game's code from $7800 (Relist)
     return bytes(rom), dyn
 
 

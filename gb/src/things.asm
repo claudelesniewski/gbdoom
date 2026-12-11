@@ -17,8 +17,12 @@ DEF STHINGS   EQU $4400         ; things, 16 bytes: x y floor sprite lightrow fa
 DEF SSPRITES  EQU $4C00         ; sprites, 8 bytes: tw th lo to(2) ctab(2) kind
 DEF THBANK    EQU 4             ; WRAMX bank of the things' RAM copy, where they can move
 DEF wThings   EQU $D000
-DEF wMovHead  EQU $D800         ; (THBANK) per cell: first mover in it, $FF none
-DEF wMovNext  EQU $D900         ; (THBANK) per thing: next mover in the same cell
+DEF wMovHead  EQU $D800         ; (THBANK) per cell: first node of its chain of movers, $FF none
+DEF wMovNext  EQU $D900         ; (THBANK) per node: the next node in the same chain. A node is
+                                ; a thing id (the mover in its own cell's chain), or $80 + m
+                                ; + 32 k (k = 0..2): mover wMovers[m] in its k-th other cell
+DEF wXCell    EQU $DA80         ; (THBANK) per node $80..$DF: its cell + 1, 0 not linked
+DEF wTNode    EQU $B1EB         ; ThingsInCell: the chain node
 DEF wNMov     EQU $B1C6         ; movers: things that have left their place. They are drawn
 DEF wMovers   EQU $B1C7         ; from their cell's chain, not the ROM lists (32 at most)
 DEF NMOVMAX   EQU 32
@@ -157,122 +161,6 @@ ThingsBegin:
     jr nz, .m
     ret
 
-; Pick up the things listed for the player's cell that the player touches (centres
-; within 31 units on both axes) and that can be picked up. Counts bonuses in wItems.
-; The game passes the player's real position (its render position may be a predicted one).
-IF DEF(wPosX)
-DEF PICK_X EQU wPosX + 1
-DEF PICK_Y EQU wPosY + 1
-ELSE
-DEF PICK_X EQU hPX
-DEF PICK_Y EQU hPY
-ENDC
-Pickups::
-    ldh a, [hCell]
-    ld l, a
-    ld h, 0
-    add hl, hl
-    ld a, SPRBANK
-    ld [rROMB0], a
-    ld a, h
-    add HIGH(SCELLTAB)
-    ld h, a
-    ld a, [hl+]
-    ld h, [hl]
-    ld l, a
-    or h
-    ret z
-    ld a, [hl+]
-    ld c, a
-.next:
-    ld a, [hl+]
-    push hl
-    push bc
-    ld e, a
-    ld d, HIGH(wThGone)
-    ld a, [de]
-    and a
-    jr nz, .skip
-    ld l, e
-    ld h, 0
-    add hl, hl
-    add hl, hl
-    add hl, hl
-    add hl, hl
-    ld bc, wThings
-    add hl, bc
-    ld a, THBANK
-    ldh [rSVBK], a
-    ld a, [hl+]                 ; |x - px| <= 31
-    ld c, a
-    ld a, [hl+]
-    ld b, a
-    call .near
-    jr nc, .skip
-    ld a, [hl+]
-    ld c, a
-    ld a, [hl+]
-    ld b, a
-    push hl
-    ld hl, PICK_Y
-    call .near2
-    pop hl
-    jr nc, .skip
-    inc l
-    inc l
-    ld a, [hl]                  ; sprite -> kind
-    ld [wPickS], a
-    add a
-    add a
-    add a
-    add 7
-    ld l, a
-    ld h, HIGH(SSPRITES)
-    ld a, [hl]
-    bit 0, a
-    jr z, .skip
-    ld b, a
-    ld a, 1
-    ld [de], a                  ; gone
-    ld a, [wPickS]              ; for the game: the sprite + 1
-    inc a
-    ld [wPicked], a
-    bit 1, b
-    jr z, .skip
-    ld hl, wItems
-    inc [hl]
-.skip:
-    pop bc
-    pop hl
-    dec c
-    jr nz, .next
-    ld a, 1
-    ldh [rSVBK], a
-    ret
-.near:                          ; BC = coordinate; carry if |BC - [PICK_X]| <= 31. Keeps HL, DE.
-    push hl
-    ld hl, PICK_X
-    call .near2
-    pop hl
-    ret
-.near2:                         ; ... against [HL]
-    ld a, c
-    sub [hl]
-    ld c, a
-    inc l
-    ld a, b
-    sbc [hl]
-    ld b, a
-    ld a, c
-    add 31
-    ld c, a
-    ld a, b
-    adc 0
-    ret nz                      ; carry clear
-    ld a, c
-    cp 63
-    ret
-
 ; A = cell being entered, with window [hXL, hXR) in wClip. Keeps DE. Maps SPRBANK and others.
 ThingsInCell:
     push de
@@ -342,6 +230,15 @@ ThingsInCell:
     ld a, c
     cp $FF
     jr z, .cdone
+    ld [wTNode], a
+    bit 7, a
+    jr z, .own
+    and $1F                     ; a node in another cell: the mover's id
+    add LOW(wMovers)
+    ld l, a
+    ld h, HIGH(wMovers)
+    ld a, [hl]
+.own:
     ld [wTI], a
     ld e, a
     ld d, HIGH(wThSlot)
@@ -354,7 +251,7 @@ ThingsInCell:
 .mhave:
     cp NVIS
     call c, MergeClip
-    ld a, [wTI]
+    ld a, [wTNode]
     ld l, a
     ld h, HIGH(wMovNext)
     jr .chain
@@ -1436,3 +1333,119 @@ MergeCols:
     cpl
     ldh [hShadeC], a
     jr .next
+
+SECTION "pickups", ROMX, BANK[SPRBANK]
+; Pick up the things listed for the player's cell that the player touches (centres
+; within 31 units on both axes) and that can be picked up. Counts bonuses in wItems.
+; The game passes the player's real position (its render position may be a predicted one).
+; In SPRBANK: the caller maps it.
+IF DEF(wPosX)
+DEF PICK_X EQU wPosX + 1
+DEF PICK_Y EQU wPosY + 1
+ELSE
+DEF PICK_X EQU hPX
+DEF PICK_Y EQU hPY
+ENDC
+Pickups::
+    ldh a, [hCell]
+    ld l, a
+    ld h, 0
+    add hl, hl
+    ld a, h
+    add HIGH(SCELLTAB)
+    ld h, a
+    ld a, [hl+]
+    ld h, [hl]
+    ld l, a
+    or h
+    ret z
+    ld a, [hl+]
+    ld c, a
+.next:
+    ld a, [hl+]
+    push hl
+    push bc
+    ld e, a
+    ld d, HIGH(wThGone)
+    ld a, [de]
+    and a
+    jr nz, .skip
+    ld l, e
+    ld h, 0
+    add hl, hl
+    add hl, hl
+    add hl, hl
+    add hl, hl
+    ld bc, wThings
+    add hl, bc
+    ld a, THBANK
+    ldh [rSVBK], a
+    ld a, [hl+]                 ; |x - px| <= 31
+    ld c, a
+    ld a, [hl+]
+    ld b, a
+    call .near
+    jr nc, .skip
+    ld a, [hl+]
+    ld c, a
+    ld a, [hl+]
+    ld b, a
+    push hl
+    ld hl, PICK_Y
+    call .near2
+    pop hl
+    jr nc, .skip
+    inc l
+    inc l
+    ld a, [hl]                  ; sprite -> kind
+    ld [wPickS], a
+    add a
+    add a
+    add a
+    add 7
+    ld l, a
+    ld h, HIGH(SSPRITES)
+    ld a, [hl]
+    bit 0, a
+    jr z, .skip
+    ld b, a
+    ld a, 1
+    ld [de], a                  ; gone
+    ld a, [wPickS]              ; for the game: the sprite + 1
+    inc a
+    ld [wPicked], a
+    bit 1, b
+    jr z, .skip
+    ld hl, wItems
+    inc [hl]
+.skip:
+    pop bc
+    pop hl
+    dec c
+    jr nz, .next
+    ld a, 1
+    ldh [rSVBK], a
+    ret
+.near:                          ; BC = coordinate; carry if |BC - [PICK_X]| <= 31. Keeps HL, DE.
+    push hl
+    ld hl, PICK_X
+    call .near2
+    pop hl
+    ret
+.near2:                         ; ... against [HL]
+    ld a, c
+    sub [hl]
+    ld c, a
+    inc l
+    ld a, b
+    sbc [hl]
+    ld b, a
+    ld a, c
+    add 31
+    ld c, a
+    ld a, b
+    adc 0
+    ret nz                      ; carry clear
+    ld a, c
+    cp 63
+    ret

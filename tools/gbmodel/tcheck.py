@@ -3,8 +3,9 @@ DrawThings) and compare the 2bpp strips pixel for pixel with the model.
 usage: tcheck.py ROM SYM TABLES CELLS THINGS.BIN SAMPLES.csv N [near]
 "near": instead of the samples' views, look at each thing from 60-400 units away.
 Environment GBHALF=1: 40-column mode. GBMOVE=1: in each view, move some things near the
-viewer up to 128 units, so they are drawn from their new cells' chains of movers.
-Each view also sets the moving floors (lifts) to random heights in their ranges."""
+viewer up to 128 units, so they are drawn from the chains of movers of their new cells and
+of the cells they reach (gbrender.mover_cells). Each view also sets the moving floors
+(lifts) to random heights in their ranges."""
 import csv
 import math
 import os
@@ -14,7 +15,7 @@ import sys
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "gbasm"))
 from sm83 import SM83, load_sym                                    # noqa: E402
-from gbrender import Tables, World, Renderer, Things, colour_image  # noqa: E402
+from gbrender import Tables, World, Renderer, Things, colour_image, mover_cells  # noqa: E402
 from mkmap import movers, ram_init                                  # noqa: E402
 
 STRIPS = 0xD000
@@ -31,14 +32,15 @@ def strips_image(cpu):
     return img
 
 
-def move_things(cpu, sym, th, W, orig, rng, vx, vy):
+def move_things(cpu, sym, th, W, col, orig, rng, vx, vy):
     """Put the things back, then move up to 8 near (vx, vy) to random places nearby, in the
-    model and in the GB's RAM (wThings, wMovHead, wMovNext, wMovers, wNMov)."""
+    model and in the GB's RAM (wThings, wMovHead, wMovNext, wMovers, wNMov). Each is linked
+    into its cell's chain and those of the cells it reaches (mover_cells), as Relist does."""
     for i, (x, y) in enumerate(orig):
         th.things[i][0], th.things[i][1] = x, y
     near = [i for i, (x, y) in enumerate(orig) if (x or y) and abs(x - vx) + abs(y - vy) < 700]
     rng.shuffle(near)
-    moved, chains = [], {}
+    moved, chains, nodes = [], {}, {}
     for i in near[:8]:
         x, y = orig[i]
         nx, ny = x + rng.randint(-128, 128), y + rng.randint(-128, 128)
@@ -46,8 +48,11 @@ def move_things(cpu, sym, th, W, orig, rng, vx, vy):
         if c < 0:
             continue
         th.things[i][0], th.things[i][1] = nx, ny
+        m = len(moved)
         moved.append(i)
-        chains.setdefault(c, []).insert(0, i)            # linked in at the head
+        for k, cc in enumerate([c] + mover_cells(col, c, nx, ny)):
+            chains.setdefault(cc, []).insert(0, i)       # linked in at the head
+            nodes.setdefault(cc, []).insert(0, i if k == 0 else 0x80 + m + 32 * (k - 1))
     th.moved, th.chains = frozenset(moved), chains
     bank = cpu.wram_bank
     cpu.wram_bank = 4
@@ -56,7 +61,7 @@ def move_things(cpu, sym, th, W, orig, rng, vx, vy):
         cpu.wr16(0xD002 + 16 * i, th.things[i][1] & 0xFFFF)
     for c in range(256):
         cpu.wr(0xD800 + c, 0xFF)
-    for c, ids in chains.items():
+    for c, ids in nodes.items():
         cpu.wr(0xD800 + c, ids[0])
         for a, b in zip(ids, ids[1:] + [0xFF]):
             cpu.wr(0xD900 + a, b)
@@ -141,6 +146,7 @@ def main():
     cpu = setup_cpu(rom, sym, sys.argv[4], W)
     bad, cyc, nvis = 0, [], []
     orig = [t[:2] for t in R.things.things]
+    col = open(os.path.join(os.path.dirname(sys.argv[5]), "col.bin"), "rb").read()
     rng_m, rng_f, mv = random.Random(5), random.Random(7), movers(W)
     for i, (x, y, ang) in enumerate(views):
         cell = W.locate(x, y)
@@ -149,7 +155,7 @@ def main():
         random_floors(cpu, W, rng_f, mv)
         set_view(cpu, sym, x, y, ang, cell, R.half)
         if os.environ.get("GBMOVE") == "1":
-            move_things(cpu, sym, R.things, W, orig, rng_m, x, y)
+            move_things(cpu, sym, R.things, W, col, orig, rng_m, x, y)
         f = R.render(x, y, ang, cell)
         cimg = colour_image(f.image(R.half))
         R.things.draw(cimg)
