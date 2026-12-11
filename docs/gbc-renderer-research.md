@@ -810,8 +810,10 @@ The map shows the current renderer. Each table gives the first survey (depth-fir
 
 | Facing | E | NE | N | NW | W | SW | S | SE |
 |---|---|---|---|---|---|---|---|---|
-| median fps | 10.2 → 11.7 | 12.2 → 13.1 | 15.0 → 16.4 | 11.2 → 12.4 | 9.4 → 11.5 | 12.4 → 13.4 | 14.7 → 15.9 | 12.2 → 13.1 |
+| median fps | 10.2 → 11.6 | 12.2 → 13.1 | 15.0 → 16.4 | 11.2 → 12.4 | 9.4 → 11.6 | 12.4 → 13.3 | 14.7 → 16.1 | 12.2 → 13.0 |
 | p10 fps | 4.4 → 6.3 | 4.9 → 6.9 | 6.5 → 7.4 | 4.5 → 5.8 | 3.9 → 5.6 | 4.2 → 5.8 | 6.1 → 7.3 | 4.7 → 6.0 |
+
+Round 5 (cheaper sprite drawing, `DrawThings` close up and run setup) leaves these figures within 0.1 fps: things are a small share of most poses. Its gain is in the things' own tail. Against a survey of the same poses before it, `DrawThings` falls from 10.3 k to 8.9 k M-cycles on average and from 164 k to 110 k at worst.
 
 The four rounds help the heavy tail most: p1 rises by 50 % and the worst pose by 63 %, the median by 10 %. The best/worst facing ratio at a position falls from 3.6× to 2.7× (max 8.7× → 5.4×).
 
