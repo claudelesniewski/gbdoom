@@ -11,10 +11,12 @@
 ;
 ; Timewarp: turning is read and applied 60 times a second in the VBlank handler. Until the
 ; next rendered frame arrives, the last one is shifted sideways with SCX by the angle turned
-; since it was rendered (about 102 BAM per pixel at the centre), revealing black at the edge.
+; since it was rendered (about 124 BAM per pixel), revealing black at the edge.
 ; Each frame is rendered at the angle predicted for when it will be shown (the turn held
 ; now, continued for the last frame's snapshot-to-display latency), so a steady turn
-; needs almost no shift. Walking is predicted the same way: the frame is rendered from where
+; needs almost no shift. On release, the frames in flight are shifted back. (Coasting the
+; turn on to the predicted angle, as walking does, made aiming overshoot by up to 20 degrees.)
+; Walking is predicted the same way: the frame is rendered from where
 ; the player will be when it is shown (Predict), while the game keeps the real position.
 ;
 ; Screen: BG map rows 6-17 = 160x96 view (tile index = strip*12 + row), shown with SCY = 48;
@@ -40,7 +42,7 @@ DEF WALK    EQU 9               ; map units per tick
 DEF RUN     EQU 18
 DEF LCDC_BASE EQU LCDCF_ON | LCDCF_BGON | LCDCF_BG8000 | LCDCF_WINON | LCDCF_WIN9C00
 DEF TURN60  EQU 341             ; BAM per VBlank (TURN * 32 / 60)
-DEF TWMAX   EQU 2458            ; largest timewarp shift: 24 pixels
+DEF TWMAX   EQU 3968            ; largest timewarp shift: 32 pixels
 DEF T_BORDER EQU 240            ; HUD tiles, bank 0
 DEF T_SPACE  EQU 241
 DEF T_ZERO   EQU 242
@@ -871,7 +873,9 @@ VBlankISR:
     ld a, [wLiveAng + 1]
     adc d
     ld [wLiveAng + 1], a
-.scx:                           ; SCX = (shown - live) / 102.4, at most 24 pixels
+.scx:                           ; SCX = (shown - live) / 124, at most 32 pixels. A view column
+                                ; turns by 130 BAM per pixel at the centre and 261 at the edges
+                                ; (FOCAL 80 px); 124 fits the middle half of the view best
     xor a
     ld h, a
     ld a, [wTW]
@@ -904,15 +908,24 @@ VBlankISR:
     bit 7, a
     jr z, .mul
     ld hl, -TWMAX
-.mul:
+.mul:                           ; SCX = (d + d/32 + 64) / 128 = d / 124, rounded
     ld d, h
     ld e, l
-    add hl, hl
-    add hl, hl
+    REPT 5
+    sra d
+    rr e
+    ENDR
     add hl, de
-    sra h
+    ld de, 64                   ; round to the nearest pixel
+    add hl, de
+    ld a, l
+    rla
+    ld a, h
+    rla
+    jr .set2
 .set:
     ld a, h
+.set2:
     ldh [rSCX], a
 .out:
     pop hl

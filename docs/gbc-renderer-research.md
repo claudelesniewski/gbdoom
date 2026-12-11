@@ -190,6 +190,11 @@ almost exactly a horizontal shift — which the `SCX` register does for free. So
 was rendered. Render a small guard band (8–16 px per side) so newly revealed edge columns are
 valid. Turning — the motion the eye judges most harshly — would then respond at 60 Hz.
 
+*As built:* there is no guard band; the revealed edge is black. Each frame is rendered at the angle the turn will have reached when it is shown, so a steady turn needs only the shift built up while the frame is on screen. Two details matter:
+
+* **The shift's scale.** A view column turns by 130 BAM per pixel at the centre (focal length 80 px) and 261 at the edges. A single `SCX` value cannot match both. It was 102.4 BAM per pixel, the average over the screen, which made the centre move 27 % too far between frames and jump back by that much at each new frame: 3–5 px in heavy views. It is now 124, the best fit over the middle half of the view. With the angles logged per VBlank in PyBoy, the centre's error is now at most 0.8 px, against 5 px before. The edges still jump by up to about 40 % of the shift, which no uniform scroll can avoid.
+* **Release.** The frames already rendered when the button is let go overshoot by the predicted lead, which was up to about 20 px of shift back. Coasting the turn on to the predicted angle, as walking does (§5.3), removed that shift but made aiming overshoot by up to 12 VBlanks of turn (about 22°) in heavy views, so it was dropped: the frames in flight are shifted back instead, which the centre-true scale now does to within a pixel.
+
 ### ★ 3.7 Fog culling (DOOM's light diminishing, weaponised)
 With 4–7 shades, distant walls are black anyway. Stop portal recursion beyond the distance where
 everything quantises to black. That caps the worst case in large open areas and looks like DOOM.
@@ -920,22 +925,22 @@ Closing the gap to the §5.2 targets now depends on the heavy-tail work: fog, dy
 4. ~~**A better fog test.**~~ ~~Test the segment distance, not the infinite line, and test it at internal portals too.~~ Done (`FogFar`): a portal's nearest point is the foot of the perpendicular if it falls between the ends (the ends' `cos(θ − φ)` differ in sign), otherwise its nearer end. Bit-exact; see the fog table in §5.5. The game's governor now steps down to 512 and 384 units as well.
 5. ~~**Cheaper range setup.**~~ Done for narrow ranges (§5.3, *Narrow ranges*): `RenderView` −4.7 % on the heaviest poses.
 6. ~~**Fog backdrop.**~~ Done (§3.7): a fogged portal shows a flat wall in the far room's colours, not black.
+7. ~~**Turning jump-back.**~~ Done (§3.6): the timewarp shift had the wrong scale for the centre of the view.
 
 **Open, in priority order** (re-prioritised 11 Dec 2026):
 
-1. **Turning jump-back.** A frame is rendered at the angle the turn will have reached when it is shown, assuming the button stays held (up to 12 VBlanks ahead, about 40 px). On release, the frames in flight overshoot. Timewarp shifts them back only up to 24 px, so the rest shows as a jump-back. The same happens in reverse when a turn starts. Fix as for walking: coast the turn on release to the angle already predicted, and make the shift cover the whole lead.
-2. **Fog budget before rendering.** A per-(cell, octant) table of fog distances, so the governor sets the fog for a heavy view before rendering it instead of a frame late. That would remove most fog pops, and the slow frame that triggers them.
-3. **Near/far split.** Re-render only the near cells every frame. Reuse the far part from an older full render: reproject its per-column span lists, which carry depth, so each column gets its own correct parallax.
+1. **Fog budget before rendering.** A per-(cell, octant) table of fog distances, so the governor sets the fog for a heavy view before rendering it instead of a frame late. That would remove most fog pops, and the slow frame that triggers them.
+2. **Near/far split.** Re-render only the near cells every frame. Reuse the far part from an older full render: reproject its per-column span lists, which carry depth, so each column gets its own correct parallax.
    Refresh the far part every few frames, so its traversal cost is spread out, and fill uncovered gaps from neighbouring spans. Prototype in the model first: how much is near, and how bad the reprojection error is.
-4. **Smaller setup and traversal cuts.** Cache log|h| of the front sector's floor and ceiling per cell visit (about 80 cycles a range). A faster `GetVertex`/`VertexAngle`. Raster skipping of unchanged strips.
-5. **Timewarp for walking (experiment).**
+3. **Smaller setup and traversal cuts.** Cache log|h| of the front sector's floor and ceiling per cell visit (about 80 cycles a range). A faster `GetVertex`/`VertexAngle`. Raster skipping of unchanged strips.
+4. **Timewarp for walking (experiment).**
    * Vertical zoom about the horizon, at whole-pixel precision: change `SCY` at the few scanlines where the source row steps (LYC interrupts).
    * Horizontal zoom by rewriting the BG map so that tile columns repeat or drop out, 8 px at a time.
    * Flat shading should hide repeated tiles inside walls. The artefacts are at wall edges and at the pop when the true frame arrives.
-6. **Dynamic resolution** (40 columns in heavy views, about 15 % on a median view by the cost model), interlaced columns, distance LOD.
-7. **Game:** monsters that wake, walk and shoot; a weapon on OAM sprites with bob; the lift; sound; CGB hues; procedural wall textures; a cycle-count regression check in CI.
-8. **Prune or merge cells.** Cells are cut from sector outlines (§5.7). What is left is real geometry, so pruning would have to drop cells that are actually seen. Low priority.
-9. **Low priority:** fair baselines for the optimisation log, and the view nudge at narrow corners (both in `optimization-log.md`).
+5. **Dynamic resolution** (40 columns in heavy views, about 15 % on a median view by the cost model), interlaced columns, distance LOD.
+6. **Game:** monsters that wake, walk and shoot; a weapon on OAM sprites with bob; the lift; sound; CGB hues; procedural wall textures; a cycle-count regression check in CI.
+7. **Prune or merge cells.** Cells are cut from sector outlines (§5.7). What is left is real geometry, so pruning would have to drop cells that are actually seen. Low priority.
+8. **Low priority:** fair baselines for the optimisation log, and the view nudge at narrow corners (both in `optimization-log.md`).
 
 **History:**
 1. ~~Obtain `DOOM1.WAD`.~~ Done. Place it at `wad/DOOM1.WAD` (git-ignored).
