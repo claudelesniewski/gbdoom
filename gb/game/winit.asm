@@ -2,6 +2,9 @@
 
 ; Startup, with the LCD off and VRAM bank 0 and ASSETBANK mapped: tiles, palettes, HRAM routine.
 WeaponInit:
+    xor a                       ; no secrets found yet (cartridge RAM is on)
+    ld [wSecFound], a
+    ld [wSecrets], a
     ld a, $80                   ; sound on (combat.asm, Sfx): full volume, both sides
     ldh [$FF26], a
     ld a, $77
