@@ -2757,7 +2757,7 @@ SECTION "map", ROMX[$4000], BANK[MAPBANK]
 SECTION "collision", ROMX[$4000], BANK[COLBANK]
     INCBIN "col.bin"
 SECTION "assets", ROMX[$4000], BANK[ASSETBANK]
-CellInfo:                       ; per cell: floor(2) lightrow pad, for things that move
+CellInfo:                       ; per cell: floor(2) lightrow damage (mkthings.py)
     INCBIN "cellinfo.bin"
 Font:
     INCBIN "font.bin"

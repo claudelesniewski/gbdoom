@@ -37,15 +37,9 @@ ENDM
 ; In the main loop before RestCheck: the shot, waking, the monsters' timers, the player's
 ; death.
 Combat:
-    ld a, [wPicked]             ; something picked up (Pickups): its sound and effect
-    and a
-    jr z, .np
-    ld a, SFX_ITEM
-    call Sfx
     ld a, ASSETBANK
     ld [rROMB0], a
-    call PickEffect
-.np:
+    call CombatFar              ; pickups' effects, damaging floors (combatfar.asm)
     ld a, [wShot]
     and a
     jr z, .noshot
