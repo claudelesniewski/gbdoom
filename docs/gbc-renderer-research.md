@@ -486,6 +486,13 @@ Three cuts brought `DoPiece` down by about 5 % in total:
 
 The per-piece code is now close to minimal. Big further gains need fewer pieces examined, not cheaper ones (see the next steps).
 
+**Narrow ranges.** Range setup costs about 2,000 cycles a range, whatever its width, and a third of the ranges in heavy views are one column wide (18 % in random views). Two cuts:
+
+* A range one column wide needs only each edge's start. It skips the last column's angle, `LogCos` and every edge step, and its wall shade reuses the first column's log sine (the middle column is the first).
+* The 8.8 fast column loop saves about 19 cycles per edge per column. Qualifying for it costs about 360: the last column's angle, the largest log height and the edge copies. Ranges up to `SLOWW` (6) columns wide now always take the 16.8 loop.
+
+A one-column range now costs 1,205 cycles instead of 2,012. On the 30 heaviest poses `RenderView` falls by 4.7 % (380.6 k → 362.6 k); on 200 random poses by 2.3 %. The output is unchanged: the model needs no change, and `rcheck.py` and `tcheck.py` still give 0 differing views.
+
 **Game loop.** The renderer writes tiles to SRAM at `$A000`. Four VBlank-time GDMAs of 1280 bytes then copy them into the hidden VRAM bank, and LCDC bit 3 flips the BG map.
 The HUD lives in the window layer, so a flip never touches it. A 32 Hz timer drives movement, so speed does not depend on frame rate (every tick is moved, in steps of at most 3 ticks).
 
@@ -663,28 +670,29 @@ python3 tools/gbmodel/tcheck.py build/rtest.gbc build/rtest.sym build/tables bui
 ### 5.5 Frame rate by pose
 
 How much does the frame rate depend on where you stand and which way you face? `tools/gbmodel/posesurvey.py` measures it on the ROM.
-It renders every walkable point of a 64-unit grid over E1M1 (1121 positions) at 8 facings, in the cycle-counting simulator.
+It renders every point of a 64-unit grid over E1M1 where the player can stand (994 positions) at 8 facings, in the cycle-counting simulator.
+A point counts if its cell is tall enough and the game's collision test accepts it. Before round 4, the survey also took 1016 poses inside walls or within the player's radius of one, which often see almost nothing; the tables below compare on standable poses only.
 Each render is `RenderView`, `RasterFrame` and `DrawThings`, with doors open, things in place and no fog.
 fps here is 2²¹ / (those cycles + 15 k for the game), capped at the 19.9 fps of the 3-VBlank copy.
 
 ![fps by position: mean over facings, and the worst facing with its direction](img/gbc-pose-fps.png)
 
-The map shows the current renderer. Each table gives the first survey (depth-first traversal, BSP cells) → the current one (queued traversal, visible-arc walk, outline cells). `optimization-log.md` has every round's CDF.
+The map shows the current renderer. Each table gives the first survey (depth-first traversal, BSP cells) → the current one (queued traversal, visible-arc walk, outline cells, cheaper narrow ranges), both on the standable poses. `optimization-log.md` has every round's CDF.
 
 | | median | p10 | p1 | worst |
 |---|---|---|---|---|
-| all poses (8944 → 8968) | 13.0 → 14.2 | 4.7 → 6.1 | 3.0 → 4.4 | 1.7 → 3.0 |
-| worst facing at each position | 5.1 → 6.5 | 3.2 → 4.6 | | |
+| all poses (7936 → 7952) | 12.2 → 13.4 | 4.6 → 6.2 | 3.0 → 4.5 | 1.9 → 3.1 |
+| worst facing at each position | 5.0 → 6.5 | 3.2 → 4.7 | | |
 | best facing at each position | 19.9 (capped) | | | |
 
 | Facing | E | NE | N | NW | W | SW | S | SE |
 |---|---|---|---|---|---|---|---|---|
-| median fps | 10.9 → 12.1 | 12.8 → 13.6 | 15.7 → 17.0 | 12.2 → 13.2 | 10.4 → 12.3 | 13.5 → 14.3 | 15.8 → 17.2 | 12.8 → 13.4 |
-| p10 fps | 4.4 → 6.2 | 4.9 → 6.9 | 6.5 → 7.5 | 4.5 → 5.7 | 4.0 → 5.5 | 4.3 → 5.7 | 6.1 → 7.3 | 4.7 → 5.9 |
+| median fps | 10.2 → 11.7 | 12.2 → 13.1 | 15.0 → 16.4 | 11.2 → 12.4 | 9.4 → 11.5 | 12.4 → 13.4 | 14.7 → 15.9 | 12.2 → 13.1 |
+| p10 fps | 4.4 → 6.3 | 4.9 → 6.9 | 6.5 → 7.4 | 4.5 → 5.8 | 3.9 → 5.6 | 4.2 → 5.8 | 6.1 → 7.3 | 4.7 → 6.0 |
 
-The three rounds help the heavy tail most: p1 rises by 47 % and the worst pose by 76 %, the median by 9 %. The best/worst facing ratio at a position falls from 3.5× to 2.8× (max 11.5× → 5.7×).
+The four rounds help the heavy tail most: p1 rises by 50 % and the worst pose by 63 %, the median by 10 %. The best/worst facing ratio at a position falls from 3.6× to 2.7× (max 8.7× → 5.4×).
 
-* **Facing matters more than position.** At a typical position the best facing renders 2.8× faster than the worst (p90 4.1×, max 5.7×; first survey 3.5×, 5.9×, 11.5×).
+* **Facing matters more than position.** At a typical position the best facing renders 2.7× faster than the worst (p90 4.0×, max 5.4×; first survey 3.6×, 6.0×, 8.7×).
   Nearly every position has a facing at the 19.9 fps cap, usually into a nearby wall, and one below 6 fps.
 * **The slow facings run along the map's long east–west axis.** Looking east or west down the chain of rooms through the central hall sees the most cells and portals.
   North and south look into nearby walls and run about 50 % faster.

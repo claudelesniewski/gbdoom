@@ -1,10 +1,13 @@
 """Frame cost by pose: render a grid of E1M1 positions x 8 facings on build/rtest.gbc in the
 cycle-counting simulator (RenderView + RasterFrame + DrawThings, doors open, things in place)
-and write one CSV row per pose.
+and write one CSV row per pose. Only positions where the player can stand are surveyed: the
+cell is tall enough, and the game's collision test (TryMove, with col.bin from the THINGS.BIN
+folder, doors open) accepts the point.
 usage: posesurvey.py ROM SYM TABLES CELLS THINGS.BIN OUT.csv [STEP] [FOG] [WORKERS]"""
 import csv
 import multiprocessing as mp
 import os
+import struct
 import sys
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "gbasm"))
@@ -13,7 +16,47 @@ from gbrender import Tables, World       # noqa: E402
 from mkmap import door_slots             # noqa: E402
 
 ANGLES = 8
+RADIUS = 16                                   # the player's collision radius (game.asm)
 G = {}
+
+
+def standable(col, cell, x, y):
+    """TryMove's test for a move to (x, y) from cell, doors open (tools/gbgame/movecheck.py):
+    follow crossed portals (the one whose extent holds the point, else the first), then
+    reject points beyond a blocking line or within RADIUS of one."""
+    def recs(c):
+        n, _, ptr = struct.unpack_from("<BBH", col, 4 * c)
+        return [struct.unpack_from("<hhhhHBB", col, ptr - 0x4000 + 12 * i) for i in range(n)]
+
+    def within(ax, ay, dx, dy):
+        t, d = (x - ax, dx) if abs(dx) >= abs(dy) else (y - ay, dy)
+        if d < 0:
+            t, d = -t, -d
+        return 0 <= t <= d
+
+    for _ in range(8):
+        rs = recs(cell)
+        crossed = [(ax, ay, dx, dy, nbr) for ax, ay, dx, dy, T, nbr, f in rs
+                   if f & 1 and dx * (y - ay) - dy * (x - ax) > 0]
+        if crossed:
+            cell = next((n for ax, ay, dx, dy, n in crossed if within(ax, ay, dx, dy)), crossed[0][4])
+            continue
+        for ax, ay, dx, dy, T, nbr, f in rs:
+            if f & 1:
+                continue
+            cross = dx * (y - ay) - dy * (x - ax)
+            if cross > 0:
+                return False
+            if cross + T > 0:
+                if not f & 0x18:
+                    return False
+                t, d = (y - ay, dy) if f & 8 else (x - ax, dx)
+                if d < 0:
+                    t, d = -t, -d
+                if -RADIUS < t < d + RADIUS:
+                    return False
+        return True
+    return False
 
 
 def init(args):
@@ -48,11 +91,12 @@ def measure(pose):
 
 
 def main():
-    rom, symf, tables, cells, _things, out = sys.argv[1:7]
+    rom, symf, tables, cells, things, out = sys.argv[1:7]
     step = int(sys.argv[7]) if len(sys.argv) > 7 else 64
     fog = int(sys.argv[8]) if len(sys.argv) > 8 else 0
     workers = int(sys.argv[9]) if len(sys.argv) > 9 else os.cpu_count()
     W = World(cells)
+    col = open(os.path.join(os.path.dirname(things), "col.bin"), "rb").read()
     xs = [W.vx[i] for i in range(len(W.vx))]
     ys = [W.vy[i] for i in range(len(W.vy))]
     poses = []
@@ -63,6 +107,8 @@ def main():
                 continue
             fl, ce = W.sectors[W.cells[c][0]][:2]
             if ce - fl < 56:                      # player does not fit
+                continue
+            if not standable(col, c, gx, gy):     # in a wall or within RADIUS of one
                 continue
             poses += [(gx, gy, a) for a in range(ANGLES)]
     print(f"{len(poses) // ANGLES} positions x {ANGLES} facings", flush=True)
