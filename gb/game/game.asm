@@ -40,7 +40,7 @@ DEF COLBANK EQU 50
 DEF TURN    EQU 640             ; BAM per tick (32 ticks per second)
 DEF WALK    EQU 9               ; map units per tick
 DEF RUN     EQU 18
-DEF LCDC_BASE EQU LCDCF_ON | LCDCF_BGON | LCDCF_BG8000 | LCDCF_WINON | LCDCF_WIN9C00
+DEF LCDC_BASE EQU LCDCF_ON | LCDCF_BGON | LCDCF_WINON | LCDCF_WIN9C00   ; BG tiles at $8800-$97FF
 DEF TURN60  EQU 341             ; BAM per VBlank (TURN * 32 / 60)
 DEF TWMAX   EQU 3968            ; largest timewarp shift: 32 pixels
 DEF T_BORDER EQU 240            ; HUD tiles, bank 0
@@ -785,6 +785,15 @@ FogTab:                         ; log2(distance) * 2048, biased by $8000
     dw $FFFF, $8000 + 21678, $8000 + 20480, $8000 + 19630   ; off, 1536, 1024, 768
     dw $8000 + 18432, $8000 + 17582, $8000 + 17582          ; 512, 384, 384 in 40 columns
 
+; The view's tiles 0..239, in the $8800 addressing the BG uses: tiles 0-127 at $9000-$97FF,
+; 128-239 at $8800-$8EFF (240-255 at $8F00 are the HUD's). $8000-$87FF is left to sprites.
+; Per chunk of 1280 bytes: transfers of (source page offset, destination page, blocks - 1),
+; then $FF.
+DmaTab:
+    db $00, $90, 79, $FF, 0, 0, 0     ; tiles 0-79
+    db $05, $95, 47, $08, $88, 31, $FF ; tiles 80-127, 128-159
+    db $0A, $8A, 79, $FF               ; tiles 160-239
+
 ; ---------------------------------------------------------------- VBlank: copy, flip, turn
 VBlankISR:
     push af
@@ -812,24 +821,33 @@ VBlankISR:
     ld a, BUF_BANK
     ldh [rSVBK], a
     ld a, [wPend]
-    dec a                       ; chunk k = 0..2 of 1280 bytes
+    dec a                       ; chunk k = 0..2 of 1280 bytes: DmaTab + 7k
     ld b, a
     add a
     add a
-    add b
-    ld b, a                     ; k * 5 pages
+    add a
+    sub b
+    add LOW(DmaTab)
+    ld l, a
+    adc HIGH(DmaTab)
+    sub l
+    ld h, a
+.dma:
     ld a, [wPendBuf]
-    add b
+    add [hl]
+    inc hl
     ldh [rHDMA1], a
     xor a
     ldh [rHDMA2], a
-    ld a, b
-    add $80
+    ld a, [hl+]
     ldh [rHDMA3], a
     xor a
     ldh [rHDMA4], a
-    ld a, 79                    ; 80 blocks of 16 bytes
+    ld a, [hl+]
     ldh [rHDMA5], a
+    ld a, [hl]
+    inc a
+    jr nz, .dma
     ld a, c
     ldh [rSVBK], a
     ld a, [wPend]
