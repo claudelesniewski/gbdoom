@@ -1279,16 +1279,12 @@ ThRun:                          ; HL = run: first texel row, end texel row, colo
     ld h, [hl]
     ld l, a                     ; HL = end of the row writer
     ld b, HIGH(Mul6)
-    ld a, [bc]
-    inc c
-    ld d, a
-    ld a, l
-    sub d
+    ld a, [bc]                  ; HL += -6 * rows (INC C keeps the carry)
+    add l
     ld l, a
+    inc c
     ld a, [bc]
-    ld d, a
-    ld a, h
-    sbc d
+    adc h
     ld h, a
     push hl                     ; entry point, taken by the RET below
     ld l, e
@@ -1329,9 +1325,9 @@ StripOff:                       ; strip q -> q * 192 - 2 * YBIAS
 FOR Q, 20
     dw (Q * 192 - 2 * YBIAS) & $FFFF
 ENDR
-Mul6:                           ; [2n] = 6n: bytes of row writer code for n rows
+Mul6:                           ; [2n] = -6n: minus the bytes of row writer code for n rows
 FOR N, NROWS + 1
-    dw 6 * N
+    dw (-6 * N) & $FFFF
 ENDR
 
 BlkEnd:
