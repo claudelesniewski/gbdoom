@@ -110,6 +110,10 @@ while i < len(path) and frames < 60 * 900:
     last = (x, y)
     if m[0xB036] == 0 and m[0xB070] | m[0xB071] << 8:
         break
+for _ in range(120):                     # at the switch: the next frame sees it
+    if m[0xB036] == 0:
+        break
+    tick()
 hold(None)
 done = m[0xB036] == 0
 n = len(flips)
