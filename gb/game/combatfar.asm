@@ -1,0 +1,164 @@
+; In the assets bank (ASSETBANK), included at the end of game.asm. Uses only ROM0
+; routines that do not change the ROM bank.
+
+; The shot. Slots of the last render: wNVis of them, wOrder back to front.
+Hitscan:
+    xor a
+    ld [wShot], a
+    ldh a, [rSCX]               ; the screen centre is frame pixel 80 + SCX (signed)
+    sra a
+    add 40 - 2
+    ld [wHitC], a
+    ld a, [wNVis]
+    and a
+    ret z
+    ld c, a
+.slot:
+    dec c
+    ld a, c
+    add LOW(wOrder)
+    ld l, a
+    ld h, HIGH(wOrder)
+    ld a, [hl]
+    add HIGH(wThSlot) + 1
+    ld d, a                     ; D = the slot's page
+    ld e, P_ID
+    ld a, [de]
+    ld [wHitId], a
+    call ThingRec
+    ld a, THBANK
+    ldh [rSVBK], a
+    ld a, l
+    add T_HP
+    ld l, a
+    ld a, [hl]
+    ld b, a
+    ld a, 1
+    ldh [rSVBK], a
+    ld a, b
+    and a
+    jr z, .miss                 ; not a monster, or dying
+    ld e, P_X0                  ; columns max(X0, c)..min(X1, c + 4)
+    ld a, [de]
+    ld b, a
+    ld a, [wHitC]
+    cp b
+    jr c, .x0
+    ld b, a
+.x0:
+    inc e
+    ld a, [de]
+    ld h, a
+    ld a, [wHitC]
+    add 4
+    cp h
+    jr c, .x1
+    ld a, h
+.x1:
+    ld h, a                     ; H = end column
+.col:
+    ld a, b
+    cp h
+    jr nc, .miss
+    bit 7, a
+    jr nz, .nextc
+    add a
+    ld e, a
+    ld a, [de]                  ; t
+    inc e
+    ld l, a
+    ld a, [de]                  ; b
+    cp l
+    jr nc, .hit                 ; open
+.nextc:
+    inc b
+    jr .col
+.miss:
+    ld a, c
+    and a
+    jr nz, .slot
+    ret
+.hit:
+    ld a, [wHitId]
+    ; fall through
+
+; Thing A takes a pistol bullet: 5, 10 or 15 points, pain or death.
+Damage:
+    call ThingRec
+    ld a, THBANK
+    ldh [rSVBK], a
+    call Rand
+    and 3
+    add LOW(DmgTab)
+    ld e, a
+    ld a, 0
+    adc HIGH(DmgTab)
+    ld d, a
+    ld a, [de]
+    ld b, a
+    ld a, l
+    add T_HP
+    ld l, a
+    ld a, [hl]
+    sub b
+    jr z, .die
+    jr c, .die
+    ld [hl], a
+    call Rand                   ; pain?
+    inc l
+    inc l                       ; T_PAIN
+    cp [hl]
+    jr nc, .out
+    inc l                       ; T_STATE
+    ld a, [hl]
+    ld [hl], TS_PAIN
+    inc l
+    ld [hl], PAINT
+    and a
+    jr nz, .spr                 ; already in pain: the timer restarts
+    jr .act
+.die:
+    xor a
+    ld [hl+], a                 ; T_HP = 0
+    inc l
+    inc l
+    ld a, [hl]                  ; T_STATE: was it in pain?
+    ld [hl], TS_DYING
+    inc l
+    ld [hl], DYINGT
+    and a
+    jr nz, .spr
+.act:
+    ld a, [wActN]
+    inc a
+    ld [wActN], a
+.spr:                           ; the hit sprite
+    ld a, l
+    and $F0
+    ld e, a
+    or T_EXTRA
+    ld l, a
+    ld b, [hl]
+    ld a, e
+    or T_SPR
+    ld l, a
+    ld [hl], b
+    ld a, 1
+    ld [wThChg], a
+    ld a, e                     ; pain or death: its sound
+    or T_HP
+    ld l, a
+    ld a, [hl]
+    and a
+    ld a, SFX_PAIN
+    jr nz, .snd
+    ld a, SFX_DIE
+.snd:
+    call Sfx
+.out:
+    ld a, 1
+    ldh [rSVBK], a
+    ret
+
+DmgTab:
+    db 5, 10, 15, 10

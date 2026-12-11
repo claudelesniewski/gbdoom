@@ -2195,6 +2195,8 @@ UpdateDoors:
     jr nz, .steps
 .open:
     ld [hl], 1
+    ld a, SFX_DOOR
+    call Sfx
 .steps:
     xor a
     ld [wBump], a
@@ -3035,3 +3037,4 @@ CompleteRows:
     INCBIN "complete.bin"
 
 INCLUDE "winit.asm"
+INCLUDE "combatfar.asm"
