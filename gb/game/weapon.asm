@@ -261,20 +261,6 @@ WeaponStep:
     ret
 
 .sin:                           ; A = phase index (0..319): round(amp * sin) in pixels, signed
-    ld e, a
-    ld a, [wWAmp]
-    cp WAMPMAX
-    ld a, e
-    jr nz, .mul
-    ld hl, BobTab               ; full amplitude: from the table
-    add l
-    ld l, a
-    adc h
-    sub l
-    ld h, a
-    ld a, [hl]
-    ret
-.mul:
     ld l, a
     ld h, 0
     add hl, hl
@@ -323,9 +309,6 @@ WeaponStep:
     cpl
     inc a
     ret
-
-BobTab:                         ; round(8 sin(2 pi i / 256)), i = 0..319
-    INCBIN "bob.bin"
 
 WDur:                           ; VBlanks per state
     db 0, 7, 10, 7, 8
