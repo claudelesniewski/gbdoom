@@ -1,7 +1,7 @@
 ; GB DOOM: walk around E1M1, rendered live on a Game Boy Color.
 ;
 ; Controls: Up/Down move, Left/Right turn, A + Left/Right strafe, hold B to run,
-; Select toggles timewarp.
+; Select toggles timewarp, Start the fog, B + Select the music.
 ;
 ; Each frame: read the pad, move the player (with collision against the map's convex cells),
 ; RenderView (cell/portal traversal into per-column span lists), RasterFrame (span lists ->
@@ -40,6 +40,9 @@ DEF COLBANK EQU 50
 DEF ASSETBANK EQU 52            ; font, weapon tiles, fog budget table
 DEF WBANK   EQU 6               ; WRAMX bank of the OAM shadow
 DEF WOAM    EQU $D000           ; OAM shadow (160 bytes), copied by OAM DMA each VBlank
+DEF MUSBANK EQU 5               ; WRAMX bank of the music driver and song (music.asm)
+DEF wMusic  EQU $CEB0           ; (wMisc) music: switch to MUSBANK, step, switch back
+DEF wSfxId  EQU $CEBE           ; the last sound effect started, $FF none (read by the music)
 DEF TURN    EQU 640             ; BAM per tick (32 ticks per second)
 DEF WALK    EQU 9               ; map units per tick
 DEF RUN     EQU 18
@@ -1073,6 +1076,7 @@ VBlankISR:
 .set2:
     ldh [rSCX], a
 .out:
+    call wMusic
     pop hl
     pop de
     pop bc
@@ -3049,4 +3053,5 @@ CompleteRows:
     INCBIN "complete.bin"
 
 INCLUDE "winit.asm"
+INCLUDE "music.asm"
 INCLUDE "combatfar.asm"

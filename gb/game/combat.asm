@@ -983,7 +983,9 @@ DEF SFX_SIGHT  EQU 7
 DEF SECRETDOOR EQU 2           ; wBump of the secret door: slot 1, sector 68 (line 247 is marked secret)
 
 ; A = sound. Uses A, C, HL; no stack but the call (the VBlank handler calls it).
+; wSfxId tells the music (music.asm) to hold its drums while a noise effect plays.
 Sfx:
+    ld [wSfxId], a
     ld l, a
     add a
     add l
