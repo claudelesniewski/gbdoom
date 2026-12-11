@@ -951,8 +951,10 @@ Closing the gap to the §5.2 targets now depends on the heavy-tail work: fog, dy
 **Open, in priority order** (re-prioritised 11 Dec 2026):
 
 1. ~~**Fog budget before rendering.**~~ Done (§5.3, *The fog budget table*): frames of 8+ VBlanks on the tour fall from 6.2 % to 3.1 %, and fog changes from 1.57 to 1.29 a second. What is left is mostly views where even the closest fog does not help.
-2. **Near/far split.** Re-render only the near cells every frame. Reuse the far part from an older full render: reproject its per-column span lists, which carry depth, so each column gets its own correct parallax.
-   Refresh the far part every few frames, so its traversal cost is spread out, and fill uncovered gaps from neighbouring spans. Prototype in the model first: how much is near, and how bad the reprojection error is. First number: in views over 200 k cycles, the part within 384 units is a median 58 % of the cost (`fogcost.csv`), so the split gains at most about 1.7× there, before the reprojection cost.
+2. ~~**Near/far split.**~~ Measured and set aside. The idea: re-render only the near cells every frame, and reuse the far part from an older full render by reprojecting its per-column span lists.
+   * **How much is near.** From `fogcost.csv`, the part within 384 units costs a median 58 % (40–95 %) of views over 200 k cycles. So the split can gain at most the fog's own 1.7× there, before the reprojection cost.
+   * **Where the slow frames are.** In the views still over budget at 384 units (479 of the 11 363 samples measured at every level), almost all the cost is near. A profile of 32 of them at fog 384 (mean 253 k cycles): range setup 39 % (`DoPiece`, `MakeEdge`, `Exp24`, `LogSin`, `ColLogSin`, `EdgePtr`), column drawing 31 % (`DrawWall*`, `DrawPortal*`), vertices 8 %, things 7 %.
+   * **Conclusion.** The split would buy the fog's speed with reprojected far rooms instead of a backdrop: a quality gain, not a speed gain. The span lists carry no depth, so it would need a depth per column, a second set of buffers, and gap filling, and it does nothing for the slow frames left. Dynamic resolution (5) and cheaper range setup (3) address those.
 3. **Smaller setup and traversal cuts.** Cache log|h| of the front sector's floor and ceiling per cell visit (about 80 cycles a range). A faster `GetVertex`/`VertexAngle`. Raster skipping of unchanged strips.
 4. **Timewarp for walking (experiment).**
    * Vertical zoom about the horizon, at whole-pixel precision: change `SCY` at the few scanlines where the source row steps (LYC interrupts).
