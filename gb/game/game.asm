@@ -309,6 +309,8 @@ Start:
     ld [wFogBias], a
     ld a, $FF
     ld [wLastPose + 6], a       ; no cell $FF: the first frame is never "the same"
+    ld a, ASSETBANK
+    ld [rROMB0], a
     call InitDoors
     call ThingsInit
     xor a
@@ -1739,12 +1741,21 @@ TryMove::
     ld [wDoorHit], a
     call RecFlags
     bit 0, [hl]
-    jr z, .wall
+    jr z, .wall0
     bit 6, [hl]
     jr z, .wnext                ; an open portal: done in the first pass
+    ld a, [hl]
+    and %00011000
+    jr z, .wnext                ; a sloped dynamic line: its wall is a record of its own
     call DoorShut
     jr z, .wnext
     ld [wDoorHit], a            ; a shut door
+    jr .wall
+.wall0:
+    bit 6, [hl]
+    jr z, .wall
+    call DoorShut               ; the wall of a sloped dynamic line: none while passable
+    jr z, .wnext
 .wall:
     call RecHL
     call Cross
@@ -2062,7 +2073,7 @@ NudgeAt:
     ret
 
 ; HL = record + 11 (flags) of a door portal, COLBANK mapped. NZ if the door is shut, and then
-; A = its slot + 1. Keeps BC, DE, HL.
+; A = its slot + 1 (from $C0: a dynamic line, shut). Keeps BC, DE, HL.
 DoorShut:
     push hl
     push de
@@ -2086,6 +2097,13 @@ DoorShut:
     add LOW(wDoorPass) - 1
     ld l, a
     ld h, HIGH(wDoorPass)
+    bit 7, e
+    jr z, .door
+    ld a, [wCnt]                ; a dynamic line (next to a moving floor): its own pass byte,
+    add e                       ; $C0 + the cell's base + the count left (movers.asm)
+    ld l, a
+    ld h, HIGH(wDynPass)
+.door:
     ld a, [hl]
     and a
     jr nz, .open
@@ -2159,248 +2177,27 @@ TwoDigits:
     ld b, c
     ret
 
-; ---------------------------------------------------------------- doors
-; Doors start closed. Walking into one opens it; it stays open DOORWAIT ticks, then closes,
-; reopening instead if the player would be inside it once it is too low to pass.
-InitDoors:
-    ld hl, DoorTab
-    ld de, wDoorC
-    ld b, NDOORS
-.c: ld a, [hl+]
-    ld [de], a
-    inc de
-    ld a, [hl+]
-    ld [de], a
-    inc de
-    inc hl
-    inc hl
-    dec b
-    jr nz, .c
-    ld hl, wDoorSt
-    ld b, wBump + 1 - wDoorSt
-    xor a
-.z: ld [hl+], a
-    dec b
-    jr nz, .z
-    ret
-
+; ---------------------------------------------------------------- doors and moving floors
+; The code is in ASSETBANK (movers.asm).
 UpdateDoors:
-    ld a, [wBump]               ; a closed or closing door that was walked into opens
-    call BumpDoor
-    xor a
-    ld [wBump], a
-.door:
-    push af
-    call DoorStep
-    pop af
-    inc a
-    cp NDOORS
-    jr nz, .door
-    ret
+    ld a, ASSETBANK
+    ld [rROMB0], a
+    jp DoorsFar
 
-; A = door slot + 1, 0 for none: that door opens if closed or closing.
+; A = door slot + 1, 0 for none: that door opens if closed or closing (monsters' Walk).
 BumpDoor:
-    and a
-    ret z
-    dec a
-    ld [wDSlot], a
-    ld a, LOW(wDoorSt)
-    call DoorVar
-    ld a, [hl]
-    and a
-    jr z, .open
-    cp 3
-    ret nz
-.open:
-    ld [hl], 1
-    ld a, SFX_DOOR
-    jp Sfx
+    ld b, a
+    ld a, ASSETBANK
+    ld [rROMB0], a
+    ld a, b
+    jp BumpDoorFar
 
-; A = door slot: advance its state by wDoorDt ticks; update its passable flag.
-DoorStep:
-    ld [wDSlot], a
-    add a
-    add a
-    ld l, a
-    ld h, 0
-    ld de, DoorTab
-    add hl, de
-    ld a, [hl+]
-    ld [wDShut], a
-    ld a, [hl+]
-    ld [wDShut + 1], a
-    ld a, [hl+]
-    ld [wDOpen], a
-    ld a, [hl]
-    ld [wDOpen + 1], a
-    call DoorCPtr
-    ld a, [hl+]
-    ld e, a
-    ld d, [hl]                  ; DE = ceiling
-    ld a, LOW(wDoorSt)
-    call DoorVar
-    ld a, [hl]
-    dec a
-    jr z, .opening
-    dec a
-    jr z, .open
-    dec a
-    jr z, .closing
-    jp .pass
-.opening:
-    ld a, [wDoorDt]
-    add a
-    add e
-    ld e, a
-    ld a, d
-    adc 0
-    ld d, a
-    ld a, [wDOpen]
-    ld c, a
-    ld a, [wDOpen + 1]
-    ld b, a
-    ld a, e
-    sub c
-    ld a, d
-    sbc b
-    bit 7, a
-    jp nz, .store
-    ld e, c                     ; fully open: wait
-    ld d, b
-    ld [hl], 2
-    ld a, LOW(wDoorTm)
-    call DoorVar
-    ld [hl], DOORWAIT
-    jr .store
-.open:
-    ld a, LOW(wDoorTm)
-    call DoorVar
-    ld a, [wDoorDt]
-    ld b, a
-    ld a, [hl]
-    sub b
-    ld [hl], a
-    jr z, .toclose
-    jr nc, .pass
-.toclose:
-    ld a, LOW(wDoorSt)
-    call DoorVar
-    ld [hl], 3
-    jr .pass
-.closing:
-    ld a, [wDoorDt]
-    add a
-    ld c, a
-    ld a, e
-    sub c
-    ld e, a
-    ld a, d
-    sbc 0
-    ld d, a
-    ld a, [wDShut]
-    ld c, a
-    ld a, [wDShut + 1]
-    ld b, a
-    ld a, e
-    sub c
-    ld a, d
-    sbc b
-    bit 7, a
-    jr z, .above
-    ld e, c
-    ld d, b
-.above:
-    call Passable
-    and a
-    jr nz, .store               ; still passable
-    ld a, LOW(wDoorPass)
-    call DoorVar
-    ld a, [hl]
-    and a
-    jr z, .shutting             ; already too low: the player was clear
-    ld [hl], 0                  ; would become impassable: is the player in the way?
-    push de
-    ld hl, wPosX + 1
-    ld de, wPosY + 1
+; TryAt for code in ASSETBANK: maps it again after. Keeps the carry.
+TryAtFar:
     call TryAt
-    pop de
-    ld a, 0
-    ld [wBump], a
-    jr nc, .shutting
-    ld a, LOW(wDoorSt)          ; yes: open again
-    call DoorVar
-    ld [hl], 1
-    jr .pass
-.shutting:
-    ld a, [wDShut]
-    cp e
-    jr nz, .store
-    ld a, [wDShut + 1]
-    cp d
-    jr nz, .store
-    ld a, LOW(wDoorSt)
-    call DoorVar
-    ld [hl], 0
-.store:
-    call DoorCPtr
-    ld a, e
-    ld [hl+], a
-    ld [hl], d
-.pass:
-    call DoorCPtr
-    ld a, [hl+]
-    ld e, a
-    ld d, [hl]
-    call Passable
-    push af
-    ld a, LOW(wDoorPass)
-    call DoorVar
-    pop af
-    ld [hl], a
+    ld a, ASSETBANK
+    ld [rROMB0], a
     ret
-
-; DE = ceiling of door wDSlot -> A = 1 if the gap under it is at least HEIGHT.
-Passable:
-    ld a, [wDShut]
-    ld c, a
-    ld a, [wDShut + 1]
-    ld b, a
-    ld a, e
-    sub c
-    ld c, a
-    ld a, d
-    sbc b
-    jr nz, .no                  ; negative, or far above (doors are lower than 256)
-    ld a, c
-    cp HEIGHT
-    ld a, 0
-    ret c
-    inc a
-    ret
-.no:
-    xor a
-    ret
-
-; HL = wDoorC entry of door wDSlot
-DoorCPtr:
-    ld a, [wDSlot]
-    add a
-    add LOW(wDoorC)
-    ld l, a
-    ld h, HIGH(wDoorC)
-    ret
-
-; A = low byte of a per-door table in $B0xx -> HL = its entry for door wDSlot. Uses B.
-DoorVar:
-    ld b, a
-    ld a, [wDSlot]
-    add b
-    ld l, a
-    ld h, HIGH(wDoorSt)
-    ret
-
-DoorTab:
-    DOORTAB
 
 ; Map COLBANK; wCnt = pieces of cell wNCell, wRec and HL = its first record.
 CellPieces:
@@ -3055,3 +2852,4 @@ CompleteRows:
 INCLUDE "winit.asm"
 INCLUDE "music.asm"
 INCLUDE "combatfar.asm"
+INCLUDE "movers.asm"
