@@ -11,10 +11,11 @@
 ;
 ; Timewarp: turning is read and applied 60 times a second in the VBlank handler. Until the
 ; next rendered frame arrives, the last one is shifted sideways with SCX by the angle turned
-; since it was rendered (about 102 BAM per pixel at the centre), revealing black at the edge.
+; since it was rendered (about 124 BAM per pixel), revealing black at the edge.
 ; Each frame is rendered at the angle predicted for when it will be shown (the turn held
 ; now, continued for the last frame's snapshot-to-display latency), so a steady turn
-; needs almost no shift. Walking is predicted the same way: the frame is rendered from where
+; needs almost no shift; on release the turn coasts on to the angle last predicted, so
+; the frames in flight need no shift back. Walking is predicted the same way: the frame is rendered from where
 ; the player will be when it is shown (Predict), while the game keeps the real position.
 ;
 ; Screen: BG map rows 6-17 = 160x96 view (tile index = strip*12 + row), shown with SCY = 48;
@@ -40,7 +41,7 @@ DEF WALK    EQU 9               ; map units per tick
 DEF RUN     EQU 18
 DEF LCDC_BASE EQU LCDCF_ON | LCDCF_BGON | LCDCF_BG8000 | LCDCF_WINON | LCDCF_WIN9C00
 DEF TURN60  EQU 341             ; BAM per VBlank (TURN * 32 / 60)
-DEF TWMAX   EQU 2458            ; largest timewarp shift: 24 pixels
+DEF TWMAX   EQU 3968            ; largest timewarp shift: 32 pixels
 DEF T_BORDER EQU 240            ; HUD tiles, bank 0
 DEF T_SPACE  EQU 241
 DEF T_ZERO   EQU 242
@@ -119,6 +120,9 @@ DEF wPredOn   EQU $B077         ; 1 if the render position is a predicted one
 DEF wMoveAx   EQU $B078         ; the move made: 0 both axes, 1 x only, 2 y only
 DEF wFallC    EQU $B079         ; TryMove: neighbour of the first crossed portal, $FF if none
 DEF wPNbr     EQU $B07A         ; TryMove: neighbour of the portal being tested
+DEF wCoastT   EQU $B07B         ; 1: on release, the turn coasts on to wTgtAng
+DEF wTgtAng   EQU $B07C         ; the angle the last turning frame was rendered at
+DEF wCoastSt  EQU $B07E         ; its turn step per VBlank (+-TURN60)
 DEF wStill    EQU $B080         ; 1 at rest: the fog steps out each frame (RestCheck)
 DEF wSame     EQU $B081         ; 1 if this frame's render pose is the last one rendered
 DEF wFogMv    EQU $B082         ; the governor's fog level when the player came to rest
@@ -343,15 +347,28 @@ MainLoop:
     ld a, [wLiveAng + 1]
     ld h, a
     ld a, [wPad]
+    ld b, a
+    ld a, [wCoastT]
+    ld c, a
+    ld a, b
     ei
     ld de, TURN60
     bit 0, a
-    jr nz, .snap                ; strafing
+    jr nz, .still               ; strafing
     bit 5, a
     jr nz, .pred
     ld de, -TURN60
     bit 4, a
+    jr nz, .pred
+.still:
+    ld a, c                     ; coasting after a turn: render where it stops
+    and a
     jr z, .snap
+    ld a, [wTgtAng]
+    ld l, a
+    ld a, [wTgtAng + 1]
+    ld h, a
+    jr .snap
 .pred:
     ld a, [wLat]
     cp 13
@@ -363,6 +380,18 @@ MainLoop:
 .p: add hl, de
     dec a
     jr nz, .p
+    di                          ; on release, the turn coasts on to this frame's angle, so
+    ld a, l                     ; the frames already predicted need no shift back
+    ld [wTgtAng], a
+    ld a, h
+    ld [wTgtAng + 1], a
+    ld a, e
+    ld [wCoastSt], a
+    ld a, d
+    ld [wCoastSt + 1], a
+    ld a, 1
+    ld [wCoastT], a
+    ei
 .snap:
     ld a, l
     ldh [hViewAngle], a
@@ -857,13 +886,67 @@ VBlankISR:
     ld a, b
     ld [wPadPrev], a
     bit 0, a                    ; A held: Left/Right strafe instead
-    jr nz, .scx
+    jr nz, .nocoast
     ld de, TURN60
     bit 5, a
-    jr nz, .add
+    jr nz, .key
     ld de, -TURN60
     bit 4, a
+    jr z, .coast
+.key:                           ; a turn the other way ends any coast
+    ld a, [wCoastSt + 1]
+    xor d
+    bit 7, a
+    jr z, .add
+.nocoast:
+    xor a
+    ld [wCoastT], a
+    jr .scx
+.coast:                         ; released: turn on until the angle last predicted
+    ld a, [wCoastT]
+    and a
     jr z, .scx
+    ld a, [wLiveAng]            ; HL = target - live
+    ld e, a
+    ld a, [wTgtAng]
+    sub e
+    ld l, a
+    ld a, [wLiveAng + 1]
+    ld d, a
+    ld a, [wTgtAng + 1]
+    sbc d
+    ld h, a
+    ld a, [wCoastSt + 1]
+    bit 7, a
+    jr z, .cpos
+    ld a, l                     ; turning right (negative steps): HL = live - target
+    cpl
+    ld l, a
+    ld a, h
+    cpl
+    ld h, a
+    inc hl
+.cpos:                          ; HL = distance left in the direction of the turn
+    bit 7, h
+    jr nz, .nocoast             ; already there (or past)
+    ld a, h
+    cp HIGH(16 * TURN60)
+    jr nc, .nocoast             ; (more than 16 steps: not a lead this loop made)
+    ld a, l
+    sub LOW(TURN60 + 1)
+    ld a, h
+    sbc HIGH(TURN60 + 1)
+    jr nc, .cstep
+    ld a, [wTgtAng]             ; within a step: land on it
+    ld [wLiveAng], a
+    ld a, [wTgtAng + 1]
+    ld [wLiveAng + 1], a
+    jr .nocoast
+.cstep:
+    ld a, [wCoastSt]
+    ld e, a
+    ld a, [wCoastSt + 1]
+    ld d, a
 .add:
     ld a, [wLiveAng]
     add e
@@ -871,7 +954,9 @@ VBlankISR:
     ld a, [wLiveAng + 1]
     adc d
     ld [wLiveAng + 1], a
-.scx:                           ; SCX = (shown - live) / 102.4, at most 24 pixels
+.scx:                           ; SCX = (shown - live) / 124, at most 32 pixels. A view column
+                                ; turns by 130 BAM per pixel at the centre and 261 at the edges
+                                ; (FOCAL 80 px); 124 fits the middle half of the view best
     xor a
     ld h, a
     ld a, [wTW]
@@ -904,15 +989,24 @@ VBlankISR:
     bit 7, a
     jr z, .mul
     ld hl, -TWMAX
-.mul:
+.mul:                           ; SCX = (d + d/32 + 64) / 128 = d / 124, rounded
     ld d, h
     ld e, l
-    add hl, hl
-    add hl, hl
+    REPT 5
+    sra d
+    rr e
+    ENDR
     add hl, de
-    sra h
+    ld de, 64                   ; round to the nearest pixel
+    add hl, de
+    ld a, l
+    rla
+    ld a, h
+    rla
+    jr .set2
 .set:
     ld a, h
+.set2:
     ldh [rSCX], a
 .out:
     pop hl
