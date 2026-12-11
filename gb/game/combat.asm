@@ -702,8 +702,9 @@ Walk:
     call TryAtM
 .go:
     push af
-    ld a, [wBump]               ; a shut door in the way opens, as for the player
-    call BumpDoor
+    ld a, [wBump]               ; a shut door in the way opens, as for the player,
+    cp SECRETDOOR               ; but not the secret door (as in DOOM)
+    call nz, BumpDoor
     pop af
     ld a, [wMvBump]
     ld [wBump], a
@@ -985,6 +986,7 @@ DEF SFX_HURT   EQU 4
 DEF SFX_ITEM   EQU 5
 DEF SFX_DOOR   EQU 6
 DEF SFX_SIGHT  EQU 7
+DEF SECRETDOOR EQU 2           ; wBump of the secret door: slot 1, sector 68 (line 247 is marked secret)
 
 ; A = sound. Uses A, C, HL; no stack but the call (the VBlank handler calls it).
 Sfx:
