@@ -39,10 +39,13 @@ WeaponStep:
     xor a
     ld [wWSt], a
 .ready:
-    ld a, b                     ; A held, neither Left nor Right: fire
+    ld a, b                     ; A held, neither Left nor Right: fire, if a bullet is left
     and %00110001
     cp 1
     jr nz, .bob
+    ld a, [wAmmo]
+    and a
+    jr z, .bob
     ld a, 1
 .enter:
     ld [wWSt], a
