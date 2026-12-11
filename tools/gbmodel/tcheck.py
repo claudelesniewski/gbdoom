@@ -2,7 +2,8 @@
 DrawThings) and compare the 2bpp strips pixel for pixel with the model.
 usage: tcheck.py ROM SYM TABLES CELLS THINGS.BIN SAMPLES.csv N [near]
 "near": instead of the samples' views, look at each thing from 60-400 units away.
-Environment GBHALF=1: 40-column mode."""
+Environment GBHALF=1: 40-column mode. GBMOVE=1: in each view, move some things near the
+viewer up to 128 units, so they are drawn from their new cells' chains of movers."""
 import csv
 import math
 import os
@@ -27,6 +28,41 @@ def strips_image(cpu):
             for px in range(8):
                 img[r][8 * q + px] = ((p0 >> (7 - px)) & 1) | (((p1 >> (7 - px)) & 1) << 1)
     return img
+
+
+def move_things(cpu, sym, th, W, orig, rng, vx, vy):
+    """Put the things back, then move up to 8 near (vx, vy) to random places nearby, in the
+    model and in the GB's RAM (wThings, wMovHead, wMovNext, wMovers, wNMov)."""
+    for i, (x, y) in enumerate(orig):
+        th.things[i][0], th.things[i][1] = x, y
+    near = [i for i, (x, y) in enumerate(orig) if (x or y) and abs(x - vx) + abs(y - vy) < 700]
+    rng.shuffle(near)
+    moved, chains = [], {}
+    for i in near[:8]:
+        x, y = orig[i]
+        nx, ny = x + rng.randint(-128, 128), y + rng.randint(-128, 128)
+        c = W.locate(nx, ny)
+        if c < 0:
+            continue
+        th.things[i][0], th.things[i][1] = nx, ny
+        moved.append(i)
+        chains.setdefault(c, []).insert(0, i)            # linked in at the head
+    th.moved, th.chains = frozenset(moved), chains
+    bank = cpu.wram_bank
+    cpu.wram_bank = 4
+    for i, (x, y) in enumerate(orig):
+        cpu.wr16(0xD000 + 16 * i, th.things[i][0] & 0xFFFF)
+        cpu.wr16(0xD002 + 16 * i, th.things[i][1] & 0xFFFF)
+    for c in range(256):
+        cpu.wr(0xD800 + c, 0xFF)
+    for c, ids in chains.items():
+        cpu.wr(0xD800 + c, ids[0])
+        for a, b in zip(ids, ids[1:] + [0xFF]):
+            cpu.wr(0xD900 + a, b)
+    cpu.wram_bank = bank
+    cpu.wr(0xB1C6, len(moved))
+    for k, i in enumerate(moved):
+        cpu.wr(0xB1C7 + k, i)
 
 
 def main():
@@ -56,6 +92,8 @@ def main():
     cpu.call("ThingsInit")
     cpu.wram_bank = 1
     bad, cyc, nvis = 0, [], []
+    orig = [t[:2] for t in R.things.things]
+    rng_m = random.Random(5)
     for i, (x, y, ang) in enumerate(views):
         cell = W.locate(x, y)
         if cell < 0:
@@ -68,6 +106,8 @@ def main():
         cpu.wr(sym["hCell"], cell)
         cpu.wr16(sym["hFog"], 0x7FFF ^ 0x8000)
         cpu.wr(sym["hHalf"], int(R.half))
+        if os.environ.get("GBMOVE") == "1":
+            move_things(cpu, sym, R.things, W, orig, rng_m, x, y)
         f = R.render(x, y, ang, cell)
         cimg = colour_image(f.image(R.half))
         R.things.draw(cimg)
