@@ -23,6 +23,7 @@ DEF wNMov     EQU $B1C6         ; movers: things that have left their place. The
 DEF wMovers   EQU $B1C7         ; from their cell's chain, not the ROM lists (32 at most)
 DEF NMOVMAX   EQU 32
 DEF wTCell    EQU $B1E7         ; ThingsInCell: the cell
+DEF wMovAcc   EQU $DA00         ; (THBANK) per thing: bit 7 a mover; ticks of walking owed
 DEF NVIS      EQU 14
 DEF LZMIN     EQU 4 * 2048      ; nearer than 16 units: not drawn
 DEF XOFFMAX   EQU 96 * 256      ; centre more than 96 columns off the screen centre: not drawn
@@ -105,6 +106,12 @@ ThingsInit::
     ld [hl+], a
     dec b
     jr nz, .mh
+    ld hl, wMovAcc
+    xor a
+.ma:
+    ld [hl+], a
+    dec b
+    jr nz, .ma
     pop af
     ldh [rSVBK], a
     xor a

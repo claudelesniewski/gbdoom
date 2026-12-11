@@ -736,18 +736,28 @@ The scripted walk drops from 15.8 to 15.3 fps, and the autopilot still finishes 
 
 A hit turns the view's palette red for 10 VBlanks. The HUD's second row now shows health (the X and Y readout is gone; the web page still shows the position). At 0 % the screen goes red and the level restarts.
 * There are no attack frames: the sprite bank is full.
-* There is no walking yet. Moving things between cells' lists is the next step.
 * Costs, from the simulator: `ThingThink` is about 510 cycles per awake monster per frame, 12.8 k with all 25 awake.
 * `autoplay.py` and `tour.py` set `wGod`. `tour.py` completes at 3.92 VBlanks a frame, with 1.9 % of frames at 8+.
 * Start-up code and the level-end screen moved to the assets bank to make room in ROM0.
 
 ![A shotgun guy fires: the red flash, then the health readout](img/gbc-hurt.png)
 
+**Monsters walk.** An awake monster walks toward the player at 2.25 units a tick (DOOM's zombies: 8 units every 4 tics) and stops 96 units away.
+* **Drawing.** A thing that starts to walk becomes a *mover*. `ThingsBegin` marks movers so that the ROM's cell lists skip them, and `ThingsInCell` then walks the cell's chain of movers in RAM (`wMovHead` per cell, `wMovNext` per thing, WRAMX bank 4). The model's `Things` class does the same, and `tcheck.py` with `GBMOVE=1` moves up to 8 things near each view by up to 128 units: 100 views, 0 differ.
+* **Limit.** A mover is listed only in the cell of its centre, while a fixed thing is listed in every cell its sprite's disc touches. So a monster straddling a portal is clipped to the window of its own cell. Up to 32 things can be movers.
+* **Steps.** Each frame, `Think` adds the ticks since the last frame to what each awake monster is owed (up to 10 ticks). `MoveSome` then pays at most 2 monsters, round robin, with the player's `TryMove` started from the monster's cell: the whole step, else each axis alone. A monster that changes cell moves to the new cell's chain and takes its floor height and light from a per-cell table (`cellinfo.bin`, from `mkthings.py`). With many monsters awake, each walks slower than full speed.
+* **Cost.** About 2.6 k cycles per step, 5.2 k a frame (simulator). On the tour, 4.18 VBlanks a frame instead of 3.92, mostly because the monsters now follow the player and stay in view.
+* Monsters do not block the player or each other, and they do not open doors.
+* To make room in ROM0, the weapon's 320-byte bob table is gone: the bob uses the sine table at every amplitude.
+
+![Three zombiemen leave their room and walk up to the player (left to right: 0.5, 2, 4 and 10 s)](img/gbc-walk.png)
+
 Reproduce with:
 
 ```
 python3 tools/gbmodel/tcheck.py build/rtest.gbc build/rtest.sym build/tables build/maps/E1M1.cells build/map/things.bin build/s_doors.csv 300
 python3 tools/gbmodel/tcheck.py build/rtest.gbc build/rtest.sym build/tables build/maps/E1M1.cells build/map/things.bin x 150 near
+GBMOVE=1 python3 tools/gbmodel/tcheck.py build/rtest.gbc build/rtest.sym build/tables build/maps/E1M1.cells build/map/things.bin x 100 near
 ```
 
 ### 5.5 Frame rate by pose
@@ -1023,7 +1033,7 @@ Closing the gap to the §5.2 targets now depends on the heavy-tail work: fog, dy
    * Horizontal zoom by rewriting the BG map, so that tile columns repeat or drop out, moves in 8-pixel steps. At the zoom of one VBlank of walking (a few %), that would be a visible jump of one tile column.
    * One zoom is right for only one depth, so the pop when the true frame arrives stays, only smaller.
 5. ~~**Dynamic resolution.**~~ Done (§3.8): 40 columns as the governor's top level. The whole frame is 15–16 % cheaper. On the tour, frames of 8+ VBlanks fall from 3.1 % to 1.2 %. Interlaced columns and distance LOD were not tried.
-6. **Game:** monsters that walk (the weapon, shooting, and monsters that wake and shoot back are done, §5.4); attack frames (needs room in the sprite bank); the lift; sound; CGB hues; procedural wall textures; a cycle-count regression check in CI.
+6. **Game:** (the weapon, shooting, monsters that wake, shoot back and walk are done, §5.4) monsters that block the player; attack frames (needs room in the sprite bank); the lift; sound; CGB hues; procedural wall textures; a cycle-count regression check in CI.
 7. **Prune or merge cells.** Cells are cut from sector outlines (§5.7). What is left is real geometry, so pruning would have to drop cells that are actually seen. Low priority.
 8. **Low priority:** fair baselines for the optimisation log, and the view nudge at narrow corners (both in `optimization-log.md`).
 

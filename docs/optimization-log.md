@@ -65,7 +65,8 @@ For example, the first SM83 renderer (4116b82) and the per-piece cuts (66e7102) 
 | cbe6822 | optimisation (governor only) | Dynamic resolution: 40 columns as the governor's top level, bit-exact. Whole frame −15 to −16 %; on `tour.py`, frames of 8+ VBlanks 3.1 % → 1.2 %. The survey runs at 80 columns |
 | 3e703b4 | **feature** | The pistol on OAM sprites: bob, fire, muzzle flash (§5.4). About 400 M-cycles a VBlank in the VBlank handler while walking (1.2 %). Renderer unchanged, not in the survey |
 | e8d3917 | **feature** | Shooting: hitscan from the last render's visible things, damage, pain and death frames (§5.4). Two sprites per monster type added; renderer unchanged |
-| (this PR) | **feature** | Monsters wake, face the player and shoot; health on the HUD, red flash, restart at 0 % (§5.4). `ThingThink` about 510 cycles per awake monster per frame |
+| 0ffcdbf | **feature** | Monsters wake, face the player and shoot; health on the HUD, red flash, restart at 0 % (§5.4). `ThingThink` about 510 cycles per awake monster per frame |
+| (this PR) | **feature** | Monsters walk toward the player: movers leave the ROM cell lists for per-cell chains in RAM (bit-exact in the model), two steps a frame with `TryMove`, about 5.2 k cycles (§5.4). Tour 3.92 → 4.18 VBlanks a frame, as the monsters now stay in view |
 
 **0. First survey** (9c90d27). The baseline: depth-first portal traversal, as in PR #5. Heavy views walk the same cells many times: 94 cell visits for 32 distinct cells.
 
