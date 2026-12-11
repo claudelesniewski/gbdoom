@@ -1132,7 +1132,7 @@ DrawThings::
 ; A = slot: draw it, clipped by its window.
 DrawSlot:
     add HIGH(wThSlot) + 1
-    ld [wDPg], a
+    ldh [hShadeF], a            ; slot page (hShadeF is free during DrawThings)
     ld h, a
     ld l, P_SPR
     ld a, [hl]
@@ -1174,7 +1174,7 @@ ThCol:
     ret nc
     add a
     ld l, a
-    ld a, [wDPg]
+    ldh a, [hShadeF]            ; slot page
     ld h, a
     ld a, [hl+]                 ; t
     ldh [hYC], a
@@ -1251,7 +1251,7 @@ ThRun:                          ; HL = run: first texel row, end texel row, colo
     add a
     add P_BLK
     ld b, a
-    ld a, [wDPg]
+    ldh a, [hShadeF]            ; slot page
     ld h, a
     ld l, e
     ld e, [hl]                  ; rows[j0]
