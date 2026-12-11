@@ -730,6 +730,19 @@ The scripted walk drops from 15.8 to 15.3 fps, and the autopilot still finishes 
 
 ![Firing at a shotgun guy until it falls](img/gbc-shoot.png)
 
+**Monsters fight back.** A monster wakes when it is seen in a render, or when the pistol fires within 1024 units of it (DOOM wakes them by sound through open sectors). An awake monster:
+* turns to face the player each frame (`VertexAngle` from the player, plus 180°), so it is drawn from the front;
+* fires every 1.5–3.5 s if it was visible in the last render. Seeing it is taken as its line of sight, so a monster behind the player does not fire. Zombiemen fire 1 bullet, shotgun guys 3 pellets, each 3–15 points. DOOM spreads a monster's bullets by up to 22.5°, so the chance of a hit halves with each doubling of distance: 55 % at 128 units, 30 % at 256, 8 % at 1024.
+
+A hit turns the view's palette red for 10 VBlanks. The HUD's second row now shows health (the X and Y readout is gone; the web page still shows the position). At 0 % the screen goes red and the level restarts.
+* There are no attack frames: the sprite bank is full.
+* There is no walking yet. Moving things between cells' lists is the next step.
+* Costs, from the simulator: `ThingThink` is about 510 cycles per awake monster per frame, 12.8 k with all 25 awake.
+* `autoplay.py` and `tour.py` set `wGod`. `tour.py` completes at 3.92 VBlanks a frame, with 1.9 % of frames at 8+.
+* Start-up code and the level-end screen moved to the assets bank to make room in ROM0.
+
+![A shotgun guy fires: the red flash, then the health readout](img/gbc-hurt.png)
+
 Reproduce with:
 
 ```
@@ -1010,7 +1023,7 @@ Closing the gap to the §5.2 targets now depends on the heavy-tail work: fog, dy
    * Horizontal zoom by rewriting the BG map, so that tile columns repeat or drop out, moves in 8-pixel steps. At the zoom of one VBlank of walking (a few %), that would be a visible jump of one tile column.
    * One zoom is right for only one depth, so the pop when the true frame arrives stays, only smaller.
 5. ~~**Dynamic resolution.**~~ Done (§3.8): 40 columns as the governor's top level. The whole frame is 15–16 % cheaper. On the tour, frames of 8+ VBlanks fall from 3.1 % to 1.2 %. Interlaced columns and distance LOD were not tried.
-6. **Game:** monsters that wake, walk and shoot back (the weapon and shooting are done, §5.4); the lift; sound; CGB hues; procedural wall textures; a cycle-count regression check in CI.
+6. **Game:** monsters that walk (the weapon, shooting, and monsters that wake and shoot back are done, §5.4); attack frames (needs room in the sprite bank); the lift; sound; CGB hues; procedural wall textures; a cycle-count regression check in CI.
 7. **Prune or merge cells.** Cells are cut from sector outlines (§5.7). What is left is real geometry, so pruning would have to drop cells that are actually seen. Low priority.
 8. **Low priority:** fair baselines for the optimisation log, and the view nudge at narrow corners (both in `optimization-log.md`).
 
