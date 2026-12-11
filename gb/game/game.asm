@@ -306,6 +306,7 @@ Start:
     ld [wRBuf], a
     xor a
     ld [wFogLv], a
+    ldh [hHalf], a
     dec a
     ldh [hFog], a               ; fog off
     ldh [hFog + 1], a
@@ -557,14 +558,14 @@ LatMeasure:
 ; The correction only moves while it changes the level (not below level 0 or above FOGMAX),
 ; and stays within BIASMIN..BIASMAX, so it carries over from one view cell to the next.
 ; Nothing changes when the pose has not changed (RestCheck below decides that).
-DEF FOGMAX EQU 5
+DEF FOGMAX EQU 6
 DEF FOGRUN EQU 3
 DEF BIASMIN EQU 0
 DEF BIASMAX EQU 3
 FogGovernor:
     ld a, [wFogOn]
     and a
-    jp z, FogSet                ; governor off: A = 0, fog off
+    ret z                       ; governor off (FogPick turned the fog off)
     ld a, [wSame]
     and a
     ret nz                      ; same view as before: no new information
@@ -613,11 +614,12 @@ FogGovernor:
     ret
 
 ; Set the level for this render: FogBudget[view cell, octant] + wFogBias, within 0..FOGMAX.
-; Not while the governor is off or the player is at rest (RestCheck refines the fog then).
+; Fog off while the governor is off; unchanged at rest (RestCheck refines the fog then). The
+; level must not change between RenderView and the raster: hHalf is read by both.
 FogPick:
     ld a, [wFogOn]
     and a
-    ret z
+    jp z, FogSet                ; governor off: A = 0, fog off
     ld a, [wStill]
     and a
     ret nz
@@ -654,9 +656,18 @@ FogPick:
     ld a, FOGMAX
     ; fall through
 
-; A = fog level: wFogLv, hFog
+; A = fog level: wFogLv, hFog, hHalf (the top level is the closest fog in 40-column mode)
 FogSet:
     ld [wFogLv], a
+    cp FOGMAX
+    ld b, 0
+    jr nz, .full
+    inc b
+.full:
+    ld c, a
+    ld a, b
+    ldh [hHalf], a
+    ld a, c
     add a
     ld l, a
     ld h, 0
@@ -772,7 +783,7 @@ RestCheck:
 
 FogTab:                         ; log2(distance) * 2048, biased by $8000
     dw $FFFF, $8000 + 21678, $8000 + 20480, $8000 + 19630   ; off, 1536, 1024, 768
-    dw $8000 + 18432, $8000 + 17582                         ; 512, 384
+    dw $8000 + 18432, $8000 + 17582, $8000 + 17582          ; 512, 384, 384 in 40 columns
 
 ; ---------------------------------------------------------------- VBlank: copy, flip, turn
 VBlankISR:

@@ -1,7 +1,7 @@
 """Run RenderView of build/rtest.gbc in the simulator and compare its span lists with the model.
 usage: rcheck.py ROM SYM TABLES CELLS SAMPLES.csv N [FOG [DOORS]]
 FOG: fog distance in map units (0: off). DOORS "random": each view sets every door to a random
-height between closed and open, else doors are open."""
+height between closed and open, else doors are open. Environment GBHALF=1: 40-column mode."""
 import csv
 import random
 import os
@@ -34,6 +34,7 @@ def main():
     door_open = [W.sectors[s][1] for s in doors]
     rng = random.Random(1)
     R.fog = fog
+    R.half = os.environ.get("GBHALF") == "1"
     rows = list(csv.DictReader(open(sys.argv[5])))[:int(sys.argv[6])]
     cpu = SM83(rom, sym)
     cyc, bad = [], 0
@@ -50,6 +51,7 @@ def main():
         cpu.wr16(sym["hViewAngle"], ang)
         cpu.wr(sym["hCell"], cell)
         cpu.wr16(sym["hFog"], fog ^ 0x8000)
+        cpu.wr(sym["hHalf"], int(R.half))
         for k, s in enumerate(doors):
             h = door_open[k]
             if rand_doors:
