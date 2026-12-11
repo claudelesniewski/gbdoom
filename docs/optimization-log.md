@@ -73,6 +73,7 @@ For example, the first SM83 renderer (4116b82) and the per-piece cuts (66e7102) 
 | (this PR) | **feature** | Health bonuses, stimpacks and medikits heal (§5.4) |
 | (this PR) | tooling | `cyclecheck.py`: a 5-second local cycle-count regression check of 50 fixed views against a stored baseline (§5.4) |
 | (this PR) | **feature** | Monsters open doors (not the secret one) and make a sound when they wake (§5.4) |
+| (this PR) | **feature** | Nukage takes 5 health a second (DOOM's special 7), with the red flash and hurt sound (§5.4) |
 
 **0. First survey** (9c90d27). The baseline: depth-first portal traversal, as in PR #5. Heavy views walk the same cells many times: 94 cell visits for 32 distinct cells.
 
