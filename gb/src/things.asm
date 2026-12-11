@@ -14,7 +14,25 @@ INCLUDE "things.inc"
 DEF SPRBANK   EQU 51
 DEF SCELLTAB  EQU $4000         ; per cell: pointer to its thing list
 DEF STHINGS   EQU $4400         ; things, 16 bytes: x y floor sprite lightrow facing cell
-DEF SSPRITES  EQU $4C00         ; sprites, 8 bytes: tw th lo to(2) ctab(2) kind
+DEF SSPRITES  EQU $4C00         ; sprites (64), 8 bytes: tw th lo to(2) ctab(2) kind
+DEF SPR2BANK  EQU 53            ; sprites of kind bit 3: their runs (MIRROR of SPRBANK)
+
+; A = sprite (0-63): HL = its entry in SSPRITES + \1 (0-7). Uses A.
+MACRO SPRHL
+    rlca
+    rlca
+    rlca
+    ld l, a
+    and 7
+    add HIGH(SSPRITES)
+    ld h, a
+    ld a, l
+    and $F8
+IF \1
+    or \1
+ENDC
+    ld l, a
+ENDM
 DEF THBANK    EQU 4             ; WRAMX bank of the things' RAM copy, where they can move
 DEF wThings   EQU $D000
 DEF wMovHead  EQU $D800         ; (THBANK) per cell: first node of its chain of movers, $FF none
@@ -425,12 +443,7 @@ ProjectThing:
     ld a, b
     ldh [rSVBK], a
     ld a, [wTSpr]
-    add a
-    add a
-    add a
-    add 7
-    ld l, a
-    ld h, HIGH(SSPRITES)
+    SPRHL 7
     ld a, [hl]
     ld [wTKind], a
     call VertexAngle
@@ -467,11 +480,7 @@ ProjectThing:
     ld a, SPRBANK
     ld [rROMB0], a
     ld a, [wTSpr]
-    add a
-    add a
-    add a
-    ld l, a
-    ld h, HIGH(SSPRITES)
+    SPRHL 0
     ld a, [hl+]
     ld [wTTw], a
     ld a, [hl+]
@@ -1034,11 +1043,7 @@ DrawSlot:
     ldh [hShadeF], a            ; slot page (hShadeF is free during DrawThings)
     ld h, a
     ld l, P_SPR
-    ld a, [hl]
-    add a
-    add a
-    add a
-    ld e, a
+    ld e, [hl]
     ld l, P_FLIP
     ld a, [hl]
     ld [wDFlip], a
@@ -1055,8 +1060,8 @@ DrawSlot:
     ld [wDUS], a
     ld a, [hl]
     ld [wDUS + 1], a
-    ld l, e
-    ld h, HIGH(SSPRITES)
+    ld a, e
+    SPRHL 0
     ld a, [hl]
     ld [wDTw], a
     ld a, l
@@ -1064,8 +1069,14 @@ DrawSlot:
     ld l, a
     ld a, [hl+]
     ld [wDCtab], a
-    ld a, [hl]
+    ld a, [hl+]
     ld [wDCtab + 1], a
+    bit 3, [hl]                 ; kind: the bank of its runs (the code and tables there are the
+    ld a, SPRBANK               ; same: MIRROR)
+    jr z, .bank
+    ld a, SPR2BANK
+.bank:
+    ld [rROMB0], a
 ThCol:
     ld a, [wDX]
     ld hl, wDX1
@@ -1241,6 +1252,14 @@ BlkEnd:
 
 SECTION "sprites", ROMX[$4000], BANK[SPRBANK]
     INCBIN "things.bin"
+SprDataEnd:
+
+; The second sprite bank: a copy of this one (code and tables at the same addresses), but
+; for the runs of the sprites of kind bit 3 (mkthings.py), which must end before ours.
+SECTION "sprites2", ROMX[$4E00], BANK[SPR2BANK]
+    INCBIN "things2.bin"
+    ASSERT $4E00 + SIZEOF("sprites2") <= SprDataEnd, "second sprite bank too full"
+    MIRROR SPRBANK, SPR2BANK
 
 ; Unrolled row writers per colour, entered at RowEnd<c> - 6 * rows with HL = first byte,
 ; B = mask of the column's bits, C = its bits. Each bitplane is either cleared (AND) or
@@ -1334,11 +1353,12 @@ MergeCols:
     ldh [hShadeC], a
     jr .next
 
-SECTION "pickups", ROMX, BANK[SPRBANK]
+SECTION "pickups", ROMX, BANK[SPR2BANK]   ; after the second bank's runs, where the first
+                                ; bank has runs of its own (not the mirrored code)
 ; Pick up the things listed for the player's cell that the player touches (centres
 ; within 31 units on both axes) and that can be picked up. Counts bonuses in wItems.
 ; The game passes the player's real position (its render position may be a predicted one).
-; In SPRBANK: the caller maps it.
+; In SPR2BANK, whose tables are SPRBANK's: the caller maps it.
 IF DEF(wPosX)
 DEF PICK_X EQU wPosX + 1
 DEF PICK_Y EQU wPosY + 1
@@ -1399,12 +1419,7 @@ Pickups::
     inc l
     ld a, [hl]                  ; sprite -> kind
     ld [wPickS], a
-    add a
-    add a
-    add a
-    add 7
-    ld l, a
-    ld h, HIGH(SSPRITES)
+    SPRHL 7
     ld a, [hl]
     bit 0, a
     jr z, .skip
@@ -1449,3 +1464,5 @@ Pickups::
     ld a, c
     cp 63
     ret
+PickupsEnd:
+    ASSERT PickupsEnd <= SprDataEnd, "Pickups would overwrite the mirrored code"

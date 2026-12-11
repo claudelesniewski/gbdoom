@@ -425,7 +425,7 @@ MainLoop:
     ld a, h
     ldh [hViewAngle + 1], a
     call UpdatePlayer
-    ld a, SPRBANK
+    ld a, SPR2BANK
     ld [rROMB0], a
     call Pickups
     call UpdateDoors
@@ -2564,6 +2564,8 @@ INCLUDE "relist.asm"
 SECTION "assets", ROMX[$4000], BANK[ASSETBANK]
 CellInfo:                       ; per cell: floor(2) lightrow damage (mkthings.py)
     INCBIN "cellinfo.bin"
+CellMov:                        ; per cell: its moving floor + 1, 0 none (mkthings.py)
+    INCBIN "cellmover.bin"
 Font:
     INCBIN "font.bin"
 WeaponTiles:

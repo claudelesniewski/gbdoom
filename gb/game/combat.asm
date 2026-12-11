@@ -239,7 +239,8 @@ Seen:
     ret
 
 ; Fire at the player: zombiemen 1 bullet, shotgun guys 3 pellets (the ones with pain chance
-; 170), each 3-15 points. DOOM spreads a monster's bullets by up to 22.5 degrees, so the
+; 170), each 3-15 points; imps one fireball of 3-24 (a hit at once, with the bullets' odds:
+; DOOM's fireball flies at 10 units a tic and can be dodged). DOOM spreads a monster's bullets by up to 22.5 degrees, so the
 ; chance of a hit about halves each time the distance doubles (HitTab).
 Attack:
     ld a, SFX_MSHOT
@@ -274,6 +275,12 @@ Attack:
     ld c, 3
 .one:
     ld e, 0                     ; damage
+    FLD T_OWN                   ; an imp: one fireball of 3-24 (DOOM's 3d8), its own table
+    ld a, [hl]
+    cp SPR_TROO
+    ld d, 0                     ; others: BulletTab
+    jr nz, .bul
+    ld d, ImpTab - BulletTab
 .bul:
     call Rand
     ld hl, wThr
@@ -281,6 +288,7 @@ Attack:
     jr nc, .miss
     call Rand
     and 7
+    add d
     add LOW(BulletTab)
     ld l, a
     ld a, 0
@@ -321,6 +329,8 @@ HitTab:                         ; 256ths, by half octave of distance from 32 uni
 
 BulletTab:                      ; (rand % 5 + 1) * 3, near enough
     db 3, 6, 9, 12, 15, 6, 9, 12
+ImpTab:                         ; (rand % 8 + 1) * 3
+    db 3, 6, 9, 12, 15, 18, 21, 24
 
 ; Wake the sleeping monsters seen in the last render.
 WakeSeen:
@@ -746,25 +756,7 @@ Walk:
     call Link
     ld a, ASSETBANK
     ld [rROMB0], a
-    FLD T_CELL
-    ld l, [hl]
-    ld h, 0
-    add hl, hl
-    add hl, hl
-    ld de, CellInfo
-    add hl, de
-    ld a, [hl+]
-    ld b, a
-    ld a, [hl+]
-    ld c, a
-    ld d, [hl]
-    FLD 4
-    ld a, b
-    ld [hl+], a
-    ld a, c
-    ld [hl+], a
-    inc l                       ; (6: the sprite)
-    ld [hl], d                  ; 7: light row
+    call ThingFloor             ; its new cell's floor and light (movers.asm)
 .relist:                        ; and the chains of the cells it reaches
     ld a, [wMvRR]
     jp CallRelist

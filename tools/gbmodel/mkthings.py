@@ -11,12 +11,17 @@ Layout (bank-relative addresses, bank mapped at $4000):
         then for monsters health, first of the 2 extra sprites (hit or dying, dead),
         pain chance (256ths), state, timer (0 here), its own sprite. The game copies this
         table to RAM, where things can move, be hurt and die.
-  $4C00 sprites (32 at most), 8 bytes: texel columns, texel rows, left offset (units), top offset (2,
+  $4C00 sprites (64 at most), 8 bytes: texel columns, texel rows, left offset (units), top offset (2,
         units above the floor), pointer to the column table (2), kind: bit 0 picked up when
         touched, bit 1 counted in the level's items tally, bit 2 rotates: the next 4 sprites
-        are its rotations 2-5 (DOOM's A2A8, A3A7, A4A6, A5; 6-8 are 4-2 mirrored)
-  $4D00 thing lists: count, thing ids; column tables: per texel column a pointer to its
+        are its rotations 2-5 (DOOM's A2A8, A3A7, A4A6, A5; 6-8 are 4-2 mirrored), bit 3 its
+        column table and runs are in the second sprite bank
+  $4E00 thing lists: count, thing ids; column tables: per texel column a pointer to its
         runs: count, then (first texel row, end texel row, colour) per run
+The second sprite bank (things2.bin, from $4E00) holds the column tables and runs of the
+sprites of BANK2. The game's second bank is a copy of the first (MIRROR in things.asm) but for
+those, so the code and tables in it are the same at the same addresses: DrawSlot just maps the
+bank of the sprite it draws. Its data must end before the first bank's does.
 usage: mkthings.py WAD CELLS OUTDIR [PREVIEW.ppm]
 """
 import math
@@ -28,12 +33,12 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "mapcomp"))
 import wad as wadlib                     # noqa: E402
 from gbrender import World               # noqa: E402
 
-CELLTAB, THINGS, SPRITES, DATA = 0x4000, 0x4400, 0x4C00, 0x4D00
+CELLTAB, THINGS, SPRITES, DATA = 0x4000, 0x4400, 0x4C00, 0x4E00
 ROTATIONS = ("A1", "A2A8", "A3A7", "A4A6", "A5")
 
 # doomednum -> sprite lump (first frame); monsters: the lump prefix of their 5 rotations
 SPRITE = {
-    9: "SPOS", 3004: "POSS", 2035: "BAR1A0",
+    9: "SPOS", 3004: "POSS", 3001: "TROO", 2035: "BAR1A0",
     2014: "BON1A0", 2015: "BON2A0", 2011: "STIMA0", 2012: "MEDIA0", 2007: "CLIPA0",
     2008: "SHELA0", 2018: "ARM1A0", 2019: "ARM2A0", 2001: "SHOTA0", 2002: "MGUNA0",
     2003: "LAUNA0", 2046: "BROKA0", 2048: "AMMOA0", 2049: "SBOXA0",
@@ -42,8 +47,11 @@ SPRITE = {
 }
 PICKUP = {2014, 2015, 2011, 2012, 2007, 2008, 2018, 2019, 2001, 2002, 2003, 2046, 2048, 2049}
 COUNTED = {2014, 2015}                   # DOOM's "items" tally: the bonuses
-MONSTER = {"POSS": (20, 200), "SPOS": (30, 170)}   # health, pain chance (256ths), from info.c
-EXTRA = ("H0", "L0")                     # hit (pain, and the start of dying), dead
+MONSTER = {"POSS": (20, 200), "SPOS": (30, 170), "TROO": (60, 200)}   # health, pain chance
+                                         # (256ths), from info.c
+EXTRA = {"POSS": ("H0", "L0"), "SPOS": ("H0", "L0"),   # hit (pain, and the start of dying),
+         "TROO": ("H1", "M0")}                         # dead
+BANK2 = {"TROO"}                         # sprites in the second sprite bank
 GAIN = 1.7                               # luminance -> colour: sprites are dark, lift them
 
 
@@ -120,19 +128,20 @@ def build(w, m, W):
         name = SPRITE[t.type]
         if name not in names:
             kind = (1 if t.type in PICKUP else 0) | (2 if t.type in COUNTED else 0)
+            b2 = 8 if name[:4] in BANK2 else 0
             lumps = [name] if len(name) > 4 else [name + r for r in ROTATIONS]
             if len(lumps) > 1:
                 kind |= 4                        # rotates: the next 4 sprites are rotations 2-5
             for k, lump in enumerate(lumps):
                 names.append(name if k == 0 else lump)
                 px, lo, to = patch(w, lump)
-                sprites.append((quantise(px, pal), lo, to, kind if k == 0 else 0))
+                sprites.append((quantise(px, pal), lo, to, (kind if k == 0 else 0) | b2))
             if name in MONSTER:
                 extra[name] = len(sprites)
-                for f in EXTRA:
+                for f in EXTRA[name]:
                     names.append(name + f)
                     px, lo, to = patch(w, name + f)
-                    sprites.append((quantise(px, pal), lo, to, 0))
+                    sprites.append((quantise(px, pal), lo, to, b2))
         c = W.locate(t.x, t.y)
         if c < 0:                        # on a cell boundary after rounding: nearest cell
             c = next(iter(disc_cells(W, t.x, t.y, 2)), -1)
@@ -143,8 +152,9 @@ def build(w, m, W):
         hp, pain = MONSTER.get(name, (0, 0))
         things.append((t.x, t.y, sec[0], names.index(name), min(max(sec[2], 0), 255) >> 3, c,
                        round(t.angle / 360 * 256) & 0xFF, hp, extra.get(name, 0), pain))
-    assert len(things) <= 128 and len(sprites) <= 32
+    assert len(things) <= 128 and len(sprites) <= 64
     ptr = DATA
+    rom2, ptr2 = bytearray(0x4000), DATA
     lists = {}
     for i, (x, y, _, s, _, c, *_) in enumerate(things):
         tex, lo, to, _ = sprites[s]
@@ -162,19 +172,24 @@ def build(w, m, W):
                          hp, ex, pain, 0, 0, s)
     for s, (tex, lo, to, kind) in enumerate(sprites):
         tw, th = len(tex[0]), len(tex)
-        ctab = ptr
-        ptr += 2 * tw
+        b, p = (rom2, ptr2) if kind & 8 else (rom, ptr)
+        ctab = p
+        p += 2 * tw
         for k in range(tw):
-            struct.pack_into("<H", rom, ctab - 0x4000 + 2 * k, ptr)
+            struct.pack_into("<H", b, ctab - 0x4000 + 2 * k, p)
             rs = runs(tex, k)
-            rom[ptr - 0x4000] = len(rs)
-            ptr += 1
+            b[p - 0x4000] = len(rs)
+            p += 1
             for r in rs:
-                rom[ptr - 0x4000:ptr - 0x4000 + 3] = bytes(r)
-                ptr += 3
+                b[p - 0x4000:p - 0x4000 + 3] = bytes(r)
+                p += 3
+        if kind & 8:
+            ptr2 = p
+        else:
+            ptr = p
         struct.pack_into("<BBBhHB", rom, SPRITES - 0x4000 + 8 * s, tw, th, lo, to, ctab, kind)
-    assert ptr <= 0x8000
-    return bytes(rom), ptr, names, sprites, things, lists
+    assert ptr <= 0x8000 and ptr2 <= ptr, (hex(ptr), hex(ptr2))   # (bank 2 ends first: MIRROR)
+    return bytes(rom), ptr, names, sprites, things, lists, bytes(rom2[DATA - 0x4000:ptr2 - 0x4000])
 
 
 def preview(sprites, path):
@@ -207,9 +222,10 @@ if __name__ == "__main__":
     w = wadlib.Wad(sys.argv[1])
     m = wadlib.Map(w, "E1M1")
     W = World(sys.argv[2])
-    rom, end, names, sprites, things, lists = build(w, m, W)
+    rom, end, names, sprites, things, lists, data2 = build(w, m, W)
     os.makedirs(sys.argv[3], exist_ok=True)
     open(os.path.join(sys.argv[3], "things.bin"), "wb").write(rom[:end - 0x4000])
+    open(os.path.join(sys.argv[3], "things2.bin"), "wb").write(data2)
     info = bytearray(1024)               # per cell: floor(2) lightrow damage, for things that move
     hurt = {5: 10, 7: 5, 16: 20, 4: 20}  # damaging floors: DOOM's points per 32 tics (p_spec.c)
     secrets = sorted(i for i, sc in enumerate(m.sectors) if sc.special == 9)
@@ -222,8 +238,12 @@ if __name__ == "__main__":
         struct.pack_into("<hBB", info, 4 * c, sec[0], min(max(sec[2], 0), 255) >> 3,
                          hurt.get(sp, 0) | bit)
     open(os.path.join(sys.argv[3], "cellinfo.bin"), "wb").write(info)
+    from mkmap import movers             # per cell: its moving floor + 1, 0 none (movers.asm)
+    mv = {mo[0]: k + 1 for k, mo in enumerate(movers(W))}
+    open(os.path.join(sys.argv[3], "cellmover.bin"), "wb").write(
+        bytes(mv.get(cell[0], 0) for cell in W.cells[:256]).ljust(256, b"\0"))
     with open(os.path.join(sys.argv[3], "things.inc"), "w") as f:
-        for t in sorted(PICKUP):                 # pickups' sprite numbers, 255 if not in the level
+        for t in sorted(PICKUP | {3001}):        # pickups' and the imp's sprite numbers (255: none)
             f.write(f"DEF SPR_{SPRITE[t][:4]} EQU {names.index(SPRITE[t]) if SPRITE[t] in names else 255}\n")
         f.write(f"DEF NTHINGS EQU {len(things)}\nDEF NSPRITES EQU {len(sprites)}\n"
                 f"DEF NITEMS EQU {sum(1 for t in things if sprites[t[3]][3] & 2)}\n"
@@ -231,4 +251,4 @@ if __name__ == "__main__":
     if len(sys.argv) > 4:
         preview(sprites, sys.argv[4])
     print(f"{len(things)} things, {len(sprites)} sprites, {sum(map(len, lists.values()))} cell entries "
-          f"in {len(lists)} cells; bank used up to ${end:04X}")
+          f"in {len(lists)} cells; bank used up to ${end:04X}, second bank to ${DATA + len(data2):04X}")
