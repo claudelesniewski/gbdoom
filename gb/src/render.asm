@@ -172,6 +172,22 @@ RenderView::
     CELLADDR
     ld a, [hl]
     SECTADDR
+    ld a, l
+    or 7
+    ld l, a
+    ld a, [hl]                  ; door slot + 1: from 5 on, a moving floor, read from RAM
+    cp 5
+    jr c, .romfloor
+    add a
+    add LOW(wDoorC)
+    ld l, a
+    ld h, HIGH(wDoorC)
+    jr .eye
+.romfloor:
+    ld a, l
+    and $F8
+    ld l, a
+.eye:
     ld a, [hl+]
     add EYE
     ldh [hEye], a
@@ -363,6 +379,7 @@ LoadSector:
     ld a, [hl]                  ; door slot + 1: the ceiling moves, read it from RAM
     and a
     call nz, DoorCeil
+    call c, .floor              ; a moving floor
     ld a, e
     sub c
     ldh [hCH], a
@@ -370,8 +387,18 @@ LoadSector:
     sbc b
     ldh [hCH + 1], a
     ret
+.floor:
+    ld a, [hl+]
+    sub c
+    ldh [hFH], a
+    ld a, [hl]
+    sbc b
+    ldh [hFH + 1], a
+    ret
 
-; A = door slot + 1 -> DE = the door's current ceiling. Keeps BC.
+; A = door slot + 1 -> DE = the door's current ceiling. Keeps BC. For a moving floor
+; (slot + 1 = 5 + 2k: the slots 4 + 2k, 5 + 2k hold its ceiling and floor), carry set and
+; HL = its current floor.
 DoorCeil:
     add a
     add LOW(wDoorC) - 2
@@ -380,6 +407,9 @@ DoorCeil:
     ld a, [hl+]
     ld e, a
     ld d, [hl]
+    inc l
+    ld a, LOW(wDoorC) + 9
+    cp l
     ret
 
 ; Carry if the current portal piece lies wholly beyond the fog distance hFog. Its nearest point
@@ -1640,6 +1670,7 @@ DoPiece:
     ld a, [hl]
     and a
     call nz, DoorCeil
+    call c, .mfloor             ; a moving floor
     ld a, e
     sub c
     ld [wBackC], a
@@ -1816,6 +1847,15 @@ DoPiece:
     ld c, a
     ldh a, [hPNbr]
     jp Enqueue
+
+.mfloor:                        ; HL = the back sector's current floor (DoorCeil)
+    ld a, [hl+]
+    sub c
+    ld [wBackF], a
+    ld a, [hl]
+    sbc b
+    ld [wBackF + 1], a
+    ret
 
 .fogreal:                       ; a wall at the fog distance, in the back sector's colours
     ld a, MAPBANK

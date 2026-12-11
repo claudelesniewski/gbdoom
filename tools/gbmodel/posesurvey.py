@@ -14,7 +14,7 @@ import sys
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "gbasm"))
 from sm83 import SM83, load_sym          # noqa: E402
 from gbrender import Tables, World       # noqa: E402
-from mkmap import door_slots             # noqa: E402
+from mkmap import ram_init                # noqa: E402
 
 ANGLES = 8
 RADIUS = 16                                   # the player's collision radius (game.asm)
@@ -65,8 +65,8 @@ def init(args):
     T, W = Tables(tables), World(cells)
     sym = load_sym(symf)
     cpu = SM83(open(rom, "rb").read(), sym)
-    for k, s in enumerate(door_slots(World(cells, doors=False))):
-        cpu.wr16(0xCEA0 + 2 * k, W.sectors[s][1] & 0xFFFF)
+    for a, v in ram_init(W, World(cells, doors=False)).items():
+        cpu.wr16(a, v & 0xFFFF)
     cpu.call("ThingsInit")
     G.update(cpu=cpu, sym=sym, W=W, fog=(T.log[fog] if fog else 0x7FFF))
 
