@@ -43,6 +43,12 @@ Combat:
     ld a, [wShot]
     and a
     jr z, .noshot
+    ld hl, wAmmo                ; the shot's bullet (WeaponStep fires only with one left)
+    ld a, [hl]
+    and a
+    jr z, .spent
+    dec [hl]
+.spent:
     call Shoot
     call WakeNear
 .noshot:
@@ -309,7 +315,39 @@ Attack:
 PlayerHurt:
     ld a, [wGod]
     and a
-    jr nz, .flash
+    jr nz, PlayerHurtArmour.flash
+PlayerHurtArmour:               ; (no god check) armour takes its share first, as in DOOM's
+    ld a, [wArmT]               ; P_DamageMobj: green 1/3 and blue 1/2 of the damage, floored,
+    and a                       ; while points are left
+    jr z, .health
+    ld c, 0
+    dec a
+    ld a, e
+    jr nz, .half
+.third:                         ; C = E / 3
+    sub 3
+    jr c, .saved
+    inc c
+    jr .third
+.half:
+    srl a
+    ld c, a
+.saved:
+    ld a, [wArmor]
+    sub c
+    jr z, .gone
+    jr nc, .keep
+.gone:
+    ld a, [wArmor]              ; not more than that: it all goes, and the class with it
+    ld c, a
+    xor a
+    ld [wArmT], a
+.keep:
+    ld [wArmor], a
+    ld a, e
+    sub c
+    ld e, a
+.health:
     ld a, [wHealth]
     sub e
     jr nc, .h
@@ -323,6 +361,22 @@ PlayerHurt:
     ld a, 1
     ld [wThChg], a              ; show the health even at rest
     ret
+
+; What the pickups give (combatfar.asm, PickEffect) and when they are taken (things.asm,
+; Pickups: only while the variable is below the last byte), as DOOM's P_TouchSpecialThing:
+; sprite, variable (low byte, in $B0xx), points, most, armour class ($81: green if none), need.
+; Sprites not listed (shells, weapons) are taken and do nothing.
+DEF PICKLEN EQU 6
+PickTab:
+    db SPR_BON1, LOW(wHealth), 1, 200, 0, 255
+    db SPR_STIM, LOW(wHealth), 10, 100, 0, 100
+    db SPR_MEDI, LOW(wHealth), 25, 100, 0, 100
+    db SPR_BON2, LOW(wArmor), 1, 200, $81, 255
+    db SPR_ARM1, LOW(wArmor), 100, 100, 1, 100
+    db SPR_ARM2, LOW(wArmor), 200, 200, 2, 200
+    db SPR_CLIP, LOW(wAmmo), 10, 200, 0, 200
+    db SPR_AMMO, LOW(wAmmo), 50, 200, 0, 200
+    db $FF
 
 HitTab:                         ; 256ths, by half octave of distance from 32 units
     db 230, 230, 217, 175, 140, 105, 75, 52, 37, 26, 18, 13, 9
