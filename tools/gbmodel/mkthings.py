@@ -18,8 +18,8 @@ Layout (bank-relative addresses, bank mapped at $4000):
         column table and runs are in the second sprite bank
   $4E00 thing lists: count, thing ids; column tables: per texel column a pointer to its
         runs: count, then (first texel row, end texel row, colour) per run
-The second sprite bank (things2.bin, from $4E00) holds the column tables and runs of the
-sprites of BANK2. The game's second bank is a copy of the first (MIRROR in things.asm) but for
+The second sprite bank (things2.bin, from $4E00) holds the same thing lists (Pickups reads them
+with that bank mapped), then the column tables and runs of the sprites of BANK2. The game's second bank is a copy of the first (MIRROR in things.asm) but for
 those, so the code and tables in it are the same at the same addresses: DrawSlot just maps the
 bank of the sprite it draws. Its data must end before the first bank's does.
 usage: mkthings.py WAD CELLS OUTDIR [PREVIEW.ppm]
@@ -167,6 +167,8 @@ def build(w, m, W):
         rom[ptr - 0x4000] = len(ids)
         rom[ptr - 0x4000 + 1:ptr - 0x4000 + 1 + len(ids)] = bytes(ids)
         ptr += 1 + len(ids)
+    rom2[DATA - 0x4000:ptr - 0x4000] = rom[DATA - 0x4000:ptr - 0x4000]   # the lists, in both banks
+    ptr2 = ptr                           # (Pickups reads them with the second bank mapped)
     for i, (x, y, fl, s, lr, c, ang, hp, ex, pain) in enumerate(things):
         struct.pack_into("<hhhBBBBBBBBBB", rom, THINGS - 0x4000 + 16 * i, x, y, fl, s, lr, ang, c,
                          hp, ex, pain, 0, 0, s)
