@@ -193,7 +193,7 @@ valid. Turning — the motion the eye judges most harshly — would then respond
 *As built:* there is no guard band; the revealed edge is black. Each frame is rendered at the angle the turn will have reached when it is shown, so a steady turn needs only the shift built up while the frame is on screen. Two details matter:
 
 * **The shift's scale.** A view column turns by 130 BAM per pixel at the centre (focal length 80 px) and 261 at the edges. A single `SCX` value cannot match both. It was 102.4 BAM per pixel, the average over the screen, which made the centre move 27 % too far between frames and jump back by that much at each new frame: 3–5 px in heavy views. It is now 124, the best fit over the middle half of the view. With the angles logged per VBlank in PyBoy, the centre's error is now at most 0.8 px, against 5 px before. The edges still jump by up to about 40 % of the shift, which no uniform scroll can avoid.
-* **Release.** The frames already rendered when the button is let go overshoot by the predicted lead, which was up to about 20 px of shift back. The turn now coasts on to the angle the last frame predicted, like walking (§5.3), so they need no shift back. A turn the other way, or strafing, ends the coast.
+* **Release.** The frames already rendered when the button is let go overshoot by the predicted lead, which was up to about 20 px of shift back. Coasting the turn on to the predicted angle, as walking does (§5.3), removed that shift but made aiming overshoot by up to 12 VBlanks of turn (about 22°) in heavy views, so it was dropped: the frames in flight are shifted back instead, which the centre-true scale now does to within a pixel.
 
 ### ★ 3.7 Fog culling (DOOM's light diminishing, weaponised)
 With 4–7 shades, distant walls are black anyway. Stop portal recursion beyond the distance where
@@ -925,7 +925,7 @@ Closing the gap to the §5.2 targets now depends on the heavy-tail work: fog, dy
 4. ~~**A better fog test.**~~ ~~Test the segment distance, not the infinite line, and test it at internal portals too.~~ Done (`FogFar`): a portal's nearest point is the foot of the perpendicular if it falls between the ends (the ends' `cos(θ − φ)` differ in sign), otherwise its nearer end. Bit-exact; see the fog table in §5.5. The game's governor now steps down to 512 and 384 units as well.
 5. ~~**Cheaper range setup.**~~ Done for narrow ranges (§5.3, *Narrow ranges*): `RenderView` −4.7 % on the heaviest poses.
 6. ~~**Fog backdrop.**~~ Done (§3.7): a fogged portal shows a flat wall in the far room's colours, not black.
-7. ~~**Turning jump-back.**~~ Done (§3.6): the timewarp shift had the wrong scale for the centre of the view, and the turn now coasts on release.
+7. ~~**Turning jump-back.**~~ Done (§3.6): the timewarp shift had the wrong scale for the centre of the view.
 
 **Open, in priority order** (re-prioritised 11 Dec 2026):
 
