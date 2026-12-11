@@ -751,6 +751,8 @@ A hit turns the view's palette red for 10 VBlanks. The HUD's second row now show
 * Monsters do not open doors.
 * To make room in ROM0: the weapon's 320-byte bob table is gone (the bob uses the sine table at every amplitude), the sine table lost its 64 unused entries, and `WeaponInit` moved to the assets bank.
 
+**Sound.** Seven one-shot effects on the APU, each written as one channel's 5 registers (`Sfx`, `SfxTab` in `combat.asm`): the pistol and the monsters' shots on the noise channel, pain and death as falling tones on channel 1 (sweep), the player's grunt and pickups on channel 2, and a low noise rumble when a door starts to open. A new sound on a channel cuts the last one; there is no music. The pistol's sound starts in the VBlank handler with the muzzle flash, so `Sfx` uses no stack but its own call. To make room in ROM0, `Hitscan` and `Damage` moved to the assets bank (`combatfar.asm`), behind a 7-byte trampoline.
+
 ![Three zombiemen leave their room and walk up to the player (left to right: 0.5, 2, 4 and 10 s)](img/gbc-walk.png)
 
 Reproduce with:
@@ -1034,7 +1036,7 @@ Closing the gap to the §5.2 targets now depends on the heavy-tail work: fog, dy
    * Horizontal zoom by rewriting the BG map, so that tile columns repeat or drop out, moves in 8-pixel steps. At the zoom of one VBlank of walking (a few %), that would be a visible jump of one tile column.
    * One zoom is right for only one depth, so the pop when the true frame arrives stays, only smaller.
 5. ~~**Dynamic resolution.**~~ Done (§3.8): 40 columns as the governor's top level. The whole frame is 15–16 % cheaper. On the tour, frames of 8+ VBlanks fall from 3.1 % to 1.2 %. Interlaced columns and distance LOD were not tried.
-6. **Game:** (the weapon, shooting, monsters that wake, shoot back, walk and block are done, §5.4) attack frames (needs room in the sprite bank); the lift; sound; CGB hues; procedural wall textures; a cycle-count regression check in CI.
+6. **Game:** (the weapon, shooting, monsters that wake, shoot back, walk and block, and sound effects are done, §5.4) attack frames (needs room in the sprite bank); the lift; music; CGB hues; procedural wall textures; a cycle-count regression check in CI.
 7. **Prune or merge cells.** Cells are cut from sector outlines (§5.7). What is left is real geometry, so pruning would have to drop cells that are actually seen. Low priority.
 8. **Low priority:** fair baselines for the optimisation log, and the view nudge at narrow corners (both in `optimization-log.md`).
 
