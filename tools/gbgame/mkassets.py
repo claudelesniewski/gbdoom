@@ -4,7 +4,7 @@ font.bin: HUD tiles, two sets of 16 (VRAM bank 0 and 1, tile indices 240-255). B
 complete.bin: the HUD's rows 2-4 once the level is done ("E1M1 COMPLETE", "TIME m:ss",
           "ITEMS nn/nn"), each as 20 tile indices then 20 attributes; the digits are filled in
           at run time.
-sin.bin:  320 signed 16-bit entries, round(256 * sin(2 pi i / 256)); cos(i) = entry i + 64.
+sin.bin:  256 signed 16-bit entries, round(256 * sin(2 pi i / 256)); cos(i) = entry (i + 64) & 255.
 usage: mkassets.py OUTDIR"""
 import math
 import os
@@ -86,5 +86,5 @@ with open(os.path.join(sys.argv[1], "font.bin"), "wb") as f:
 with open(os.path.join(sys.argv[1], "complete.bin"), "wb") as f:
     f.write(hud_row(" E1M1 COMPLETE") + hud_row(" TIME 0:00") + hud_row(" ITEMS 00/00"))
 with open(os.path.join(sys.argv[1], "sin.bin"), "wb") as f:
-    for i in range(320):
+    for i in range(256):
         f.write(struct.pack("<h", round(256 * math.sin(2 * math.pi * i / 256))))
