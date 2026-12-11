@@ -530,9 +530,11 @@ Approach:
     ld [hl], a
     ret
 
-; C = id of the thing at wTB (THBANK mapped): make it a mover, in its cell's chain.
+; C = id of the thing at wTB (THBANK mapped): make it a mover, in its cell's chain and
+; those of the cells it reaches (Relist).
 AddMover:
     ld a, [wNMov]
+    push af
     add LOW(wMovers)
     ld e, a
     ld d, HIGH(wMovers)
@@ -542,9 +544,19 @@ AddMover:
     inc [hl]
     FLD T_CELL
     ld e, [hl]
+    call Link
+    pop af
     ; fall through
 
-; C = id, E = cell (THBANK mapped): push it onto the cell's chain.
+; A = mover index (THBANK mapped): Relist, in COLBANK (relist.asm).
+CallRelist:
+    ld b, a
+    ld a, COLBANK
+    ld [rROMB0], a
+    ld a, b
+    jp Relist
+
+; C = node, E = cell (THBANK mapped): push it onto the cell's chain.
 Link:
     ld d, HIGH(wMovHead)
     ld a, [de]
@@ -555,7 +567,7 @@ Link:
     ld [de], a
     ret
 
-; C = id, E = cell (THBANK mapped): take it out of the cell's chain, where it is.
+; C = node, E = cell (THBANK mapped): take it out of the cell's chain, where it is.
 Unlink:
     ld d, HIGH(wMovHead)
     ld h, HIGH(wMovNext)
@@ -721,7 +733,7 @@ Walk:
     FLD T_CELL
     ld a, [wNCell]
     cp [hl]
-    ret z
+    jr z, .relist
     ld e, [hl]                  ; a new cell: move it to that chain, with that floor and light
     ld [hl], a
     ld a, [wMvId]
@@ -753,7 +765,9 @@ Walk:
     ld [hl+], a
     inc l                       ; (6: the sprite)
     ld [hl], d                  ; 7: light row
-    ret
+.relist:                        ; and the chains of the cells it reaches
+    ld a, [wMvRR]
+    jp CallRelist
 .aim:                           ; A = direction: wMvX/Y = wMvOX/OY + wDist that way (rounded)
     ld hl, wDx
     ld b, 4
