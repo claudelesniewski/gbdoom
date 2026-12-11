@@ -431,6 +431,10 @@ Wake:
     ld [hl], a
     ld hl, wActN
     inc [hl]
+    push bc
+    ld a, SFX_SIGHT
+    call Sfx
+    pop bc
     ret
 
 ; The shot (Hitscan and Damage are in the assets bank, combatfar.asm).
@@ -697,6 +701,11 @@ Walk:
     ld de, wMvY
     call TryAtM
 .go:
+    push af
+    ld a, [wBump]               ; a shut door in the way opens, as for the player,
+    cp SECRETDOOR               ; but not the secret door (as in DOOM)
+    call nz, BumpDoor
+    pop af
     ld a, [wMvBump]
     ld [wBump], a
     ld a, [wMvCell]
@@ -976,6 +985,8 @@ DEF SFX_DIE    EQU 3
 DEF SFX_HURT   EQU 4
 DEF SFX_ITEM   EQU 5
 DEF SFX_DOOR   EQU 6
+DEF SFX_SIGHT  EQU 7
+DEF SECRETDOOR EQU 2           ; wBump of the secret door: slot 1, sector 68 (line 247 is marked secret)
 
 ; A = sound. Uses A, C, HL; no stack but the call (the VBlank handler calls it).
 Sfx:
@@ -1014,3 +1025,4 @@ SfxTab:                         ; first register ($FF00 + n), then 5 values
     db $15, 0, $80, $C3, $00, $85       ; the player hurt: a low grunt
     db $15, 0, $80, $A1, $A0, $87       ; picked up: a high blip
     db $1F, 0, 0, $A5, $75, $80         ; a door: a slow low rumble
+    db $15, 0, $A0, $C1, $80, $C6       ; a monster wakes: a short mid tone
