@@ -345,6 +345,22 @@ class Renderer:
     arccheck = False                 # analysis: test the pieces skipped by the arc stop (arc_viol)
     fogseg = True                    # False: the old fog test (line distance, real portals only)
 
+    backdrop = True                  # False: a fogged portal's window is left black (FillHoles)
+
+    def fog_wall(self, f, c1, c2, S, p, sec_i):
+        """Fog: what lies beyond portal p is drawn as a wall at the fog distance, with the back
+        sector S's ceiling and floor above and below it and the wall in the shade of that depth.
+        So far rooms fade to their own colours instead of to black."""
+        T, F = self.T, self.W.sectors[sec_i]
+        K = (0x8000 + L80 - self.fog) & 0xFFFF       # biased log of rows per unit at the fog depth
+        top = self.edge(S[1] - self.eye, K, 1, 0, 0, True)
+        bot = self.edge(S[0] - self.eye, K, 1, 0, 0, False)
+        sc = 5 if S[3] else T.shade(S[2], LOG_CEIL_Z >> 7)
+        sf = T.shade(S[2] + (48 if S[4] == 1 else 0), LOG_FLOOR_Z >> 7)
+        sw = T.shade(F[2] + p.axis, (max(self.fog, 0) >> 7) & 0xFF)
+        self.stats["fog_walls"] = self.stats.get("fog_walls", 0) + 1
+        self.draw_wall(f, c1, c2, top, bot, sc, sw, sf)
+
     def fogged(self, A, B, p, logc=None):
         """Is portal piece p (vertices A, B) entirely beyond the fog distance? Its nearest point
         is the foot of the perpendicular from the viewer if that lies between A and B (the two
@@ -481,7 +497,9 @@ class Renderer:
             if Bs is not None and not p.isseg and p.back == sec_i:
                 st["ranges_implicit"] += 1
                 if self.fogseg and self.fogged(A, B, p):
-                    continue                         # fog: the far side stays dark
+                    if self.backdrop:                # fog: a wall at the fog distance
+                        self.fog_wall(f, c1, c2, Bs, p, sec_i)
+                    continue
                 if self.queued or depth + 1 < MAXDEPTH:
                     st["recursions"] += 1
                     self.enter(f, p.nbr, c1, c2, depth + 1, min(A[1], B[1]), p.rev)
@@ -529,7 +547,9 @@ class Renderer:
                 bbot = (-(1 << 20), 0)
             first, last = self.draw_portal(f, c1, c2, top, bot, btop, bbot, sc, sw, sf)
             if (self.fogged(A, B, p, logc) if self.fogseg else logc > self.fog):
-                continue                             # fog: the far side stays dark
+                if self.backdrop and first is not None:
+                    self.fog_wall(f, c1, c2, Bs, p, sec_i)
+                continue                             # fog: the far side is not entered
             if first is not None and (self.queued or depth + 1 < MAXDEPTH):
                 st["recursions"] += 1
                 self.enter(f, p.nbr, first, last + 1, depth + 1, min(A[1], B[1]), p.rev)
