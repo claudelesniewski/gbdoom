@@ -310,6 +310,8 @@ every boundary into wall and portal pieces and greedily merges same-sector cells
 * 353 wall pieces, 401 sector-boundary portals and 357 implicit portals.
 * 30 "void" edges, which the renderer treats as walls.
 
+*Later:* §5.7 replaces this decomposition. Cells are now cut from the sectors' outlines with no BSP: 190 cells, 978 pieces and 246 implicit portals. `build.py --bsp` still makes the cells described here.
+
 ![E1M1 cells](img/e1m1-cells.png)
 
 **The portal renderer is correct.** `tools/refrender/ref.c` implements the run-time algorithm of §3.2–3.4
@@ -500,6 +502,8 @@ The HUD lives in the window layer, so a flip never touches it. A 32 Hz timer dri
 `TryMove` now works in two passes per cell:
 
 1. Passable portals: if the point is beyond one, continue in the neighbour cell.
+   With the outline cells (§5.7), one side of a cell can be several collinear pieces: the hangar's south side, on y = −3680, holds three portals and two wall stubs. The point is beyond all of their lines at once, so the first portal in the list took the player to the wrong neighbour, which then blocked the move: the steps south out of the hangar could not be walked.
+   So a portal is taken only if the point also lies within its extent along the line's major axis (0 ≤ t ≤ d). If none holds the point, the first portal crossed is taken, as before; that case is a point past a corner. The cell data has 202 collinear pairs of pieces with a portal among them, 9 of them sloped.
 2. Blocking lines: the point must not be beyond one. Within RADIUS of an axis-aligned line, it is blocked only alongside the segment, ± RADIUS (a coordinate compare).
 
 Pieces that round to zero length are dropped from the collision data. With the axis flag, they had acted as invisible infinite lines in the nukage room.
@@ -659,28 +663,28 @@ python3 tools/gbmodel/tcheck.py build/rtest.gbc build/rtest.sym build/tables bui
 ### 5.5 Frame rate by pose
 
 How much does the frame rate depend on where you stand and which way you face? `tools/gbmodel/posesurvey.py` measures it on the ROM.
-It renders every walkable point of a 64-unit grid over E1M1 (1118 positions) at 8 facings, in the cycle-counting simulator.
+It renders every walkable point of a 64-unit grid over E1M1 (1121 positions) at 8 facings, in the cycle-counting simulator.
 Each render is `RenderView`, `RasterFrame` and `DrawThings`, with doors open, things in place and no fog.
 fps here is 2²¹ / (those cycles + 15 k for the game), capped at the 19.9 fps of the 3-VBlank copy.
 
 ![fps by position: mean over facings, and the worst facing with its direction](img/gbc-pose-fps.png)
 
-The map shows the current renderer. Each table gives the first survey (depth-first traversal) → the current one (queued traversal and the visible-arc walk). `optimization-log.md` has every round's CDF.
+The map shows the current renderer. Each table gives the first survey (depth-first traversal, BSP cells) → the current one (queued traversal, visible-arc walk, outline cells). `optimization-log.md` has every round's CDF.
 
 | | median | p10 | p1 | worst |
 |---|---|---|---|---|
-| all 8944 poses | 13.0 → 13.9 | 4.7 → 6.2 | 3.0 → 4.3 | 1.7 → 3.0 |
-| worst facing at each position | 5.1 → 6.4 | 3.2 → 4.5 | | |
+| all poses (8944 → 8968) | 13.0 → 14.2 | 4.7 → 6.1 | 3.0 → 4.4 | 1.7 → 3.0 |
+| worst facing at each position | 5.1 → 6.5 | 3.2 → 4.6 | | |
 | best facing at each position | 19.9 (capped) | | | |
 
 | Facing | E | NE | N | NW | W | SW | S | SE |
 |---|---|---|---|---|---|---|---|---|
-| median fps | 10.9 → 11.7 | 12.8 → 13.8 | 15.7 → 16.8 | 12.2 → 12.7 | 10.4 → 11.7 | 13.5 → 14.1 | 15.8 → 16.5 | 12.8 → 13.6 |
-| p10 fps | 4.4 → 5.9 | 4.9 → 6.6 | 6.5 → 7.9 | 4.5 → 5.8 | 4.0 → 5.3 | 4.3 → 5.5 | 6.1 → 7.6 | 4.7 → 6.0 |
+| median fps | 10.9 → 12.1 | 12.8 → 13.6 | 15.7 → 17.0 | 12.2 → 13.2 | 10.4 → 12.3 | 13.5 → 14.3 | 15.8 → 17.2 | 12.8 → 13.4 |
+| p10 fps | 4.4 → 6.2 | 4.9 → 6.9 | 6.5 → 7.5 | 4.5 → 5.7 | 4.0 → 5.5 | 4.3 → 5.7 | 6.1 → 7.3 | 4.7 → 5.9 |
 
-The two rounds help the heavy tail most: p1 rises by 43 % and the worst pose by 76 %, the median by 7 %. The best/worst facing ratio at a position falls from 3.5× to 2.9× (max 11.5× → 6.1×).
+The three rounds help the heavy tail most: p1 rises by 47 % and the worst pose by 76 %, the median by 9 %. The best/worst facing ratio at a position falls from 3.5× to 2.8× (max 11.5× → 5.7×).
 
-* **Facing matters more than position.** At a typical position the best facing renders 2.9× faster than the worst (p90 4.2×, max 6.1×; first survey 3.5×, 5.9×, 11.5×).
+* **Facing matters more than position.** At a typical position the best facing renders 2.8× faster than the worst (p90 4.1×, max 5.7×; first survey 3.5×, 5.9×, 11.5×).
   Nearly every position has a facing at the 19.9 fps cap, usually into a nearby wall, and one below 6 fps.
 * **The slow facings run along the map's long east–west axis.** Looking east or west down the chain of rooms through the central hall sees the most cells and portals.
   North and south look into nearby walls and run about 50 % faster.
@@ -764,6 +768,68 @@ The 1-pixel checker has the highest spatial frequency of any 50 % pattern, so it
 It changes nothing in the ROM, the model or the checks. In node, it takes 0.3–0.8 ms of JavaScript per drawn frame.
 Run in node on dumped emulator frames, the page's filter matches a Python reference pixel for pixel. Headless Chrome screenshots of the built page show both settings.
 
+### 5.7 Cells cut for the renderer
+
+The cells of §5.1 were BSP subsectors merged back together, and they kept the BSP's choices: cuts at any angle, split points off the grid, and gaps between subsectors.
+Merging them better does not help: an exact search over every convex union of subsectors also ends at 199 cells.
+`tools/mapcomp/repart.py` now cuts the cells from each sector's outline instead (its linedefs, holes included), with no BSP:
+
+1. **Cut.** From every reflex vertex, a straight cut runs until it meets the outline. All of a sector's cuts have one direction: vertical, horizontal, one of the two diagonals, or two crossing sets (vertical and horizontal). The faces are then convex.
+2. **Merge.** Faces are merged back into as few convex cells as possible. This is an exact cover over all convex unions; among equal counts, the one that removes the most cut length wins.
+3. **Pieces.** Every edge is split where a neighbour's vertex lies on it, so the two sides of a portal match piece for piece. Collinear pieces with the same neighbour and kind are joined.
+   The geometry stays exact (integers and fractions) until this point. A cut that ends on a diagonal line is rounded along the cut, towards its own vertex.
+4. **Choose.** `tools/mapcomp/choose.py` picks each sector's direction by measured cost. The model (queued traversal) renders 9648 poses on the 64-unit grid between the survey's points.
+   Its operation counts are weighted with cycle costs fitted to `RenderView` on the ROM (R² = 0.99). The weights are, per item: piece 300, front-facing 101, vertex 736, wall range 1253, portal range 2685, implicit range 272 and column 200.
+   Starting from all horizontal, each sector in turn takes the direction that lowers the total, until nothing changes. The result is `tools/mapcomp/plan_E1M1.txt`: 8 sectors vertical, 5 vertical + horizontal, 4 diagonal and the rest horizontal.
+
+| | BSP cells (§5.1) | outline cells |
+|---|---|---|
+| cells | 199 | 190 |
+| pieces (ROM bank used) | 1141 (to $7F92 of $8000) | 978 (to $7934) |
+| implicit portals | 357, plus 22 implicit edges between sectors | 246 |
+| vertices | 529 | 443 |
+| void walls (gaps between subsectors) | 30 | 0 |
+| vertices that make a cell non-convex once rounded | 23 | 0 |
+| pieces shorter than 2 units | 31 | 0 |
+| portal pieces with no exact reverse piece | 8 | 0 |
+
+Six two-sided lines with sector 72 on both sides bound nothing, so they are dropped. A floor lamp at (3232, −3040) stood in a gap between subsectors and was skipped; it is now drawn, so there are 111 things.
+Against the brute-force raycaster of §5.1 (`ref verify`, 2000 views), the portal renderer has no holes and no mismatched pixels. The raycaster's own gaps fall from 1.55 % to 0 %, because the gaps between subsectors are gone.
+The ROM matches the model on every view checked: `rcheck.py` with 300 views, 768 views with random doors and 300 views with fog at 512, and `tcheck.py` with 300 + 150 views.
+`movecheck.py` passes, and the autopilot still finishes E1M1. It follows other waypoints now, since the cells differ, and takes 30 s of level time.
+
+**Cost, measured on the ROM** (queued traversal, doors open, no fog):
+
+| | BSP cells | outline cells |
+|---|---|---|
+| the 300 heaviest poses of the first survey (§5.5): render + raster + sprites, mean | 470 k | 418 k (−11 %) |
+| ... fps median / p10 / min | 4.36 / 3.83 / 2.81 | 4.62 / 3.84 / 2.78 |
+| ... per frame: cell walks, pieces tested, portal ranges, vertices | 43.6, 297, 39.1, 98.6 | 41.7, 240, 35.1, 85.4 |
+| 300 random views (`rcheck.py`): `RenderView` mean / p50 / p90 / max | 142 k / 119 k / 291 k / 404 k | 137 k / 116 k / 272 k / 386 k |
+| pose survey (§5.5): fps median / p10 / p1 / min | 13.6 / 5.9 / 4.1 / 2.8 | 13.9 / 5.9 / 4.2 / 2.8 |
+| pose survey, the same 8944 poses: mean cycles | 170 k | 167 k (−1.5 %) |
+| ... the 10 % of them that were heaviest with BSP cells | 413 k | 373 k (−9.7 %) |
+| ... p90 / p99 / max of all poses | 341 k / 495 k / 732 k | 343 k / 488 k / 739 k |
+
+Most of the saving is in pieces tested (−19 %), vertices projected (−13 %) and portal ranges (−10 %).
+The poses that were heaviest get 10 % cheaper, but the tail of the whole survey hardly moves: other poses, about as heavy, take their place, and p90 stays at 341–343 k.
+The new cells have 24 more walkable survey poses, in the former gaps.
+Under the old depth-first walk, which revisits cells once per window, the same idea gave more: the 300 heavy poses fell from 659 k to 548 k cycles (−17 %; plan chosen with that walk's weights, 3.25 → 3.46 fps median).
+The queued walk already removes most repeated visits, so less is left to save.
+
+What did not help:
+* **One direction for every sector.** All vertical cuts saved 7 % on the heavy poses with the depth-first walk, all horizontal 8.5 %; choosing per sector saved 17 %. Neither diagonal is good everywhere (221 and 228 cells).
+* **Weighting heavy views more** (`choose.py` POWER 2, the sum of squared costs). In the model it trims the p99 of the grid by 3 %, but on the ROM's 300 heavy poses it is 5 % slower than the plan above. The two plans differ in a few large sectors, and the heavy poses sit in one area of the map.
+
+What is left in the heavy views is mostly real geometry: pillars, steps and doorways between different sectors.
+
+Reproduce:
+
+```
+python3 tools/mapcomp/choose.py wad/DOOM1.WAD E1M1 build/tables tools/mapcomp/plan_E1M1.txt 64   # ~25 min on 4 cores
+python3 tools/mapcomp/build.py wad/DOOM1.WAD E1M1 build/maps                                       # uses plan_E1M1.txt
+```
+
 ---
 
 ## 6. Plan
@@ -846,6 +912,7 @@ Closing the gap to the §5.2 targets now depends on the heavy-tail work: fog, dy
 4. **A better fog test.** ~~Test the segment distance, not the infinite line, and test it at internal portals too.~~ Done (`FogFar`): a portal's nearest point is the foot of the perpendicular if it falls between the ends (the ends' `cos(θ − φ)` differ in sign), otherwise its nearer end. Bit-exact; see the fog table in §5.5. The game's governor now steps down to 512 and 384 units as well.
    Still to do: a per-(cell, octant) table of fog distances, to set the budget before rendering instead of reacting a frame late.
 5. **Prune or merge cells** that add almost nothing to the view. Make portal ranges cheaper: they cost about 1.9 k cycles each, the costliest term in the cost model.
+   Cells are now cut from the sector outlines, per sector in the cheapest direction (§5.7): 190 cells and 978 pieces instead of 199 and 1141, and 11 % less on the heavy poses. What is left is real geometry: pruning would have to drop cells that are actually seen.
 6. **Near/far split.** Re-render only the near cells every frame. Reuse the far part from an older full render: reproject its per-column span lists, which carry depth, so each column gets its own correct parallax.
    Refresh the far part every few frames, so its traversal cost is spread out, and fill uncovered gaps from neighbouring spans. This may make item 7 unnecessary.
 7. **Timewarp for walking (experiment).**

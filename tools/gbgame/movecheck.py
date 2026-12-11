@@ -26,15 +26,24 @@ def door_of(cell):
     return col[4 * cell + 1] - 1
 
 
+def within(ax, ay, dx, dy, x, y):
+    """Is the point within the segment's extent along its major axis (0 <= t <= d)?"""
+    t, d = (x - ax, dx) if abs(dx) >= abs(dy) else (y - ay, dy)
+    if d < 0:
+        t, d = -t, -d
+    return 0 <= t <= d
+
+
 def try_move(cell, x, y, shut):
-    """Portals first; then blocking lines, axis-aligned ones only alongside their segment."""
+    """Portals first (beyond the line and within the extent, else the first beyond the line);
+    then blocking lines, axis-aligned ones only alongside their segment."""
     for _ in range(8):
         rs = recs(cell)
-        for ax, ay, dx, dy, T, nbr, f in rs:
-            if f & 1 and not (f & 0x40 and door_of(nbr if f & 0x80 else cell) in shut):
-                if dx * (y - ay) - dy * (x - ax) > 0:
-                    cell = nbr
-                    break
+        crossed = [(ax, ay, dx, dy, nbr) for ax, ay, dx, dy, T, nbr, f in rs
+                   if f & 1 and not (f & 0x40 and door_of(nbr if f & 0x80 else cell) in shut)
+                   and dx * (y - ay) - dy * (x - ax) > 0]
+        if crossed:
+            cell = next((n for ax, ay, dx, dy, n in crossed if within(ax, ay, dx, dy, x, y)), crossed[0][4])
         else:
             for ax, ay, dx, dy, T, nbr, f in rs:
                 door = f & 0x40 and door_of(nbr if f & 0x80 else cell) in shut
@@ -119,7 +128,8 @@ for step in range(int(sys.argv[5])):
     rx, ry = cpu.rd16(sym["hPX"]), cpu.rd16(sym["hPY"])
     rx, ry = rx - 65536 if rx > 32767 else rx, ry - 65536 if ry > 32767 else ry
     assert (rx, ry) == nudge(cell, x, y), (x, y, cell, rx, ry, nudge(cell, x, y))
-    mind = min(mind, view_error(cell, rx, ry))
+    if view_error(cell, rx, ry) < mind:
+        mind, worst = view_error(cell, rx, ry), (x, y, rx, ry, cell)
     cells.add(cell)
     assert W.locate(x, y) in (cell, -1) or True
     _, ps = W.cells[cell]
@@ -130,4 +140,4 @@ cyc.sort()
 print(f"{moves} moves ({nears} within NEAR of a portal), {blocked} blocked, {len(cells)} cells visited; TryMove mean "
       f"{sum(cyc) / len(cyc):.0f} max {cyc[-1]} M-cycles; final ({x},{y}) cell {cell}")
 print(f"NudgeView mean {sum(ncyc) / len(ncyc):.0f} max {max(ncyc)} M-cycles; "
-      f"closest render position to a portal line {mind:.2f}")
+      f"closest render position to a portal line {mind:.2f} (player, view, cell: {worst})")

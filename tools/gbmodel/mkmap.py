@@ -88,6 +88,28 @@ RADIUS, STEP, HEIGHT, NEAR = 16, 24, 56, 3
 START = (1056, -3616, 0x4000)
 
 
+STEPS = ((1, 0), (-1, 0), (0, 1), (0, -1))     # NudgeView's unit steps, by push code
+
+
+def passable(W, sec, p):
+    if p.kind != 1:
+        return False
+    F, B = W.sectors[sec], W.sectors[p.back]
+    return p.back == sec or (B[0] - F[0] <= STEP and min(B[1], F[1]) - max(B[0], F[0]) >= HEIGHT)
+
+
+def toward(W, sec, ps, p, k):
+    """How many passable portals meeting p at a corner a step along push code k moves toward."""
+    sx, sy = STEPS[k]
+    n = 0
+    for q in ps:
+        if q is p or not passable(W, sec, q) or not {q.va, q.vb} & {p.va, p.vb}:
+            continue
+        dx, dy = W.vx[q.vb] - W.vx[q.va], W.vy[q.vb] - W.vy[q.va]
+        n += sx * dy - sy * dx < 0                       # against q's inward normal (dy, -dx)
+    return n
+
+
 def build_col(W, doors=()):
     rom = bytearray(0x4000)
     ptr = 0x4400
@@ -106,6 +128,11 @@ def build_col(W, doors=()):
                 if p.back == sec or (B[0] - F[0] <= STEP and min(B[1], F[1]) - max(B[0], F[0]) >= HEIGHT):
                     dx, dy = bx - ax, by - ay            # inward normal is (dy, -dx)
                     push = (0 if dy > 0 else 1) if abs(dy) >= abs(dx) else (2 if dx < 0 else 3)
+                    if dx and dy:
+                        # a sloped portal can be left along either axis: take the one that does
+                        # not lead into another passable portal of the cell (a narrow corner)
+                        push = min((0 if dy > 0 else 1, 2 if dx < 0 else 3),
+                                   key=lambda k: (toward(W, sec, ps, p, k), k != push))
                     T, nbr, flags = round(NEAR * L), p.nbr, 1 | push << 1
                     if sec in doors or p.back in doors:
                         assert ax == bx or ay == by, "door lines must be axis-aligned"
