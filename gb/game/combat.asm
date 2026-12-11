@@ -585,11 +585,14 @@ DEF wMvLeft   EQU $B1F1
 DEF wMvBud    EQU $B1F2
 DEF wMvCell   EQU $B1F3         ; the player's hCell, kept
 DEF wMvBump   EQU $B1F4         ; and wBump
-DEF wMvId     EQU $B1F5
+DEF wMvId     EQU $B1F5         ; (also wSelf: the thing that Solid ignores)
+DEF wSelf     EQU wMvId
 DEF wMvX      EQU $B1F6         ; the position tried (2 bytes each)
 DEF wMvY      EQU $B1F8
-DEF wMvOX     EQU $B1FA         ; the position now
+DEF wMvOX     EQU $B1FA         ; the position now (also Solid's "from")
 DEF wMvOY     EQU $B1FC
+DEF wSNew     EQU $B1FE
+DEF SOLIDR    EQU 36            ; the player's radius 16 + a zombie's 20
 
 ; The awake monster at wTB (THBANK mapped), hVLdist from Face: owe it this frame's walk.
 Approach:
@@ -783,15 +786,15 @@ Walk:
     ld [wMvBump], a
     ld hl, wMvX                 ; the whole step, else each axis alone
     ld de, wMvY
-    call TryAt
+    call TryAtM
     jr nc, .go
     ld hl, wMvX
     ld de, wMvOY
-    call TryAt
+    call TryAtM
     jr nc, .go
     ld hl, wMvOX
     ld de, wMvY
-    call TryAt
+    call TryAtM
 .go:
     ld a, [wMvBump]
     ld [wBump], a
@@ -864,4 +867,182 @@ Walk:
     ld a, [de]
     adc h
     ld [bc], a
+    ret
+
+; ---------------------------------------------------------------- solid monsters
+; TryAt for the player: also blocked by live monsters.
+TryAtP:
+    call TryAt
+    ret c
+    ld a, [wGod]                ; bit 1 (test scripts): walk through monsters
+    bit 1, a
+    ret nz                      ; (carry clear)
+    ld a, [wPosX + 1]
+    ld [wMvOX], a
+    ld a, [wPosX + 2]
+    ld [wMvOX + 1], a
+    ld a, [wPosY + 1]
+    ld [wMvOY], a
+    ld a, [wPosY + 2]
+    ld [wMvOY + 1], a
+    ld a, $FF
+    ld [wSelf], a
+    jr Solid
+
+; TryAt for the walking monster wSelf, from wMvOX/OY.
+TryAtM:
+    call TryAt
+    ret c
+    ; fall through
+
+; After a legal TryAt: carry if (wNX, wNY) is within SOLIDR (on both axes) of a live monster
+; other than wSelf, and no further from it than (wMvOX, wMvOY) is: a step that leaves a monster
+; is always allowed. Tests the movers, and the things listed for wNCell. Leaves WRAMX bank 1.
+Solid:
+    ld a, THBANK
+    ldh [rSVBK], a
+    ld a, [wNMov]
+    and a
+    jr z, .rom
+    ld b, a
+    ld de, wMovers
+.m: ld a, [de]                  ; quick test first: |x - thing's x| < SOLIDR
+    inc e
+    ld l, a
+    ld h, 0
+    add hl, hl
+    add hl, hl
+    add hl, hl
+    add hl, hl
+    ld a, h
+    add HIGH(wThings)
+    ld h, a
+    ld a, [wNX]
+    sub [hl]
+    ld c, a
+    inc l
+    ld a, [wNX + 1]
+    sbc [hl]
+    ld h, a
+    ld a, c
+    add SOLIDR
+    ld c, a
+    ld a, h
+    adc 0
+    jr nz, .mn
+    ld a, c
+    cp 2 * SOLIDR
+    jr nc, .mn
+    dec e
+    ld a, [de]
+    inc e
+    call .test
+    jr c, .out
+.mn:dec b
+    jr nz, .m
+.rom:
+    ld a, SPRBANK
+    ld [rROMB0], a
+    ld a, [wNCell]
+    ld l, a
+    ld h, 0
+    add hl, hl
+    ld a, h
+    add HIGH(SCELLTAB)
+    ld h, a
+    ld a, [hl+]
+    ld h, [hl]
+    ld l, a
+    or h
+    jr z, .out                  ; (carry clear)
+    ld b, [hl]
+.r: inc hl
+    ld e, [hl]
+    ld d, HIGH(wMovAcc)
+    ld a, [de]
+    rla                         ; a mover: tested above
+    jr c, .rn
+    ld a, e
+    call .test
+    jr c, .out
+.rn:dec b
+    jr nz, .r
+    xor a
+.out:
+    ld a, 1
+    ldh [rSVBK], a
+    ret
+.test:                          ; A = id: carry if it blocks. Keeps BC, DE, HL.
+    push hl
+    push de
+    push bc
+    ld hl, wSelf
+    cp [hl]
+    jr z, .tno
+    call ThingRec
+    push hl
+    ld de, wNX
+    call Cheb
+    pop hl
+    cp SOLIDR
+    jr nc, .tno
+    ld [wSNew], a
+    ld a, l
+    or T_HP
+    ld l, a
+    ld a, [hl]
+    and a
+    jr z, .tno                  ; not a monster, or dead
+    ld a, l
+    and $F0
+    ld l, a
+    ld de, wMvOX
+    call Cheb
+    ld hl, wSNew
+    cp [hl]                     ; carry: it was nearer (moving away)
+    ccf
+    jr .tout
+.tno:
+    xor a
+.tout:
+    pop bc
+    pop de
+    pop hl
+    ret
+
+; A = max(|[DE] - [HL]|, |[DE + 2] - [HL + 2]|) of signed 16-bit pairs; 255 if it is SOLIDR
+; or more.
+Cheb:
+    call .abs
+    cp SOLIDR
+    jr nc, .big
+    ld b, a
+    call .abs
+    cp b
+    ret nc
+    ld a, b
+    ret
+.abs:
+    ld a, [de]
+    sub [hl]
+    ld c, a
+    inc de
+    inc hl
+    ld a, [de]
+    sbc [hl]
+    inc de
+    inc hl
+    inc a
+    jr z, .neg                  ; high byte $FF
+    dec a
+    jr nz, .big
+    ld a, c
+    ret
+.neg:
+    ld a, c
+    cpl
+    inc a
+    ret nz
+.big:
+    ld a, 255
     ret
