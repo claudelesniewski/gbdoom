@@ -206,6 +206,30 @@ It reuses `MakeEdge` with a zero step and `DrawWallS`. The model has the same ru
 If the previous frame was slow, drop from 80 to 40 effective columns (4-px columns). Column and
 raster cost halve; geometry cost does not change. It is a cheap safety valve for heavy scenes.
 
+*As built* (`hHalf`, `Renderer.half`): the 80-column buffers stay, and only the even columns are rendered.
+* `ScreenCol` rounds a piece's ends to the first even column, so every window and range starts and ends on an even column.
+* The column loops step two columns (`hStr2`). `MakeEdge` doubles each edge's step, so edge row k of a range is exactly the 80-column row at column 2k.
+* A portal's window for the cell behind ends two columns after its last open column.
+* The rasteriser's odd columns read the even columns' span lists, so each render column is 4 pixels wide. Things are still drawn 2 pixels wide, clipped by the even column's window (`MergeClip`).
+* Bit-exact with the model: `rcheck.py` and `tcheck.py` give 0 differing views in both modes (with `GBHALF=1`), also with fog and random doors.
+
+Measured on the simulator, 40 columns against 80:
+
+| views | `RenderView` | raster | things | whole frame |
+|---|---|---|---|---|
+| 208 random, fog off | 128 k → 103 k (−19 %) | 28.6 k → 26.7 k | unchanged | 169 k → 142 k (−16 %) |
+| 60 near-bound (over 230 k at fog 384), at fog 384 | 258 k → 212 k (−18 %) | 39.1 k → 35.2 k | unchanged | 337 k → 286 k (−15 %) |
+
+Range setup is unchanged, which is why the saving is under the column work's share. The 80-column mode pays little for the stride and the rounding: the full pose survey's median is 13.3 fps against 13.4 before the change.
+
+The pose survey in 40-column mode (`GBHALF=1`, fog off, 7952 poses) gives the ceiling of this valve:
+
+| mode | p1 | p10 | median | ≥ 10 fps | `RenderView` median |
+|---|---|---|---|---|---|
+| 80 columns | 4.5 | 6.2 | 13.3 | 64 % | 101 k |
+| 40 columns | 5.3 | 7.2 | 15.6 | 73 % | 81 k |
+The game uses it as the governor's top level, level 6: fog at 384 units and 40 columns (§5.3). At rest the fog refines back to 80 columns first, then out to off.
+
 ### 3.9 Offline map optimisation
 Merge collinear segs, drop two-sided lines with identical properties on both sides (trigger lines),
 remove sub-pixel detail, translate coordinates into a 16-bit-friendly range, and precompute
@@ -586,13 +610,13 @@ The game sets the distance with a governor. The levels are off, 1536, 1024, 768,
   Moving again restores at once the level the governor had when the player stopped, so the first moving frame is as fast as before.
   A static view with a direction held (pushing against a wall) is not rendered again either, and its level does not change.
 
-**The fog budget table.** `tools/gbmodel/fogtable.py` measures `RenderView` in the simulator. It renders up to 8 standable points per cell, at 16 facings and every fog level: 20 768 renders, about 40 minutes on 4 cores.
-An octant takes its centre facing and both edge facings. Each sample needs the lowest level whose cost is within 200 k cycles, or within 5 % of the least any level gives, because in some views the cost is in the near walls and fog cannot help. The table holds the 90th percentile of those needs.
+**The fog budget table.** `tools/gbmodel/fogtable.py` measures `RenderView` in the simulator. It renders up to 8 standable points per cell, at 16 facings and every level: 20 768 points and facings, about 40 minutes on 4 cores. Level 6 is fog at 384 units in 40-column mode (§3.8).
+An octant takes its centre facing and both edge facings. Each sample needs the lowest level whose cost is within the budget (now 170 k cycles), or within 5 % of the least any level gives, because in some views the cost is in the near walls and fog cannot help. The table holds the 90th percentile of those needs.
 Cells with no standable point take the highest level of their neighbours. The table is 4 bytes a cell (nibbles), 760 bytes in ROM0, committed as `gb/game/fogbudget.inc`. Rerun it after a renderer change:
 
 ```
 python3 tools/gbmodel/fogtable.py measure build/rtest.gbc build/rtest.sym build/tables build/maps/E1M1.cells build/map/things.bin build/fogcost.csv
-python3 tools/gbmodel/fogtable.py table build/maps/E1M1.cells build/fogcost.csv 200000 gb/game/fogbudget.inc
+python3 tools/gbmodel/fogtable.py table build/maps/E1M1.cells build/fogcost.csv 170000 gb/game/fogbudget.inc
 ```
 
 Even in views costing over 200 k cycles, fog at 384 units still leaves a median 58 % of the cost (range 40–95 %), because most of the cost is near.
@@ -603,8 +627,11 @@ Even in views costing over 200 k cycles, fog at 384 units still leaves a median 
 | governor only | 6.2 % | 17.4 % | 4.17 | 1.57 |
 | table (budget 200 k, 90th percentile) + correction 0..3 | 3.1 % | 15.8 % | 3.95 | 1.29 |
 | other tunings tried (budget 140–200 k, median to 90th percentile, correction from −2) | 3.6–5.7 % | 14.6–17.8 % | 3.96–4.08 | 1.29–1.77 |
+| with level 6 (40 columns), budget 170 k | **1.2 %** | **12.9 %** | 3.93 | 1.30 |
+| with level 6, budgets 150–230 k | 2.0–4.7 % | 12.5–17.1 % | 3.88–4.11 | 1.30–1.60 |
 
-Of the 37 frames still at 8+ VBlanks, 19 are at the closest fog (384 units), 7 at 512 and 11 at lighter levels. They are views where fog no longer helps, not late fog. The table also uses the closest fog more while moving (205 of 1191 frames, 70 before); at rest the fog still steps out to off.
+Without level 6, of the 37 frames still at 8+ VBlanks, 19 were at the closest fog (384 units), 7 at 512 and 11 at lighter levels: views where fog no longer helps, not late fog.
+With level 6 at a 170 k budget, 12 are left, and 184 of the tour's 1042 frames are in 40 columns. The closest fog is used more while moving; at rest the fog still steps out to off. The budget trades the two: at 200 k, 2.4 % of frames take 8+ VBlanks and 7 % are in 40 columns.
 
 The governor used to step out after a single frame of 3 or fewer VBlanks, and the view then flickered while standing still (the web demo's "wall that goes back and forth").
 One fog step changes the cost by about 1.5×, so the 4–5 VBlank dead band was too narrow. The same work also counts one VBlank more or less, depending on where the snapshot falls against VBlank.
@@ -965,7 +992,7 @@ Closing the gap to the §5.2 targets now depends on the heavy-tail work: fog, dy
    * Vertical zoom about the horizon would change `SCY` at the scanlines where the source row steps (LYC interrupts). But the rasteriser runs with interrupts off while `SP` writes a strip, about 1.5 k cycles, which is 6–7 scanlines in double speed. So the `SCY` writes would land up to 7 lines late, and moving the zoom would make them jitter. The rasteriser would have to give way between strips first.
    * Horizontal zoom by rewriting the BG map, so that tile columns repeat or drop out, moves in 8-pixel steps. At the zoom of one VBlank of walking (a few %), that would be a visible jump of one tile column.
    * One zoom is right for only one depth, so the pop when the true frame arrives stays, only smaller.
-5. **Dynamic resolution** (40 columns in heavy views, about 15 % on a median view by the cost model), interlaced columns, distance LOD.
+5. ~~**Dynamic resolution.**~~ Done (§3.8): 40 columns as the governor's top level. The whole frame is 15–16 % cheaper. On the tour, frames of 8+ VBlanks fall from 3.1 % to 1.2 %. Interlaced columns and distance LOD were not tried.
 6. **Game:** monsters that wake, walk and shoot; a weapon on OAM sprites with bob; the lift; sound; CGB hues; procedural wall textures; a cycle-count regression check in CI.
 7. **Prune or merge cells.** Cells are cut from sector outlines (§5.7). What is left is real geometry, so pruning would have to drop cells that are actually seen. Low priority.
 8. **Low priority:** fair baselines for the optimisation log, and the view nudge at narrow corners (both in `optimization-log.md`).
