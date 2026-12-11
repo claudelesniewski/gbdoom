@@ -12,6 +12,8 @@ Accepts a practical subset of RGBDS syntax so sources can move to RGBDS later:
   REPT n ... ENDR      FOR V, start, stop[, step] ... ENDR
   IF / ELIF / ELSE / ENDC              MACRO name ... ENDM  (\\1..\\9, \\@, _NARG)
   ASSERT expr[, "message"]             PRINTLN "text", expr
+  MIRROR src, dst                      (not RGBDS) ROMX bank dst gets bank src's bytes
+                                       wherever dst has no section of its own
 
 Expressions: $hex %bin decimal 'c', + - * / % & | ^ << >> ~ ! == != < > <= >= && ||,
 HIGH() LOW() BANK() SIZEOF("section") STARTOF("section").
@@ -177,6 +179,7 @@ class Assembler:
         self.unique = 0
         self.errors = []
         self.prints = []
+        self.mirrors = {}            # dst bank -> src bank (MIRROR)
 
     # ---------------- symbol handling
     def full_name(self, name):
@@ -528,6 +531,10 @@ class Assembler:
             sub, sd = self.read_file(path, d)
             self.process(sub, sd, path)
             return i
+        if first == "MIRROR":
+            src, dst = (self.eval(a) for a in self.split_args(stripped[6:].strip()))
+            self.mirrors[dst] = src
+            return i
         if first == "INCBIN":
             args = self.split_args(stripped[6:].strip())
             path = self.eval(args[0])
@@ -659,6 +666,7 @@ class Assembler:
             used.setdefault(key, []).append((s["org"], s["org"] + len(s["data"])))
             if s["region"] == "ROMX":
                 maxbank = max(maxbank, s["bank"])
+        maxbank = max([maxbank] + list(self.mirrors))
         nbanks = 2
         while nbanks <= maxbank:
             nbanks *= 2
@@ -669,6 +677,11 @@ class Assembler:
             elif s["region"] == "ROMX":
                 off = s["bank"] * 0x4000 + s["org"] - 0x4000
                 rom[off:off + len(s["data"])] = s["data"]
+        for dst, src in self.mirrors.items():   # a copy of bank src, but for dst's own sections
+            own = used.get(("ROMX", dst), [])
+            for a in range(0x4000, 0x8000):
+                if not any(lo <= a < hi for lo, hi in own):
+                    rom[dst * 0x4000 + a - 0x4000] = rom[src * 0x4000 + a - 0x4000]
         # header
         logo = bytes.fromhex("CEED6666CC0D000B03730083000C000D0008111F8889000EDCCC6EE6DDDDD999BBBB67636E0EECCCDDDC999FBBB9333E")
         rom[0x104:0x134] = logo
