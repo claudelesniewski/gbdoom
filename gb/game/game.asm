@@ -2182,22 +2182,7 @@ InitDoors:
 
 UpdateDoors:
     ld a, [wBump]               ; a closed or closing door that was walked into opens
-    and a
-    jr z, .steps
-    dec a
-    ld [wDSlot], a
-    ld a, LOW(wDoorSt)
-    call DoorVar
-    ld a, [hl]
-    and a
-    jr z, .open
-    cp 3
-    jr nz, .steps
-.open:
-    ld [hl], 1
-    ld a, SFX_DOOR
-    call Sfx
-.steps:
+    call BumpDoor
     xor a
     ld [wBump], a
 .door:
@@ -2208,6 +2193,24 @@ UpdateDoors:
     cp NDOORS
     jr nz, .door
     ret
+
+; A = door slot + 1, 0 for none: that door opens if closed or closing.
+BumpDoor:
+    and a
+    ret z
+    dec a
+    ld [wDSlot], a
+    ld a, LOW(wDoorSt)
+    call DoorVar
+    ld a, [hl]
+    and a
+    jr z, .open
+    cp 3
+    ret nz
+.open:
+    ld [hl], 1
+    ld a, SFX_DOOR
+    jp Sfx
 
 ; A = door slot: advance its state by wDoorDt ticks; update its passable flag.
 DoorStep:
