@@ -19,4 +19,4 @@ DEF NROWS     EQU 96
 DEF wSE       EQU $C0A0   ; slow-path edges: 4 x (16.8 start, 16.8 step), 24 bytes
 DEF wRange    EQU $C0B8   ; range-setup temporaries, up to $C0FF
 DEF wDoorC    EQU $CEA0   ; current ceiling of door slot i at +2i (8 slots), read by the renderer
-DEF wMisc     EQU $CEB0   ; $CEB0-$CEBF free for demos; stack grows down from $D000 to $CEC0
+DEF wMisc     EQU $CEB0   ; $CEB0-$CEBF free for demos (the game: music stub, wSfxId); stack grows down from $D000 to $CEC0
