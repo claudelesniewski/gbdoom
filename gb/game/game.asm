@@ -559,7 +559,7 @@ LatMeasure:
 ; Nothing changes when the pose has not changed (RestCheck below decides that).
 DEF FOGMAX EQU 5
 DEF FOGRUN EQU 3
-DEF BIASMIN EQU -2
+DEF BIASMIN EQU 0
 DEF BIASMAX EQU 3
 FogGovernor:
     ld a, [wFogOn]

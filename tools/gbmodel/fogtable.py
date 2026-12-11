@@ -21,6 +21,7 @@ FOGS = [0, 1536, 1024, 768, 512, 384]
 FACINGS = 16
 FLOOR = 90_000          # a level this cheap needs no farther-in level measured
 PER_CELL = 8
+QUANT = float(os.environ.get("FOGQ", "0.9"))   # quantile of the samples' levels
 
 
 def measure(job):
@@ -100,8 +101,8 @@ def levels(csvf, budget):
         lv = next(i for i, v in enumerate(rv) if v <= lim)
         c, f = int(r["cell"]), int(r["facing"])
         for o in ((f // 2) % 8,) if f % 2 == 0 else ((f // 2) % 8, (f // 2 + 1) % 8):
-            need[c, o] = max(need.get((c, o), 0), lv)
-    return need
+            need.setdefault((c, o), []).append(lv)
+    return {k: sorted(v)[round(QUANT * (len(v) - 1))] for k, v in need.items()}
 
 
 def cmd_table():
