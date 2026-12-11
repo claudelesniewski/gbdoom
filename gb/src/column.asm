@@ -194,8 +194,9 @@ MACRO WALL_LOOP
 .next\@:
     ESTEP 0, \1
     ESTEP 1, \1
-    inc c
-    inc c
+    ldh a, [hStr2]
+    add c
+    ld c, a
     ldh a, [hXEnd2]
     cp c
     jp nz, .col\@
@@ -370,8 +371,9 @@ ENDC
 IF \2
     ESTEP 3, \3
 ENDC
-    inc c
-    inc c
+    ldh a, [hStr2]
+    add c
+    ld c, a
     ldh a, [hXEnd2]
     cp c
     jp nz, .col\@

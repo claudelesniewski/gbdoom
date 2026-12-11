@@ -61,7 +61,8 @@ For example, the first SM83 renderer (4116b82) and the per-piece cuts (66e7102) 
 | 43ebb98 | optimisation | **Round 3**, cells cut from sector outlines, cut direction chosen per sector. 24 grid points that fell in BSP gaps now count (8968 poses) |
 | 7871512 | optimisation | **Round 4**, narrow-range setup. The survey now takes only standable poses (7952) |
 | ace0425, a670abe | game loop | Turning timewarp: the scroll scale is right for the centre of the view (124 BAM per px, was 102.4). Not in the survey |
-| (this PR) | game loop (fog only) | Fog budget table per (cell, octant), read before each render. On `tour.py`, frames of 8+ VBlanks 6.2 % → 3.1 %. Not in the survey (fog off) |
+| c03663f | game loop (fog only) | Fog budget table per (cell, octant), read before each render. On `tour.py`, frames of 8+ VBlanks 6.2 % → 3.1 %. Not in the survey (fog off) |
+| (this PR) | optimisation (governor only) | Dynamic resolution: 40 columns as the governor's top level, bit-exact. Whole frame −15 to −16 %; on `tour.py`, frames of 8+ VBlanks 3.1 % → 1.2 %. The survey runs at 80 columns |
 
 **0. First survey** (9c90d27). The baseline: depth-first portal traversal, as in PR #5. Heavy views walk the same cells many times: 94 cell visits for 32 distinct cells.
 

@@ -282,7 +282,8 @@ ThingsInCell:
     pop de
     ret
 
-; A = slot: merge wClip over [max(x0, hXL), min(x1, hXR)) into the slot's window.
+; A = slot: merge wClip over [max(x0, hXL), min(x1, hXR)) into the slot's window. In 40-column
+; mode a column's window is its even column's.
 MergeClip:
     add HIGH(wThSlot) + 1
     ld d, a
@@ -312,6 +313,9 @@ MergeClip:
     add a
     ld l, a
     ld h, HIGH(wClip)
+    ldh a, [hHalf]
+    and a
+    jr nz, .half
 .col:
     ld e, l
     ld a, [hl+]                 ; t
@@ -344,6 +348,44 @@ MergeClip:
     ld a, l
     cp c
     jr nz, .col
+    ret
+
+.half:                          ; 40-column mode: odd columns take the even column's window
+    ld e, l
+    ld a, l
+    and $FC
+    ld l, a
+    ld a, [hl+]                 ; t
+    ld b, a
+    ld a, [hl]                  ; b
+    cp b
+    jr c, .hskip                ; closed
+    ld a, [de]
+    cp b
+    jr c, .hkt
+    ld a, b
+    ld [de], a
+.hkt:
+    inc e
+    ld a, [de]
+    cp [hl]
+    jr nc, .hkb
+    ld a, [hl]
+    ld [de], a
+.hkb:
+    inc e
+    ld l, e
+    ld a, l
+    cp c
+    jr nz, .half
+    ret
+.hskip:
+    inc e
+    inc e
+    ld l, e
+    ld a, l
+    cp c
+    jr nz, .half
     ret
 
 ; A = small positive value -> DE = log2(A) * 2048
