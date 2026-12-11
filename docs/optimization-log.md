@@ -70,6 +70,8 @@ For example, the first SM83 renderer (4116b82) and the per-piece cuts (66e7102) 
 | (this PR) | **feature** | Sound effects: pistol, monster shots, pain, death, the player hurt, pickups, doors (§5.4). A few register writes per event |
 | (this PR) | **feature** | Health bonuses, stimpacks and medikits heal (§5.4) |
 | (this PR) | **feature** | A firing monster is drawn full bright for 8 ticks and stands still; blocked monsters sidestep (§5.4) |
+| (this PR) | **feature** | Monsters open doors (not the secret one) and make a sound when they wake; nukage takes 5 health a second (§5.4) |
+| (this PR) | tooling | `cyclecheck.py`: a 5-second local cycle-count regression check of 50 fixed views against a stored baseline (§5.4) |
 
 **0. First survey** (9c90d27). The baseline: depth-first portal traversal, as in PR #5. Heavy views walk the same cells many times: 94 cell visits for 32 distinct cells.
 
