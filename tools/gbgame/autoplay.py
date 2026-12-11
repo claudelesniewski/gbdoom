@@ -54,7 +54,7 @@ for _ in range(60):
 pb.button_press("up")
 i, frames, stuck, last = 0, 0, 0, None
 while i < len(path) and frames < 60 * 600:
-    m[0xB0D9] = 1                        # wGod: the monsters' shots do no harm
+    m[0xB0D9] = 3                        # wGod: no harm from shots, walk through monsters
     x, y = pos()
     tx, ty = path[i]
     if math.hypot(tx - x, ty - y) < 12:
