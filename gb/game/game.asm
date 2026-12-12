@@ -2437,7 +2437,13 @@ MulS16::
     ld d, a
 .dpos:
     ld hl, 0
+    ld a, d                     ; a byte-sized multiplier needs only 8 steps: D = it, E = 0
+    and a
     ld a, 16
+    jr nz, .loop
+    ld d, e
+    ld e, l
+    ld a, 8
 .loop:
     add hl, hl
     rl e
