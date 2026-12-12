@@ -46,11 +46,29 @@ TryMove::
     ld a, [wCnt]
     and a
     jr z, .pend
-    dec a
-    ld [wCnt], a
+    ld c, a
     RECFLAGS
+    ld de, 12
+.pscan:                         ; step over the walls, keeping the record in HL (its flags)
+    dec c
     bit 0, [hl]
-    jr z, .pnext
+    jr nz, .pfound
+    add hl, de
+    inc c
+    dec c
+    jr nz, .pscan
+    xor a
+    ld [wCnt], a
+    jr .pend
+.pfound:                        ; a portal: wCnt = pieces after it, wRec = it
+    ld a, c
+    ld [wCnt], a
+    ld a, l
+    sub 11
+    ld [wRec], a
+    ld a, h
+    sbc 0
+    ld [wRec + 1], a
     bit 6, [hl]
     jr z, .popen
     call DoorShut
@@ -87,7 +105,7 @@ TryMove::
     ld a, [wIter]
     dec a
     ld [wIter], a
-    jr nz, .cell
+    jp nz, .cell
     scf
     ret
 .pshut:
