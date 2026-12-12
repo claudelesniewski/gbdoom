@@ -18,12 +18,15 @@ MACRO AXISR                     ; HL = an axis-aligned record's flags: DC = r = 
     ld b, [hl]                  ; distance) in 16 bits, as Cross gives it; wAx = 1
     ld a, 1
     ld [wAx], a
-    RECHL
-    ld de, wNX
     bit 3, b
-    jr nz, .av\@
-    inc hl
-    inc hl
+    jr z, .ah\@
+    ld de, -11                  ; HL = the record (its ax)
+    add hl, de
+    ld de, wNX
+    jr .av\@
+.ah\@:
+    ld de, -9                   ; HL = the record + 2 (its ay)
+    add hl, de
     ld de, wNY
 .av\@:
     ld a, [de]
