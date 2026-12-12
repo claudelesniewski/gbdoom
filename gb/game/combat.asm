@@ -50,6 +50,8 @@ Combat:
     dec a
     jr z, .bul
     ld l, LOW(wShells)
+    dec a
+    jr nz, .spent               ; the fist
 .bul:
     ld a, [hl]
     and a
@@ -1073,6 +1075,7 @@ DEF SFX_DOOR   EQU 6
 DEF SFX_SIGHT  EQU 7
 DEF SFX_SHOTGUN EQU 8
 DEF SFX_BOOM   EQU 9
+DEF SFX_PUNCH  EQU 10
 DEF SECRETDOOR EQU 2           ; wBump of the secret door: slot 1, sector 68 (line 247 is marked secret)
 
 ; A = sound. Uses A, C, HL; no stack but the call (the VBlank handler calls it).
@@ -1117,3 +1120,4 @@ SfxTab:                         ; first register ($FF00 + n), then 5 values
     db $15, 0, $A0, $C1, $80, $C6       ; a monster wakes: a short mid tone
     db $1F, 0, 0, $F3, $66, $80         ; the shotgun: noise, loud, lower and longer than the pistol
     db $1F, 0, 0, $F5, $71, $80         ; a fireball bursts: noise, low and slow
+    db $1F, 0, 0, $F1, $67, $80         ; a punch lands: noise, a short low thud

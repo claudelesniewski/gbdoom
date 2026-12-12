@@ -157,6 +157,10 @@ z3 = zombies[2]
 vx, vy, va = kill(z3)
 check(xy(slot) == xy(z3), "the next death takes the last slot over")
 tele(vx, vy, va); run(20)
+for _ in range(8):                       # (wThSlot is rebuilt by each render, so a read can land
+    if m[WTHSLOT + slot] < NVIS:         # in the middle of one, more often while frames are slow)
+        break
+    tele(vx, vy, va); run(20)
 shots.append(pb.screen.image.convert("RGB"))
 check(m[WTHSLOT + slot] < NVIS, "... and it is drawn there")
 m[WAMMO] = 20

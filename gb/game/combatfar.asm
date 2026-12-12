@@ -4,9 +4,11 @@
 ; The shot (wShot 1 the pistol, 2 the shotgun). The pistol's bullet tests the 4 columns at
 ; the centre of the screen. The shotgun fires 7 pellets, as DOOM's A_FireShotgun, each 2
 ; columns wide, spread -5..5 columns (about 5.6 degrees, DOOM's spread) with more near the
-; centre; each does a pistol bullet's damage.
+; centre; each does a pistol bullet's damage. wShot 3 is the fist (Punch).
 Hitscan:
     ld a, [wShot]
+    cp 3
+    jp z, Punch
     dec a
     ld a, 1
     ld b, 4
@@ -124,6 +126,9 @@ HitOne:
     jr nz, .slot
     ret
 .hit:
+    ld a, [wMelee]
+    and a
+    jp nz, PunchHit
     ld a, [wHitId]
     ; fall through
 
@@ -349,8 +354,122 @@ Drop:
 DmgTab:
     db 5, 10, 15, 10
 
+; ---------------------------------------------------------------- the fist
+; DOOM's A_Punch: the first monster (or barrel) along the view within MELEERANGE (64 units)
+; takes (P_Random() % 10 + 1) * 2 points, with a thud. Here the first one under the 4 columns
+; at the centre, as for the pistol's bullet, if its centre is within 64 units of the player's.
+; Combat spends no ammunition on it, and it wakes the monsters near, as a shot does.
+DEF MELEER EQU 64
+Punch:
+    xor a
+    ld [wShot], a
+    ld a, 4
+    ld [wHitW], a
+    ldh a, [rSCX]               ; the screen centre is frame pixel 80 + SCX (signed)
+    sra a
+    add 40 - 2
+    ld [wHitC], a
+    ld a, 1
+    ld [wMelee], a
+    call HitOne
+    xor a
+    ld [wMelee], a
+    ret
+
+; HitOne found thing wHitId under the crosshair: hit it if it is in reach.
+PunchHit:
+    call PlayerXY
+    ld a, [wHitId]
+    call ThingRec
+    ld a, THBANK
+    ldh [rSVBK], a
+    ld de, wFlyP
+    call Far16.one              ; |dx|, |dy|, at most 255
+    ld b, a
+    call Far16.one
+    ld c, a
+    ld a, 1
+    ldh [rSVBK], a
+    ld a, b
+    cp MELEER + 1
+    ret nc
+    ld a, c
+    cp MELEER + 1
+    ret nc
+    ld hl, 0                    ; dx^2 + dy^2 <= MELEER^2
+    ld a, b
+    call .sq
+    ld a, c
+    call .sq
+    ld de, -(MELEER * MELEER + 1)
+    add hl, de
+    ret c
+    call Rand                   ; (rand % 10 + 1) * 2
+.m: sub 10
+    jr nc, .m
+    add 11
+    add a
+    push af
+    ld a, SFX_PUNCH
+    call Sfx
+    pop af
+    ld b, a
+    ld a, [wHitId]
+    jp DamageN
+.sq:                            ; HL += A * A
+    and a
+    ret z
+    ld e, a
+    ld d, 0
+.s: add hl, de
+    dec a
+    jr nz, .s
+    ret
+
+; From CombatFar each frame: a weapon switch wants the fist's tiles or the shotgun's (wWant)
+; and they are neither in VRAM nor staged: copy them from ROM to WSTAGE (WBANK), from where
+; WStep (weapondata.asm) sends them to VRAM over a few VBlanks.
+StageTiles:
+    ld a, [wWant]
+    ld c, a
+    ld a, [wStg]
+    cp c
+    ret z
+    ld a, [wRgn]
+    cp c
+    ret z
+    ld a, $FF
+    ld [wStg], a
+    ld hl, WeaponTiles + $800   ; the shotgun's in VRAM bank 1
+    ld a, c
+    and a
+    jr z, .src
+    ld hl, FistTiles
+.src:
+    ldh a, [rSVBK]
+    push af
+    ld a, WBANK
+    ldh [rSVBK], a
+    ld de, WSTAGE
+    ld bc, FISTBLK * 16
+.c: ld a, [hl+]
+    ld [de], a
+    inc de
+    dec bc
+    ld a, b
+    or c
+    jr nz, .c
+    pop af
+    ldh [rSVBK], a
+    xor a
+    ld [wStgPos], a
+    ld a, [wWant]
+    ld [wStg], a
+    ret
+
 ; From Combat each frame: something picked up (Pickups): its sound and effect; then the floor.
 CombatFar:
+    call StageTiles
     ld a, [wPicked]
     and a
     jr z, Nukage
@@ -426,6 +545,30 @@ PickEffect:
     ld e, [hl]                  ; the variable
     inc hl
     ld d, HIGH(wHealth)
+    ld a, [de]                  ; ammunition for an empty weapon, as DOOM's P_GiveAmmo: a clip
+    and a                       ; raises the pistol over the fist, shells the shotgun (if the
+    jr nz, .nosw                ; player has it) over the fist or the pistol
+    ld a, e
+    cp LOW(wAmmo)
+    jr nz, .shl
+    ld a, [wWeap]
+    cp 2
+    jr nz, .nosw
+    ld a, 3
+    ld [wWReq], a
+    jr .nosw
+.shl:
+    cp LOW(wShells)
+    jr nz, .nosw
+    ld a, [wHave]
+    and a
+    jr z, .nosw
+    ld a, [wWeap]
+    cp 1
+    jr z, .nosw
+    ld a, 2
+    ld [wWReq], a
+.nosw:
     ld a, [hl+]
     ld b, a                     ; points
     ld a, [wPickHalf]           ; dropped by a monster: half (DOOM's dropped clip 5, shotgun 4)
