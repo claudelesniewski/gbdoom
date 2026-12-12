@@ -8,7 +8,7 @@
 ; Thing record in RAM (WRAMX bank THBANK, 16 bytes, tools/gbmodel/mkthings.py):
 DEF T_SPR     EQU 6             ; sprite drawn
 DEF T_HP      EQU 10            ; health, 0 for things that are not (or no longer) monsters
-DEF T_EXTRA   EQU 11            ; its hit sprite; the corpse is the next one
+DEF T_EXTRA   EQU 11            ; its hit sprite; then the corpse, then the firing frame
 DEF T_PAIN    EQU 12            ; pain chance, 256ths
 DEF T_STATE   EQU 13            ; TS_*
 DEF T_TIMER   EQU 14            ; ticks (32 Hz) left in the state
@@ -150,11 +150,11 @@ Think:
 .fireend:
     FLD T_STATE
     ld [hl], TS_AWAKE
-    call Cooldown
-    jr .done
+    jr .own
 .painend:
     FLD T_STATE
     ld [hl], TS_AWAKE
+.own:
     FLD T_OWN
     ld b, [hl]
     FLD T_SPR
@@ -257,6 +257,12 @@ Attack:
     call Sfx
     FLD T_LIGHT                 ; DOOM's firing frames are full bright
     ld [hl], 31
+    FLD T_EXTRA                 ; ... and face the player: one sprite, extra + 2
+    ld a, [hl]
+    add 2
+    ld b, a
+    FLD T_SPR
+    ld [hl], b
     FLD T_STATE
     ld [hl], TS_FIRE
     inc l

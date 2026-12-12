@@ -8,7 +8,7 @@ cells (gb/src/things.asm, Things in gbrender.py).
 Layout (bank-relative addresses, bank mapped at $4000):
   $4000 per cell: pointer to its thing list (2), $0000 = none
   $4400 things, 16 bytes: x(2) y(2) floor(2) sprite lightrow facing (256ths of a turn) cell,
-        then for monsters health, first of the 2 extra sprites (hit or dying, dead),
+        then for monsters health, first of the 3 extra sprites (hit or dying, dead, firing),
         pain chance (256ths), state, timer (0 here), its own sprite. The game copies this
         table to RAM, where things can move, be hurt and die.
   $4C00 sprites (64 at most), 8 bytes: texel columns, texel rows, left offset (units), top offset (2,
@@ -49,8 +49,9 @@ PICKUP = {2014, 2015, 2011, 2012, 2007, 2008, 2018, 2019, 2001, 2002, 2003, 2046
 COUNTED = {2014, 2015}                   # DOOM's "items" tally: the bonuses
 MONSTER = {"POSS": (20, 200), "SPOS": (30, 170), "TROO": (60, 200)}   # health, pain chance
                                          # (256ths), from info.c
-EXTRA = {"POSS": ("H0", "L0"), "SPOS": ("H0", "L0"),   # hit (pain, and the start of dying),
-         "TROO": ("H1", "M0")}                         # dead
+EXTRA = {"POSS": ("H0", "L0", "F1"), "SPOS": ("H0", "L0", "F1"),   # hit (pain, and the start
+         "TROO": ("H1", "M0", "G1")}             # of dying), dead, firing (seen from the front:
+                                         # a monster fires facing the player; second bank)
 BANK2 = {"TROO"}                         # sprites in the second sprite bank
 GAIN = 1.7                               # luminance -> colour: sprites are dark, lift them
 
@@ -138,10 +139,10 @@ def build(w, m, W):
                 sprites.append((quantise(px, pal), lo, to, (kind if k == 0 else 0) | b2))
             if name in MONSTER:
                 extra[name] = len(sprites)
-                for f in EXTRA[name]:
+                for k, f in enumerate(EXTRA[name]):
                     names.append(name + f)
                     px, lo, to = patch(w, name + f)
-                    sprites.append((quantise(px, pal), lo, to, b2))
+                    sprites.append((quantise(px, pal), lo, to, 8 if k == 2 else b2))
         c = W.locate(t.x, t.y)
         if c < 0:                        # on a cell boundary after rounding: nearest cell
             c = next(iter(disc_cells(W, t.x, t.y, 2)), -1)
