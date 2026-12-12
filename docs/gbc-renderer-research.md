@@ -921,16 +921,16 @@ The map shows the current renderer. Each table gives the first survey (depth-fir
 
 | | median | p10 | p1 | worst |
 |---|---|---|---|---|
-| all poses (7936 → 7960) | 12.2 → 14.1 | 4.6 → 6.6 | 3.0 → 4.8 | 1.9 → 3.3 |
-| worst facing at each position | 5.0 → 6.9 | 3.2 → 5.0 | | |
+| all poses (7936 → 7960) | 12.2 → 14.2 | 4.6 → 6.6 | 3.0 → 4.8 | 1.9 → 3.3 |
+| worst facing at each position | 5.0 → 7.0 | 3.2 → 5.0 | | |
 | best facing at each position | 19.9 (capped) | | | |
 
 | Facing | E | NE | N | NW | W | SW | S | SE |
 |---|---|---|---|---|---|---|---|---|
-| median fps | 10.2 → 12.3 | 12.2 → 13.9 | 15.0 → 17.1 | 11.2 → 13.2 | 9.4 → 12.3 | 12.4 → 14.1 | 14.7 → 16.7 | 12.2 → 13.7 |
-| p10 fps | 4.4 → 6.6 | 4.9 → 7.3 | 6.5 → 7.8 | 4.5 → 6.2 | 3.9 → 6.0 | 4.2 → 6.2 | 6.1 → 7.6 | 4.7 → 6.3 |
+| median fps | 10.2 → 12.3 | 12.2 → 13.9 | 15.0 → 17.1 | 11.2 → 13.2 | 9.4 → 12.3 | 12.4 → 14.2 | 14.7 → 16.8 | 12.2 → 13.7 |
+| p10 fps | 4.4 → 6.7 | 4.9 → 7.3 | 6.5 → 7.9 | 4.5 → 6.2 | 3.9 → 6.0 | 4.2 → 6.2 | 6.1 → 7.6 | 4.7 → 6.4 |
 
-Round 8 (screen columns from a table, §5.3) adds about 1 % more: median 14.0 → 14.1, p5 5.7 → 5.8, p10 6.5 → 6.6, the worst pose 3.2 → 3.3 fps. Round 7 (vertex and exponent calls, §5.3) adds about 1 %: median 13.9 → 14.0, p10 6.4 → 6.5, p1 4.7 → 4.8 fps; the worst pose stays at 3.2. Round 6 (fewer round trips, §5.3) lifts the whole distribution by 3–5 %: median 13.4 → 13.9, p10 6.2 → 6.4, p1 4.5 → 4.7, the worst pose 3.1 → 3.2 fps. Round 5 (cheaper sprite drawing, `DrawThings` close up and run setup) leaves these figures within 0.1 fps: things are a small share of most poses. Its gain is in the things' own tail. Against an earlier survey of the same poses, `DrawThings` falls from 10.3 k to 8.9 k M-cycles on average and from 164 k to 110 k at worst.
+Round 9 (small vertex cuts, §5.3) moves the median to 14.2 fps and leaves the tail within 0.05 fps. Round 8 (screen columns from a table, §5.3) adds about 1 % more: median 14.0 → 14.1, p5 5.7 → 5.8, p10 6.5 → 6.6, the worst pose 3.2 → 3.3 fps. Round 7 (vertex and exponent calls, §5.3) adds about 1 %: median 13.9 → 14.0, p10 6.4 → 6.5, p1 4.7 → 4.8 fps; the worst pose stays at 3.2. Round 6 (fewer round trips, §5.3) lifts the whole distribution by 3–5 %: median 13.4 → 13.9, p10 6.2 → 6.4, p1 4.5 → 4.7, the worst pose 3.1 → 3.2 fps. Round 5 (cheaper sprite drawing, `DrawThings` close up and run setup) leaves these figures within 0.1 fps: things are a small share of most poses. Its gain is in the things' own tail. Against an earlier survey of the same poses, `DrawThings` falls from 10.3 k to 8.9 k M-cycles on average and from 164 k to 110 k at worst.
 
 The rounds help the heavy tail most: p1 rises by 60 % and the worst pose by 74 %, the median by 16 %. The best/worst facing ratio at a position falls from 3.6× to 2.6× (max 8.7× → 5.2×).
 
