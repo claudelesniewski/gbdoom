@@ -130,6 +130,13 @@ A one-column range costs 1,205 cycles instead of 2,012, and `RenderView` falls b
 | 6. Fewer round trips | 4.7 | 5.6 | 6.4 | 8.6 | 13.9 | 66% | 47% |
 | 7. Vertex and exponent calls | 4.8 | 5.7 | 6.5 | 8.7 | 14.0 | 67% | 47% |
 
+**8. Screen columns from a table** (`gen.py`, `render.asm`). A piece end's screen column comes from a one-byte table, one for each column mode (ROM banks 54 and 55), read in place by the `SCREENCOL` macro in `DoPiece`. It replaces the `ScreenCol` call, its two-bank `TAN88` lookup and the rounding (§5.3). Bit-exact. `cyclecheck` total 8.59 M → 8.50 M M-cycles (−1.0 %; −1.2 % in 40 columns). On the standable poses against round 7: p5 5.7 → 5.8 fps, p10 6.5 → 6.6, median 14.0 → 14.1, ≥ 10 fps 67 % → 68 %, and the worst pose 3.2 → 3.3; p1 stays at 4.8.
+
+| Round | p1 | p5 | p10 | p25 | median | ≥ 10 fps | ≥ 15 fps |
+|---|---|---|---|---|---|---|---|
+| 7. Vertex and exponent calls | 4.8 | 5.7 | 6.5 | 8.7 | 14.0 | 67% | 47% |
+| 8. Screen columns from a table | 4.8 | 5.8 | 6.6 | 8.8 | 14.1 | 68% | 47% |
+
 **Not in the CDF** (they change no surveyed cost):
 
 * **Latency prediction for walking** (5e792b4). Each frame is rendered from where the player will be when it is shown. This costs about 2.5 k cycles a frame in the game loop.
