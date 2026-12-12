@@ -327,6 +327,7 @@ Start:
     ld a, ASSETBANK
     ld [rROMB0], a
     call InitDoors
+    call InitLights
     call ThingsInit
     xor a
     ld [wShot], a

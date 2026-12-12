@@ -88,6 +88,7 @@ For example, the first SM83 renderer (4116b82) and the per-piece cuts (66e7102) 
 | (this PR) | **feature** | The imp's fireball and claw: a claw at melee range; otherwise a fireball in one of 3 spare thing slots that flies 11 units a tick (`TryAt` per 22-unit step), aims at the player's height, can be dodged and bursts on walls or on him (`BAL1` A–E). Walk-over lines now test the halfway point between two frames' positions. Renderer unchanged, `cyclecheck` +0.00 %; bit-exact |
 | (this PR) | fix (`ThingsInCell`) | A mover already projected from a chain is no longer clipped by the windows of the cells that list it where it was placed (`P_MOV`), as in the model: `tcheck.py` `GBMOVE=1` random views 1 → 0 differing. `cyclecheck` +0.08 %, baselines saved again |
 | (this PR) | **feature** | Exploding barrels: 20 health, solid, no waking or pain; killed, `BEXP` A–E full bright, and at D 128 − distance to the player and every live thing within 128 units, so barrels chain. Renderer unchanged, `cyclecheck` +0.00 % |
+| (this PR) | **feature** | Light effects: sector 40 blinks, 44 and 45 glow, 72 strobes (DOOM's specials 1, 8, 12). A light slot per sector dims its pieces' light rows and swaps its ceiling and floor shades from RAM; the game steps the slots per tick. Bit-exact with random lights, `cyclecheck` +0.10 % / +0.11 % (40 columns) |
 
 **0. First survey** (9c90d27). The baseline: depth-first portal traversal, as in PR #5. Heavy views walk the same cells many times: 94 cell visits for 32 distinct cells.
 

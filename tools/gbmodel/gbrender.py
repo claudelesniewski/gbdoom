@@ -318,6 +318,13 @@ class Renderer:
         c = (sx + 127) >> 8
         return (c + 1) & ~1 if self.half else c
 
+    ldim = {}                        # {sector: dim}: light effects lower the sector's shade rows
+
+    def shade(self, sec, light, bucket):
+        """T.shade with sector sec's light rows dimmed by its light effect (never below 0)."""
+        row = (min(max(light, 0), 255) >> 3) - self.ldim.get(sec, 0)
+        return self.T.shadetab[max(row, 0) * 256 + bucket]
+
     fog = 0x7FFF                     # log2(distance) * 2048 beyond which portals are not entered
     things = None                    # a Things set: sprites are projected and clipped during traversal
 
@@ -372,9 +379,9 @@ class Renderer:
         K = (0x8000 + L80 - self.fog) & 0xFFFF       # biased log of rows per unit at the fog depth
         top = self.edge(S[1] - self.eye, K, 1, 0, 0, True)
         bot = self.edge(S[0] - self.eye, K, 1, 0, 0, False)
-        sc = 5 if S[3] else T.shade(S[2], LOG_CEIL_Z >> 7)
-        sf = T.shade(S[2] + (48 if S[4] == 1 else 0), LOG_FLOOR_Z >> 7)
-        sw = T.shade(F[2] + p.axis, (max(self.fog, 0) >> 7) & 0xFF)
+        sc = 5 if S[3] else self.shade(p.back, S[2], LOG_CEIL_Z >> 7)
+        sf = self.shade(p.back, S[2] + (48 if S[4] == 1 else 0), LOG_FLOOR_Z >> 7)
+        sw = self.shade(sec_i, F[2] + p.axis, (max(self.fog, 0) >> 7) & 0xFF)
         self.stats["fog_walls"] = self.stats.get("fog_walls", 0) + 1
         self.draw_wall(f, c1, c2, top, bot, sc, sw, sf)
 
@@ -545,9 +552,9 @@ class Renderer:
                 bucket = 0 if Bz < 0x8000 else (Bz - 0x8000) >> 7
             else:
                 bucket = 255
-            sw = T.shade(F[2] + p.axis, bucket)
-            sc = 5 if F[3] else T.shade(F[2], LOG_CEIL_Z >> 7)
-            sf = T.shade(F[2] + (48 if F[4] == 1 else 0), LOG_FLOOR_Z >> 7)
+            sw = self.shade(sec_i, F[2] + p.axis, bucket)
+            sc = 5 if F[3] else self.shade(sec_i, F[2], LOG_CEIL_Z >> 7)
+            sf = self.shade(sec_i, F[2] + (48 if F[4] == 1 else 0), LOG_FLOOR_Z >> 7)
             top = self.edge(fceil - self.eye, BA1, s1, BA2, s2, True)
             bot = self.edge(F[0] - self.eye, BA1, s1, BA2, s2, False)
             if Bs is None:
