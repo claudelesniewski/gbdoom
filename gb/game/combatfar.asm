@@ -163,6 +163,9 @@ Damage:
     jr nz, .spr                 ; already in pain: the timer restarts
     jr .act
 .die:
+    push hl
+    call Drop
+    pop hl
     xor a
     ld [hl+], a                 ; T_HP = 0
     inc l
@@ -203,6 +206,110 @@ Damage:
 .out:
     ld a, 1
     ldh [rSVBK], a
+    ret
+
+; A monster dies (HL in its record, THBANK mapped): a zombieman drops a clip and a shotgun guy
+; his shotgun, as in DOOM's P_KillMobj. The item takes the next of the spare thing slots
+; (FIRSTDROP and up, round robin: the oldest goes when they run out), at the monster's place,
+; and joins its cell's chain of movers without being one (it never moves): ThingsBegin marks
+; it $FD so ThingsInCell draws it, and Pickups looks in the chain. T_EXTRA 1 marks it dropped
+; (half the ammunition), T_PAIN 1 that it is in a chain. Uses all registers.
+Drop:
+    ld a, l
+    and $F0
+    ld l, a
+    push hl                     ; the monster
+    or T_OWN
+    ld l, a
+    ld a, [hl]
+    cp SPR_TROO
+    jr z, .none
+    ld a, l
+    and $F0
+    or T_PAIN
+    ld l, a
+    ld a, [hl]
+    cp 170                      ; (the shotgun guys' pain chance)
+    ld b, SPR_SHOT
+    jr z, .s
+    ld b, SPR_CLIP
+.s: ld a, [wDropN]
+    inc a
+    cp NTHINGS - FIRSTDROP
+    jr c, .n
+    xor a
+.n: ld [wDropN], a
+    add FIRSTDROP
+    ld c, a                     ; C = the slot
+    push bc
+    call ThingRec
+    ld a, l
+    or T_PAIN
+    ld l, a
+    ld a, [hl]
+    and a
+    jr z, .fresh                ; not in a chain yet
+    ld a, l
+    and $F0
+    or T_CELL
+    ld l, a
+    ld e, [hl]
+    call Unlink
+.fresh:
+    pop bc                      ; B = sprite, C = slot
+    pop de                      ; DE = the monster's record
+    ld a, c
+    call ThingRec
+    push bc
+    ld b, 6
+.cp:                            ; x, y, floor
+    ld a, [de]
+    inc e
+    ld [hl+], a
+    dec b
+    jr nz, .cp
+    pop bc
+    ld a, b
+    ld [hl+], a                 ; T_SPR
+    ld a, e
+    and $F0
+    or T_CELL
+    ld e, a
+    ld a, [de]
+    push af
+    push hl
+    ld l, a                     ; the cell's light: CellInfo + 4 cell + 2
+    ld h, 0
+    add hl, hl
+    add hl, hl
+    ld de, CellInfo + 2
+    add hl, de
+    ld a, [hl]
+    pop hl
+    ld [hl+], a                 ; T_LIGHT
+    inc l                       ; T_FACE
+    pop af
+    ld e, a                     ; E = the cell
+    ld [hl+], a                 ; T_CELL
+    xor a
+    ld [hl+], a                 ; T_HP
+    inc a
+    ld [hl+], a                 ; T_EXTRA: dropped
+    ld [hl+], a                 ; T_PAIN: in a chain
+    ld [wDrops], a
+    dec a
+    ld [hl+], a                 ; T_STATE
+    ld [hl+], a                 ; T_TIMER
+    ld [hl], b                  ; T_OWN
+    ld h, HIGH(wThGone)         ; there to be picked up
+    ld l, c
+    ld [hl], a
+    call Link                   ; C = node, E = cell
+    ld a, 1
+    ld [wThChg], a
+    ret
+.none:
+    pop hl
     ret
 
 DmgTab:
@@ -287,6 +394,11 @@ PickEffect:
     ld d, HIGH(wHealth)
     ld a, [hl+]
     ld b, a                     ; points
+    ld a, [wPickHalf]           ; dropped by a monster: half (DOOM's dropped clip 5, shotgun 4)
+    and a
+    jr z, .full
+    srl b
+.full:
     ld c, [hl]                  ; most
     inc hl
     ld a, [de]

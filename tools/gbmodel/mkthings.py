@@ -168,6 +168,9 @@ def build(w, m, W):
         rom[ptr - 0x4000] = len(ids)
         rom[ptr - 0x4000 + 1:ptr - 0x4000 + 1 + len(ids)] = bytes(ids)
         ptr += 1 + len(ids)
+    nplaced = len(things)                # the rest, up to 128, are for dropped items (combatfar.asm,
+    clip = names.index(SPRITE[2007])     # Drop): at 0, 0, in no list, marked dropped (extra 1)
+    things += [(0, 0, 0, clip, 0, 0, 0, 0, 1, 0)] * (128 - nplaced)
     rom2[DATA - 0x4000:ptr - 0x4000] = rom[DATA - 0x4000:ptr - 0x4000]   # the lists, in both banks
     ptr2 = ptr                           # (Pickups reads them with the second bank mapped)
     for i, (x, y, fl, s, lr, c, ang, hp, ex, pain) in enumerate(things):
@@ -192,7 +195,7 @@ def build(w, m, W):
             ptr = p
         struct.pack_into("<BBBhHB", rom, SPRITES - 0x4000 + 8 * s, tw, th, lo, to, ctab, kind)
     assert ptr <= 0x8000 and ptr2 <= ptr, (hex(ptr), hex(ptr2))   # (bank 2 ends first: MIRROR)
-    return bytes(rom), ptr, names, sprites, things, lists, bytes(rom2[DATA - 0x4000:ptr2 - 0x4000])
+    return bytes(rom), ptr, names, sprites, things, lists, bytes(rom2[DATA - 0x4000:ptr2 - 0x4000]), nplaced
 
 
 def preview(sprites, path):
@@ -225,7 +228,7 @@ if __name__ == "__main__":
     w = wadlib.Wad(sys.argv[1])
     m = wadlib.Map(w, "E1M1")
     W = World(sys.argv[2])
-    rom, end, names, sprites, things, lists, data2 = build(w, m, W)
+    rom, end, names, sprites, things, lists, data2, nplaced = build(w, m, W)
     os.makedirs(sys.argv[3], exist_ok=True)
     open(os.path.join(sys.argv[3], "things.bin"), "wb").write(rom[:end - 0x4000])
     open(os.path.join(sys.argv[3], "things2.bin"), "wb").write(data2)
@@ -248,7 +251,7 @@ if __name__ == "__main__":
     with open(os.path.join(sys.argv[3], "things.inc"), "w") as f:
         for t in sorted(PICKUP | {3001}):        # pickups' and the imp's sprite numbers (255: none)
             f.write(f"DEF SPR_{SPRITE[t][:4]} EQU {names.index(SPRITE[t]) if SPRITE[t] in names else 255}\n")
-        f.write(f"DEF NTHINGS EQU {len(things)}\nDEF NSPRITES EQU {len(sprites)}\n"
+        f.write(f"DEF NTHINGS EQU {len(things)}\nDEF FIRSTDROP EQU {nplaced}\nDEF NSPRITES EQU {len(sprites)}\n"
                 f"DEF NITEMS EQU {sum(1 for t in things if sprites[t[3]][3] & 2)}\n"
                 f"DEF NSECRETS EQU {len(secrets)}\n")
     if len(sys.argv) > 4:
