@@ -1830,12 +1830,19 @@ MulS16::
     ld d, a
 .dpos:
     ld hl, 0
-    ld a, d                     ; a byte-sized multiplier needs only 8 steps: D = it, E = 0
+    ld a, d                     ; a byte-sized factor needs only 8 steps: D = it, E = 0
+    and a
+    jr z, .d8
+    ld a, b
     and a
     ld a, 16
     jr nz, .loop
-    ld d, e
-    ld e, l
+    ld b, d                     ; B = 0: swap the factors
+    ld d, c
+    ld c, e
+    jr .s8
+.d8:ld d, e
+.s8:ld e, l
     ld a, 8
 .loop:
     add hl, hl

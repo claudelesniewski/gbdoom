@@ -1,5 +1,30 @@
 ; The collision test, in COLBANK beside its records (moved from game.asm).
 
+MACRO RECHL                     ; HL = wRec
+    ld a, [wRec]
+    ld l, a
+    ld a, [wRec + 1]
+    ld h, a
+ENDM
+MACRO RECFLAGS                  ; HL = wRec + 11, the record's flags
+    ld a, [wRec]
+    add 11
+    ld l, a
+    ld a, [wRec + 1]
+    adc 0
+    ld h, a
+ENDM
+MACRO NEXTREC                   ; wRec and HL += 12
+    ld a, [wRec]
+    add 12
+    ld [wRec], a
+    ld l, a
+    ld a, [wRec + 1]
+    adc 0
+    ld [wRec + 1], a
+    ld h, a
+ENDM
+
 ; Is (wNX, wNY) a legal position, starting from cell hCell? Carry clear: yes, and wNCell
 ; is its cell. Per cell, first the passable portals: beyond one, continue in the neighbour.
 ; Then the blocking lines (walls, shut doors): the point must not be beyond one, nor within
@@ -23,7 +48,7 @@ TryMove::
     jr z, .pend
     dec a
     ld [wCnt], a
-    call RecFlags
+    RECFLAGS
     bit 0, [hl]
     jr z, .pnext
     bit 6, [hl]
@@ -31,7 +56,7 @@ TryMove::
     call DoorShut
     jr nz, .pshut               ; a shut door is a wall: second pass
 .popen:
-    call RecHL
+    RECHL
     call Cross
     bit 7, d
     jr nz, .pnear
@@ -66,7 +91,7 @@ TryMove::
     scf
     ret
 .pshut:
-    call RecHL
+    RECHL
     call Cross
 .pnear:                         ; wNearP = 1 if NudgeAt would step the point off this line
     ld a, [wAx]                 ; (the same test: closer than NEAR)
@@ -84,7 +109,7 @@ TryMove::
     ld a, 1
     ld [wNearP], a
 .pnext:
-    call NextRec
+    NEXTREC
     jp .ppiece
 .walls:
     call CellPieces
@@ -96,7 +121,7 @@ TryMove::
     ld [wCnt], a
     xor a
     ld [wDoorHit], a
-    call RecFlags
+    RECFLAGS
     bit 0, [hl]
     jr z, .wall0
     bit 6, [hl]
@@ -114,7 +139,7 @@ TryMove::
     call DoorShut               ; the wall of a sloped dynamic line: none while passable
     jr z, .wnext
 .wall:
-    call RecHL
+    RECHL
     call Cross
     bit 7, d
     jr nz, .near
@@ -149,8 +174,8 @@ TryMove::
 .b: scf
     ret
 .wnext:
-    call NextRec
-    jr .wpiece
+    NEXTREC
+    jp .wpiece
 
 ; HL = wRec
 RecHL:
@@ -173,9 +198,9 @@ RecFlags:
 ; Axis-aligned record wRec: carry set if the point's coordinate along the line, t (from a),
 ; is within RADIUS of the segment [0, d]: -RADIUS < t < d + RADIUS (d made positive).
 Alongside:
-    call RecFlags
+    RECFLAGS
     ld b, [hl]
-    call RecHL
+    RECHL
     ld de, wNY                  ; vertical: along y, from ay with dy
     bit 3, b
     jr z, .h
@@ -235,7 +260,7 @@ Alongside:
 ; Record wRec: carry set if the point's coordinate along the line's major axis lies within the
 ; segment's: 0 <= t <= d, with t from a and d = dx or dy, both made positive.
 Within:
-    call RecHL
+    RECHL
     inc hl
     inc hl
     inc hl
@@ -267,7 +292,7 @@ Within:
     sub e
     ld a, b
     sbc d
-    call RecHL
+    RECHL
     ld de, wNX
     jr nc, .g
     inc hl
@@ -330,7 +355,7 @@ NudgeAt:
 .piece:
     ld a, [wCnt]
     and a
-    jr z, .endpass
+    jp z, .endpass
     dec a
     ld [wCnt], a
     ld a, 8
@@ -394,8 +419,8 @@ NudgeAt:
     ld [wIter], a
     jr nz, .again
 .next:
-    call NextRec
-    jr .piece
+    NEXTREC
+    jp .piece
 .endpass:
     ld a, [wPushed]             ; a second pass only if this one moved the view
     and a
