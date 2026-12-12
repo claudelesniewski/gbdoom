@@ -13,6 +13,7 @@ DEF TAN88_LO  EQU 40   ; 1 bank each half
 DEF TAN88_HI  EQU 41
 DEF LOGCOS_LO EQU 42
 DEF LOGCOS_HI EQU 43
+DEF SCOL_BANK EQU 54   ; SCREENCOL's column: (TAN88 + 127) >> 8, one byte; + 1: in 40 columns
 
 FOR B, 0, 4
 SECTION "log_lo_{B}", ROMX[$4000], BANK[LOG_LO + B]
@@ -55,3 +56,7 @@ ShadeTab:
 SECTION "colpsi", ROM0
 ColPsi::                    ; per column: psi (BAM, 2 bytes), log2(cos psi) (2 bytes)
     INCBIN "colpsi.bin"
+SECTION "scol", ROMX[$4000], BANK[SCOL_BANK]
+    INCBIN "scol.bin"
+SECTION "scol2", ROMX[$4000], BANK[SCOL_BANK + 1]
+    INCBIN "scol2.bin"
