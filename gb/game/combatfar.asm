@@ -558,12 +558,39 @@ ImpAttack:
     ld [hl], a                  ; drawn
     call Link                   ; C = node, E = cell
     call Aim
+    call MissRelist
     ld a, 1
     ld [wDrops], a              ; (ThingsBegin: drawn from the chains)
     ld [wThChg], a
     ld hl, wActN
     inc [hl]
     ret
+
+; The fireball C (THBANK mapped) is listed in the chains of the cells its sprite reaches, as
+; a walking monster is (Relist): it joins wMovers when first thrown and stays there, as the
+; slot is reused. With wMovers full, only its own cell's chain lists it.
+MissRelist:
+    ld a, [wNMov]
+    ld b, a
+    ld hl, wMovers
+    ld e, 0
+.f: ld a, e
+    cp b
+    jr z, .add
+    ld a, [hl+]
+    cp c
+    jr z, .have
+    inc e
+    jr .f
+.add:
+    cp NMOVMAX
+    ret nc
+    ld [hl], c
+    inc a
+    ld [wNMov], a
+.have:
+    ld a, e
+    jp RelistAsset
 
 ; The fireball C, just thrown by the imp at wTB, aims at the player as DOOM's P_SpawnMissile
 ; does: its height changes by T_OWN.T_PAIN (8.8, signed) per FLYSTEP, so that it is level
@@ -873,7 +900,7 @@ FlyStep:
     FLD T_CELL
     ld a, [wNCell]
     cp [hl]
-    jr z, .player
+    jr z, .list
     ld e, [hl]                  ; a new cell: move it to that chain
     ld [hl], a
     call ThingId
@@ -884,6 +911,10 @@ FlyStep:
     FLD T_CELL
     ld e, [hl]
     call Link
+.list:                          ; and the chains of the cells it reaches
+    call ThingId
+    ld c, a
+    call MissRelist
 .player:
     and a
     ret

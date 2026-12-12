@@ -2,6 +2,7 @@
 starts, and the lines next to them (passable only at some heights). The player is teleported
 between the steps; the test prints PASS or FAIL per step and ALL PASS at the end.
 usage: lifttest.py ROM SYM CELLS [OUT.png]"""
+import math
 import os
 import sys
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "gbasm"))
@@ -64,7 +65,8 @@ run(200); show('later'); check(floor(0) == -40 and st(0) == 0, 'closet at -40')
 # 3. Into the closet from 57, and on into 58
 tele(3420, -3400, 270); run(30)
 run(16, 'up'); show('walked into the closet'); check(sec() == 59, 'in the closet'); shot()
-setang(240); run(60, 'up'); show('on into 58'); check(sec() == 58, 'in 58')
+px, py = pos()                  # aim at a point in 58 (a fixed heading can catch the wall)
+setang(math.degrees(math.atan2(-3617 - py, 3373 - px)) % 360); run(60, 'up'); show('on into 58'); check(sec() == 58, 'in 58')
 # 4. The lift 70, up: blocked from 58
 tele(3480, -3872, 0); run(30); show('58 west of the lift'); shot()
 run(60, 'up'); show('walk east'); check(sec() == 58, 'lift blocked while up')
