@@ -602,8 +602,7 @@ DEF wMvY      EQU $B1F8
 DEF wMvOX     EQU $B1FA         ; the position now (also Solid's "from")
 DEF wMvOY     EQU $B1FC
 DEF wSNew     EQU $B1FE
-DEF wSTXL     EQU $B1EF         ; Solid: wNX + SOLIDR (low, high)
-DEF wSTXH     EQU $B1FF
+DEF wSTXH     EQU $B1FF         ; Solid: high byte of wNX + SOLIDR (the low byte stays in C)
 DEF wMvDir    EQU $B1E9         ; the direction of the step
 DEF SOLIDR    EQU 36            ; the player's radius 16 + a zombie's 20
 
@@ -945,7 +944,7 @@ Solid:
     ld b, a
     ld a, [wNX]
     add SOLIDR
-    ld [wSTXL], a
+    ld c, a                     ; C = low byte of wNX + SOLIDR
     ld a, [wNX + 1]
     adc 0
     ld [wSTXH], a
@@ -960,16 +959,24 @@ Solid:
     ld a, l
     and $F0
     ld l, a
-    ld a, [wSTXL]
+    ld a, c                     ; the low byte first: most movers fail there
     sub [hl]
-    ld c, a
-    inc l
-    ld a, [wSTXH]
-    sbc [hl]
-    jr nz, .mn
-    ld a, c
+    inc l                       ; (keeps the borrow)
+    jr c, .mbr
     cp 2 * SOLIDR
     jr nc, .mn
+    ld a, [wSTXH]
+    cp [hl]
+    jr nz, .mn
+    jr .mhit
+.mbr:
+    cp 2 * SOLIDR
+    jr nc, .mn
+    ld a, [wSTXH]
+    dec a
+    cp [hl]
+    jr nz, .mn
+.mhit:
     dec e
     ld a, [de]
     inc e
