@@ -1,6 +1,7 @@
 """Test the shotgun in PyBoy: shells are kept before it is found; picking it up gives 8 shells
 and raises it; one shot spends a shell and its pellets do more than a pistol bullet; Select
-swaps weapons; with no shells left the pistol comes up. Prints PASS or FAIL per step and
+cycles pistol, shotgun, fist; with no shells left the pistol comes up, and Select skips the
+empty shotgun. Prints PASS or FAIL per step and
 ALL PASS at the end.
 usage: shotguntest.py ROM SYM CELLS THINGS.INC [OUT.png]"""
 import os
@@ -105,9 +106,11 @@ def settle(n=90):
             break
 
 
-# 1. Without the shotgun, Select does nothing, and shells are kept for it
-run(10); run(4, "select"); run(30)
-check(m[WWEAP] == 0 and m[WWSW] == 0, "pistol only: Select does nothing")
+# 1. Without the shotgun, Select goes between the pistol and the fist, and shells are kept for it
+run(10); run(4, "select"); settle()
+check(m[WWEAP] == 2 and m[WWSW] == 0, "no shotgun: Select raises the fist")
+run(4, "select"); settle()
+check(m[WWEAP] == 0 and m[WWSW] == 0, "... and Select the pistol again")
 shel = things("SHEL")[0]
 walk_onto(*xy(shel))
 check(m[WSHELLS] == 4 and m[WGONE + shel] == 1 and m[WWEAP] == 0, f"shells without the shotgun: 4 ({m[WSHELLS]})")
@@ -143,7 +146,9 @@ check(m[WSHELLS] == 11, "a shot spends one shell")
 check(hp0 - hp1 > 15 or (hp1 == 0 and hp0 > 15), f"pellets: {hp0 - hp1} damage from one shot")
 shots.append(pb.screen.image.convert("RGB"))
 
-# 4. Select: the pistol, then the shotgun again
+# 4. Select: the fist, the pistol, then the shotgun again
+run(4, "select"); settle()
+check(m[WWEAP] == 2 and hud(2, 17, 3) == [T_SPACE] * 3, "Select: the fist, no ammunition on the HUD")
 run(4, "select"); settle()
 check(m[WWEAP] == 0 and hud(2, 17, 3) == digits(m[WAMMO]), "Select: the pistol, its bullets on the HUD")
 run(4, "select"); settle()
@@ -154,7 +159,7 @@ m[WSHELLS] = 0
 settle(10); settle()
 check(m[WWEAP] == 0, "no shells: the pistol comes up")
 run(4, "select"); settle()
-check(m[WWEAP] == 0, "... and Select leaves it down while it is empty")
+check(m[WWEAP] == 2, "... and Select skips it while it is empty (the fist)")
 
 if len(sys.argv) > 5 and shots:
     from PIL import Image

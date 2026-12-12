@@ -90,6 +90,7 @@ For example, the first SM83 renderer (4116b82) and the per-piece cuts (66e7102) 
 | (this PR) | **feature** | Exploding barrels: 20 health, solid, no waking or pain; killed, `BEXP` A–E full bright, and at D 128 − distance to the player and every live thing within 128 units, so barrels chain. Renderer unchanged, `cyclecheck` +0.00 % |
 | (this PR) | **feature** | Light effects: sector 40 blinks, 44 and 45 glow, 72 strobes (DOOM's specials 1, 8, 12). A light slot per sector dims its pieces' light rows and swaps its ceiling and floor shades from RAM; the game steps the slots per tick. Bit-exact with random lights, `cyclecheck` +0.10 % / +0.11 % (40 columns) |
 | (this PR) | fix (fireballs) | A fireball is a mover from its first throw, so `Relist` lists it in the cells it reaches and it is no longer cut off at portals; `ThingsBegin` skips a spent one. `cyclecheck` +0.00 % |
+| (this PR) | **feature** | The fist: `PUNG` A–D, 54 objects streamed by GDMA into the first 108 tiles of VRAM bank 1 over the shotgun's (and back) during a switch, from a WRAMX staging copy. Select cycles pistol, shotgun, fist; the fist comes up when ammunition runs out; a punch reaches 64 units for (rand % 10 + 1) × 2. The weapon's step moved to WRAMX bank 6 with its own stack (ROM0: 12 → 526 bytes free). Renderer unchanged, `cyclecheck` +0.00 % |
 
 **0. First survey** (9c90d27). The baseline: depth-first portal traversal, as in PR #5. Heavy views walk the same cells many times: 94 cell visits for 32 distinct cells.
 

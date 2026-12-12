@@ -1140,20 +1140,7 @@ VBlankISR:
     ret
 
 ; In VBlank with at least 2 lines left: OAM DMA if the shadow changed, the red palette.
-VBlankLate:
-    ld a, [wWDma]
-    and a
-    jr z, .pal
-    xor a
-    ld [wWDma], a
-    ldh a, [rSVBK]
-    ld c, a
-    ld a, WBANK
-    ldh [rSVBK], a
-    call hOamDma
-    ld a, c
-    ldh [rSVBK], a
-.pal:
+VBlankLate:                     ; (the weapon's OAM DMA is in WStep)
     ld a, [wRed]
     and a
     jr z, .off
@@ -2507,18 +2494,30 @@ UpdateHud:
     ld a, T_PCT
     ld [de], a
     inc de
-    ld a, [wWeap]               ; the weapon's ammunition
+    ld a, [wWeap]               ; the weapon's ammunition (none for the fist)
+    cp 2
+    jr z, .fist
     and a
     ld a, [wAmmo]
     jr z, .am
     ld a, [wShells]
 .am:
     call Num3
+.arm:
     ld a, [wArmor]
     call Num3
     ld a, T_PCT
     ld [de], a
     ret
+.fist:
+    ld a, T_SPACE
+    ld [de], a
+    inc de
+    ld [de], a
+    inc de
+    ld [de], a
+    inc de
+    jr .arm
 
 ; [DE..DE+2] = A in 3 digit tiles, leading zeros blank; DE += 3
 Num3:
@@ -2632,6 +2631,8 @@ Font:
 WeaponTiles:
     INCBIN "weapon.bin"
 WeaponTilesEnd:
+FistTiles:                      ; streamed over the shotgun's (StageTiles, combatfar.asm)
+    INCBIN "fist.bin"
 INCLUDE "weapondata.asm"
 INCLUDE "fogbudget.inc"
 

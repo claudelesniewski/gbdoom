@@ -57,7 +57,13 @@ WeaponInit:
     ld [wWBy], a
     ld [wWEnd], a
     ld [wWDma], a
-    inc a
+    ld [wRgn], a                ; the shotgun's tiles are in VRAM, none staged
+    ld [wWant], a
+    ld [wStgPos], a
+    ld [wMelee], a
+    dec a
+    ld [wStg], a
+    ld a, 1
     ld [wWDty], a
     ldh a, [rSVBK]              ; clear the shadow and OAM
     push af
