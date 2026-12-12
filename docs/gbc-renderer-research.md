@@ -912,18 +912,18 @@ The map shows the current renderer. Each table gives the first survey (depth-fir
 
 | | median | p10 | p1 | worst |
 |---|---|---|---|---|
-| all poses (7936 → 7960) | 12.2 → 13.9 | 4.6 → 6.4 | 3.0 → 4.7 | 1.9 → 3.2 |
+| all poses (7936 → 7960) | 12.2 → 14.0 | 4.6 → 6.5 | 3.0 → 4.8 | 1.9 → 3.2 |
 | worst facing at each position | 5.0 → 6.8 | 3.2 → 4.9 | | |
 | best facing at each position | 19.9 (capped) | | | |
 
 | Facing | E | NE | N | NW | W | SW | S | SE |
 |---|---|---|---|---|---|---|---|---|
-| median fps | 10.2 → 12.0 | 12.2 → 13.7 | 15.0 → 16.9 | 11.2 → 12.9 | 9.4 → 12.0 | 12.4 → 13.9 | 14.7 → 16.5 | 12.2 → 13.4 |
-| p10 fps | 4.4 → 6.5 | 4.9 → 7.2 | 6.5 → 7.7 | 4.5 → 6.0 | 3.9 → 5.8 | 4.2 → 6.0 | 6.1 → 7.4 | 4.7 → 6.2 |
+| median fps | 10.2 → 12.2 | 12.2 → 13.8 | 15.0 → 17.0 | 11.2 → 13.1 | 9.4 → 12.2 | 12.4 → 14.1 | 14.7 → 16.6 | 12.2 → 13.6 |
+| p10 fps | 4.4 → 6.6 | 4.9 → 7.2 | 6.5 → 7.8 | 4.5 → 6.1 | 3.9 → 5.9 | 4.2 → 6.1 | 6.1 → 7.5 | 4.7 → 6.3 |
 
-Round 6 (fewer round trips, §5.3) lifts the whole distribution by 3–5 %: median 13.4 → 13.9, p10 6.2 → 6.4, p1 4.5 → 4.7, the worst pose 3.1 → 3.2 fps. Round 5 (cheaper sprite drawing, `DrawThings` close up and run setup) leaves these figures within 0.1 fps: things are a small share of most poses. Its gain is in the things' own tail. Against an earlier survey of the same poses, `DrawThings` falls from 10.3 k to 8.9 k M-cycles on average and from 164 k to 110 k at worst.
+Round 7 (vertex and exponent calls, §5.3) adds about 1 %: median 13.9 → 14.0, p10 6.4 → 6.5, p1 4.7 → 4.8 fps; the worst pose stays at 3.2. Round 6 (fewer round trips, §5.3) lifts the whole distribution by 3–5 %: median 13.4 → 13.9, p10 6.2 → 6.4, p1 4.5 → 4.7, the worst pose 3.1 → 3.2 fps. Round 5 (cheaper sprite drawing, `DrawThings` close up and run setup) leaves these figures within 0.1 fps: things are a small share of most poses. Its gain is in the things' own tail. Against an earlier survey of the same poses, `DrawThings` falls from 10.3 k to 8.9 k M-cycles on average and from 164 k to 110 k at worst.
 
-The four rounds help the heavy tail most: p1 rises by 50 % and the worst pose by 63 %, the median by 10 %. The best/worst facing ratio at a position falls from 3.6× to 2.7× (max 8.7× → 5.4×).
+The rounds help the heavy tail most: p1 rises by 60 % and the worst pose by 68 %, the median by 15 %. The best/worst facing ratio at a position falls from 3.6× to 2.6× (max 8.7× → 5.2×).
 
 * **Facing matters more than position.** At a typical position the best facing renders 2.7× faster than the worst (p90 4.0×, max 5.4×; first survey 3.6×, 6.0×, 8.7×).
   Nearly every position has a facing at the 19.9 fps cap, usually into a nearby wall, and one below 6 fps.
