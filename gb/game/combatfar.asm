@@ -872,11 +872,14 @@ BallThing:
     cp e
     jr z, .spare
     call ImpDamage
+    push bc
     ld b, e
     ld a, c
     call DamageN
     ld a, THBANK
     ldh [rSVBK], a
+    pop bc
+    call Provoke
 .spare:
     scf
     ret
@@ -1164,3 +1167,168 @@ Far16:
 .big:
     ld a, 255
     ret
+
+; Fire at the player, or at wTgtOn: zombiemen 1 bullet, shotgun guys 3 pellets (the ones with pain chance
+; 170), each 3-15 points; imps claw or throw a fireball (ImpAttack, combatfar.asm: Think's
+; CellLight has mapped ASSETBANK). DOOM spreads a monster's bullets by up to 22.5 degrees,
+; so the chance of a hit about halves each time the distance doubles (HitTab).
+AttackFar:
+    ld a, SFX_MSHOT
+    call Sfx
+    FLD T_LIGHT                 ; DOOM's firing frames are full bright
+    ld [hl], 31
+    FLD T_EXTRA                 ; ... and face the player: one sprite, extra + 2
+    ld a, [hl]
+    add 2
+    ld b, a
+    FLD T_SPR
+    ld [hl], b
+    FLD T_STATE
+    ld [hl], TS_FIRE
+    inc l
+    ld [hl], FIRET
+    FLD T_OWN
+    ld a, [hl]
+    cp SPR_TROO
+    jp z, ImpAttack
+    ldh a, [hVLdist + 1]        ; log2(d) * 8: index (L - 40) / 4, 0..12
+    sub 40
+    jr nc, .p
+    xor a
+.p: srl a
+    srl a
+    cp 12
+    jr c, .q
+    ld a, 12
+.q: add LOW(HitTab)
+    ld l, a
+    ld a, 0
+    adc HIGH(HitTab)
+    ld h, a
+    ld a, [hl]
+    ld [wThr], a
+    FLD T_PAIN
+    ld a, [hl]
+    ld c, 1
+    cp 200
+    jr z, .one
+    ld c, 3
+.one:
+    ld e, 0                     ; damage
+.bul:
+    call Rand
+    ld hl, wThr
+    cp [hl]
+    jr nc, .miss
+    call Rand
+    and 7
+    add LOW(BulletTab)
+    ld l, a
+    ld a, 0
+    adc HIGH(BulletTab)
+    ld h, a
+    ld a, e
+    add [hl]
+    ld e, a
+.miss:
+    dec c
+    jr nz, .bul
+    ld a, e
+    and a
+    ret z
+    ; fall through
+
+; The player takes E points, or the monster target of the one thinking (wTgtOn).
+PlayerHurt:
+    ld a, [wTgtOn]
+    and a
+    jr nz, HurtTgt
+    ld a, [wGod]
+    and a
+    jr nz, PlayerHurtArmour.flash
+PlayerHurtArmour:               ; (no god check) armour takes its share first, as in DOOM's
+    ld a, [wArmT]               ; P_DamageMobj: green 1/3 and blue 1/2 of the damage, floored,
+    and a                       ; while points are left
+    jr z, .health
+    ld c, 0
+    dec a
+    ld a, e
+    jr nz, .half
+.third:                         ; C = E / 3
+    sub 3
+    jr c, .saved
+    inc c
+    jr .third
+.half:
+    srl a
+    ld c, a
+.saved:
+    ld a, [wArmor]
+    sub c
+    jr z, .gone
+    jr nc, .keep
+.gone:
+    ld a, [wArmor]              ; not more than that: it all goes, and the class with it
+    ld c, a
+    xor a
+    ld [wArmT], a
+.keep:
+    ld [wArmor], a
+    ld a, e
+    sub c
+    ld e, a
+.health:
+    ld a, [wHealth]
+    sub e
+    jr nc, .h
+    xor a
+.h: ld [wHealth], a
+.flash:
+    ld a, SFX_HURT
+    call Sfx
+    ld a, 10
+    ld [wRed], a
+    ld a, 1
+    ld [wThChg], a              ; show the health even at rest
+    ret
+HurtTgt:
+    dec a
+    ld c, a
+    push bc
+    ld b, e
+    call DamageN
+    ld a, THBANK
+    ldh [rSVBK], a
+    call ThingId                ; the attacker, at wTB
+    pop bc
+    ld b, a
+    ; fall through
+
+; C = a thing just hurt by the monster B (THBANK mapped): a monster (not a barrel) wakes and
+; turns on B.
+Provoke:
+    ld a, c
+    call ThingRec
+    ld a, l
+    or T_PAIN
+    ld l, a
+    ld a, [hl]
+    and a
+    ret z
+    ld a, l
+    and $F0
+    ld l, a
+    call Wake
+    ld l, c
+    ld h, HIGH(wTgt)
+    ld a, b
+    inc a
+    ld [hl], a
+    ret
+
+HitTab:                         ; 256ths, by half octave of distance from 32 units
+    db 230, 230, 217, 175, 140, 105, 75, 52, 37, 26, 18, 13, 9
+
+BulletTab:                      ; (rand % 5 + 1) * 3, near enough
+    db 3, 6, 9, 12, 15, 6, 9, 12
+

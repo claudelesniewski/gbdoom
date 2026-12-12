@@ -106,7 +106,7 @@ def throw(px, py, limit=40 * 34):
         if k % 8 == 0:
             tele1(px, py, 270)
         pb.tick()
-        b = balls()
+        b = [i for i in balls() if rec(i)[13] == 4]     # flying, not a last one still bursting
         if b:
             m[4, 0xD000 + 16 * imp + 14] = 255      # no other shot meanwhile
             return b[0]
@@ -215,13 +215,16 @@ for kind_imp in (False, True):
     hp1, (ex, ey) = rec(t)[10], xy(b)
     print("blocker", t, "imp" if kind_imp else "zombie", "hp", hp0, "->", hp1, "burst at", (ex, ey),
           "target", (tx, ty), "health", m[WHEALTH])
-    near = rec(b)[13] == 5 and abs(ey - ty) <= 26 + 22
+    # it bursts within one step (FLYSTEP 22) of where it would touch: a zombie is hit at 26
+    # (its radius 20 + the ball's 6); an imp stops it as a wall of SOLIDR 36 (Solid) does
+    near = rec(b)[13] == 5 and abs(ey - ty) <= (36 if kind_imp else 26) + 22
     if kind_imp:
         check(near and hp1 == hp0, "another imp stops the fireball, unhurt")
     else:
         check(near and hp1 < hp0 and hp0 - hp1 in range(3, 25, 3) or (near and hp1 == 0),
               "a zombieman in the way takes 3-24 and the fireball bursts on it")
         check(abs(ey - by) < abs(ty - by), "it bursts short of the zombieman, not past it")
+        check(m[4, 0xDC00 + t] == imp + 1, "the zombieman turns on the imp (wTgt)")
     put(t, *home)                             # out of the next one's way
     run(120)
 
