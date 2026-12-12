@@ -959,28 +959,19 @@ Exp24:
     ld de, $FFFF
     ret
 
-; HL = j (0..$4000, view angle + 8192) -> A = first column whose centre is right of it
-; (in 40-column mode, the first even one).
-; Uses DE; keeps BC.
-ScreenCol:
-    bit 6, h
-    jr nz, .edge
-    LOOKUP16 TAN88_LO, TAN88_HI, e, d
-    ld a, e
-    add 127
-    ld a, d
-    adc 0
-    ld e, a
-    ldh a, [hHalf]              ; 40-column mode: the first even column
-    and a
-    ld a, e
-    ret z
-    inc a
-    and $FE
-    ret
-.edge:
+; \1\2 = j (0..$4000, view angle + 8192) -> A = first column whose centre is right of it
+; (in 40-column mode, the first even one): a table per mode (gen.py). \1 is changed.
+MACRO SCREENCOL
     xor a
-    ret
+    bit 6, \1
+    jr nz, .edge\@
+    ldh a, [hHalf]
+    add SCOL_BANK
+    ld [rROMB0], a
+    set 6, \1
+    ld a, [\1\2]
+.edge\@:
+ENDM
 
 ; A = column -> DE = log2|sin(gam - psi)| (5.11), A = its sign, wTmpL = log2 cos psi.
 ; Uses HL, BC.
@@ -1457,11 +1448,7 @@ DoPiece:
     ld a, h
     sub $60
     ld h, a
-    push hl
-    ld h, d
-    ld l, e
-    call ScreenCol              ; right end (lo angle)
-    pop hl
+    SCREENCOL d, e              ; right end (lo angle)
     ld b, a
     ldh a, [hXL]
     cp b
@@ -1479,7 +1466,7 @@ DoPiece:
     ldh [hPCnt], a
     ldh [hPCnt2], a
 .c2ok:
-    call ScreenCol              ; left end (hi angle)
+    SCREENCOL h, l              ; left end (hi angle)
     ld c, a
     ldh a, [hXL]
     cp c
