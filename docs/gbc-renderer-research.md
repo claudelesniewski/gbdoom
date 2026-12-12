@@ -838,6 +838,14 @@ A hit turns the view's palette red for 10 VBlanks. The HUD's second row now show
 
   ![An imp throws a fireball, which flies at the player and bursts on him (PyBoy)](img/gbc-fireball.png)
 
+**Barrels.** E1M1's 6 barrels now explode, as DOOM's `MT_BARREL`.
+
+* **Shooting one.** A barrel has 20 health (`mkthings.py`), so the shots find it like a monster, and it is solid. A pain chance of 0 marks it: it neither wakes (`Wake`) nor feels pain, and drops nothing.
+* **Bursting.** Killed, it shows `BEXP` A–E full bright, 6 ticks each (5 sprites in the second sprite bank; `Barrel`, `combatfar.asm`, run by `Fly` for state 6). It sounds at C. At D it hurts the player and every live thing within 128 units by 128 less the distance (`Explode`, DOOM's `A_Explode` and `P_RadiusAttack`: the distance on the larger axis, less the target's radius, 16 for the player and 20 for things). `DamageN` gives a thing a set number of points; `Damage` now picks a bullet's and calls it. So a barrel sets off another one nearby, and kills or hurts the monsters next to it. Not checked: line of sight, so a wall does not shield. Then it is gone (`wThGone`).
+* **Tests.** `tools/gbgame/barreltest.py` (PyBoy, all pass): 6 barrels, still; one shot from 90 units shows its 5 frames, hurts the player by exactly 54 (128 − (90 − 16)) and is gone; shooting one of the two barrels 112 units apart sets off the other. `droptest.py` now tells zombiemen from barrels (both have 20 health) by the pain chance. `tcheck.py` 0 differing views, `cyclecheck` +0.00 %; the other tests and autoplay pass.
+
+  ![A barrel shot from 160 units: lit, bursting, the blast, the smoke (PyBoy)](img/gbc-barrel.png)
+
 ![Three zombiemen leave their room and walk up to the player (left to right: 0.5, 2, 4 and 10 s)](img/gbc-walk.png)
 
 Reproduce with:
@@ -1139,7 +1147,7 @@ Closing the gap to the §5.2 targets now depends on the heavy-tail work: fog, dy
    * Horizontal zoom by rewriting the BG map, so that tile columns repeat or drop out, moves in 8-pixel steps. At the zoom of one VBlank of walking (a few %), that would be a visible jump of one tile column.
    * One zoom is right for only one depth, so the pop when the true frame arrives stays, only smaller.
 5. ~~**Dynamic resolution.**~~ Done (§3.8): 40 columns as the governor's top level. The whole frame is 15–16 % cheaper. On the tour, frames of 8+ VBlanks fall from 3.1 % to 1.2 %. Interlaced columns and distance LOD were not tried.
-6. **Game:** (the weapon, shooting, monsters that wake, shoot back, walk, block and open doors, healing, nukage, the secrets count, sound effects, music, the moving floors, the imps, ammunition, armour, the shotgun, attack frames, dropped items and the imp's fireball and claw are done, §5.4) CGB hues; procedural wall textures; a cycle-count regression check in CI (a local one exists: `cyclecheck.py`, §5.4). Known gaps: no fist, so a player with no bullets cannot fight; fireballs go through monsters; drops and fireballs are listed only in their own cell's chain.
+6. **Game:** (the weapon, shooting, monsters that wake, shoot back, walk, block and open doors, healing, nukage, the secrets count, sound effects, music, the moving floors, the imps, ammunition, armour, the shotgun, attack frames, dropped items, the imp's fireball and claw, and exploding barrels are done, §5.4) CGB hues; procedural wall textures; a cycle-count regression check in CI (a local one exists: `cyclecheck.py`, §5.4). Known gaps: no fist, so a player with no bullets cannot fight (all 256 object tiles of both VRAM banks hold the pistol and the shotgun, so its frames would have to be streamed in when switching); fireballs go through monsters; drops and fireballs are listed only in their own cell's chain.
    * **E1M1's other specials.** ~~Two moving floors~~ Done (§5.4, *Moving floors*): the W1 fast floor (line 308) lowers the imp closet, sector 59, to −40, and the WR lift (line 195) moves sector 70 between 104 and −48, so sector 58 and the ledge (sector 62) can be reached. Light effects (one random blink, two glows, one strobe) are baked into ROM per piece, so they would cost a per-sector RAM offset in the hot loop and a new survey. The secrets counter is done (§5.4); with the lift, all 3 can be found.
 7. ~~**`tcheck.py` with `GBMOVE=1` on random views.**~~ Fixed (§5.4, *Straddling a portal*): a mover met first in a chain was also clipped by the windows of the cells that still list it where it was placed.
 8. **Prune or merge cells.** Cells are cut from sector outlines (§5.7). What is left is real geometry, so pruning would have to drop cells that are actually seen. Low priority.

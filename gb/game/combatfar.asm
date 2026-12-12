@@ -129,9 +129,7 @@ HitOne:
 
 ; Thing A takes a pistol bullet: 5, 10 or 15 points, pain or death.
 Damage:
-    call ThingRec
-    ld a, THBANK
-    ldh [rSVBK], a
+    push af
     call Rand
     and 3
     add LOW(DmgTab)
@@ -141,6 +139,14 @@ Damage:
     ld d, a
     ld a, [de]
     ld b, a
+    pop af
+    ; fall through
+
+; Thing A takes B points. Leaves WRAMX bank 1.
+DamageN:
+    call ThingRec
+    ld a, THBANK
+    ldh [rSVBK], a
     ld a, l
     add T_HP
     ld l, a
@@ -163,6 +169,13 @@ Damage:
     jr nz, .spr                 ; already in pain: the timer restarts
     jr .act
 .die:
+    inc l
+    inc l
+    ld a, [hl]                  ; T_PAIN 0: a barrel
+    dec l
+    dec l
+    and a
+    jr z, .barrel
     push hl
     call Drop
     pop hl
@@ -207,6 +220,27 @@ Damage:
     ld a, 1
     ldh [rSVBK], a
     ret
+.barrel:                        ; it bursts: BEXP A-E, full bright (Barrel)
+    xor a
+    ld [hl+], a                 ; T_HP = 0
+    ld b, [hl]                  ; T_EXTRA: BEXP A
+    inc l
+    inc l
+    ld [hl], TS_BARREL
+    inc l
+    ld [hl], BEXPT
+    ld a, l
+    and $F0
+    or T_SPR
+    ld l, a
+    ld [hl], b
+    inc l
+    ld [hl], 31                 ; T_LIGHT
+    ld hl, wActN
+    inc [hl]
+    ld a, 1
+    ld [wThChg], a
+    jr .out
 
 ; A monster dies (HL in its record, THBANK mapped): a zombieman drops a clip and a shotgun guy
 ; his shotgun, as in DOOM's P_KillMobj. The item takes the next of the spare thing slots
@@ -680,9 +714,11 @@ ImpDamage:
     ld e, a
     ret
 
-; Think's for the fireball at wTB (THBANK mapped), wTSt its state.
+; Think's for the fireball or exploding barrel at wTB (THBANK mapped), wTSt its state.
 Fly:
     ld a, [wTSt]
+    cp TS_BARREL
+    jp z, Barrel
     cp TS_BOOM
     jr z, .boom
     FLD T_EXTRA                 ; the ticks owed
@@ -784,21 +820,8 @@ FlyStep:
     ldh [rSVBK], a
     pop af
     jp c, Burst
-    ld hl, wPosX + 1            ; the player within BALLR of where it would be: he is hit,
-    ld de, wFlyP                ; and it bursts where it is (as DOOM's, at his edge)
-    ld a, [hl+]
-    ld [de], a
-    inc e
-    ld a, [hl]
-    ld [de], a
-    inc e
-    ld hl, wPosY + 1
-    ld a, [hl+]
-    ld [de], a
-    inc e
-    ld a, [hl]
-    ld [de], a
-    ld hl, wNX                  ; (wNX, wNY: x, y as in a record)
+    call PlayerXY               ; the player within BALLR of where it would be: he is hit,
+    ld hl, wNX                  ; and it bursts where it is (as DOOM's, at his edge)                  ; (wNX, wNY: x, y as in a record)
     ld de, wFlyP
     call Cheb
     cp BALLR
@@ -882,4 +905,156 @@ Burst:
     ld a, 1
     ld [wThChg], a
     scf
+    ret
+
+; wFlyP = the player's x, y (as in a record). Keeps BC.
+PlayerXY:
+    ld hl, wPosX + 1
+    ld de, wFlyP
+    ld a, [hl+]
+    ld [de], a
+    inc e
+    ld a, [hl]
+    ld [de], a
+    inc e
+    ld hl, wPosY + 1
+    ld a, [hl+]
+    ld [de], a
+    inc e
+    ld a, [hl]
+    ld [de], a
+    ret
+
+; ---------------------------------------------------------------- barrels
+; DOOM's barrel (MT_BARREL): 20 health, solid, shot like a monster but it neither wakes nor
+; feels pain (T_PAIN 0 marks it). Killed, it shows BEXP A-E full bright, BEXPT ticks each,
+; sounds at C and at D hurts everything within 128 units by 128 - distance (A_Explode,
+; P_RadiusAttack: the distance on the larger axis, less the target's radius, 16 for the
+; player and 20 for the things); so barrels set each other off. Not checked: line of sight.
+; Then it is gone.
+DEF BEXPT  EQU 6
+DEF BOOMR  EQU 128
+
+; The exploding barrel at wTB (THBANK mapped): its next frame when its timer runs out.
+Barrel:
+    call Fly.tick
+    ret nc
+    ld [hl], BEXPT
+    FLD T_EXTRA
+    ld b, [hl]
+    FLD T_SPR
+    inc [hl]
+    ld a, [hl]
+    sub b                       ; the frame now, 1 (B) to 5 (gone)
+    cp 2
+    jr z, .sound
+    cp 3
+    jr z, Explode
+    cp 5
+    ret c
+    FLD T_STATE                 ; gone
+    ld [hl], TS_DEAD
+    call ThingId
+    ld l, a
+    ld h, HIGH(wThGone)
+    ld [hl], 1
+    ld hl, wActN
+    dec [hl]
+    ret
+.sound:
+    ld a, SFX_BOOM
+    jp Sfx
+
+; The barrel at wTB hurts the player and the things near it.
+Explode:
+    call PlayerXY
+    FLD 0
+    ld de, wFlyP
+    call Far16
+    sub 16
+    jr nc, .p
+    xor a
+.p: cp BOOMR
+    jr nc, .things
+    cpl
+    add BOOMR + 1               ; 128 - d
+    ld e, a
+    call PlayerHurt
+.things:
+    ld c, 0
+.t: ld a, c
+    call ThingRec
+    ld a, THBANK
+    ldh [rSVBK], a
+    ld a, l
+    or T_HP
+    ld l, a
+    ld a, [hl]
+    and a
+    jr z, .next                 ; not a monster or barrel, or dead
+    ld a, l
+    and $F0
+    ld l, a
+    ld a, [wTB]
+    ld e, a
+    ld a, [wTB + 1]
+    ld d, a
+    call Far16
+    sub 20
+    jr nc, .q
+    xor a
+.q: cp BOOMR
+    jr nc, .next
+    cpl
+    add BOOMR + 1
+    ld b, a
+    ld a, c
+    push bc
+    call DamageN
+    pop bc
+.next:
+    inc c
+    ld a, c
+    cp NTHINGS
+    jr nz, .t
+    ld a, THBANK
+    ldh [rSVBK], a
+    ret
+
+; A = min(255, max(|[DE] - [HL]|, |[DE + 2] - [HL + 2]|)), signed 16-bit pairs. Keeps BC.
+Far16:
+    push bc
+    call .one
+    ld b, a
+    call .one
+    cp b
+    jr nc, .o
+    ld a, b
+.o: pop bc
+    ret
+.one:                           ; A = min(255, |[DE] - [HL]|); DE, HL += 2. Uses C.
+    ld a, [de]
+    sub [hl]
+    ld c, a
+    inc de
+    inc hl
+    ld a, [de]
+    sbc [hl]
+    inc de
+    inc hl
+    bit 7, a
+    jr z, .pos
+    inc a
+    jr nz, .big
+    xor a
+    sub c
+    ret nz
+    jr .big
+.pos:
+    and a
+    jr nz, .big
+    ld a, c
+    ret
+.big:
+    ld a, 255
     ret

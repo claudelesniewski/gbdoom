@@ -151,8 +151,14 @@ def build(w, m, W):
             if c < 0:
                 print("skipped: outside the map", t)
                 continue
+        if name == "BAR1A0" and name not in extra:   # barrels: shootable, they explode
+            extra[name] = len(sprites)               # (BEXP A-E, combatfar.asm Barrel)
+            for f in "ABCDE":
+                names.append("BEXP" + f + "0")
+                px, lo, to = patch(w, "BEXP" + f + "0")
+                sprites.append((quantise(px, pal, GAIN if f < "C" else BALLGAIN[1]), lo, to, 8))
         sec = W.sectors[W.cells[c][0]]
-        hp, pain = MONSTER.get(name, (0, 0))
+        hp, pain = MONSTER.get(name, (20, 0) if name == "BAR1A0" else (0, 0))
         things.append((t.x, t.y, sec[0], names.index(name), min(max(sec[2], 0), 255) >> 3, c,
                        round(t.angle / 360 * 256) & 0xFF, hp, extra.get(name, 0), pain))
     missile = len(sprites)               # the imp's fireball: flight A B, bursting C D E (combatfar.asm)
