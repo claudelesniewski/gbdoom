@@ -1,0 +1,33 @@
+# Renderer checks on every push: build from the WAD, tcheck, relistcheck and cyclecheck
+# (tools/ci.sh). The WAD is never committed: set the repository secret DOOM1_WAD_URL to a URL
+# of the shareware DOOM1.WAD v1.9 (checked by its SHA-1). Without it the job only says so.
+name: check
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  render:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      WAD_URL: ${{ secrets.DOOM1_WAD_URL }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: No WAD
+        if: env.WAD_URL == ''
+        run: echo "::notice::Set the DOOM1_WAD_URL secret to run the renderer checks."
+      - name: Fetch the WAD
+        if: env.WAD_URL != ''
+        run: |
+          mkdir -p wad
+          curl -fsSL "$WAD_URL" -o wad/DOOM1.WAD
+          echo "5b2e249b9c5133ec987b3ea77596381dc0d6bc1d  wad/DOOM1.WAD" | sha1sum -c
+      - name: Build and check
+        if: env.WAD_URL != ''
+        run: sh tools/ci.sh
