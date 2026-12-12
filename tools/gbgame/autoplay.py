@@ -7,7 +7,12 @@ usage: autoplay.py ROM SYM COL.BIN CELLS [OUT.png]
 With LOOPPROF=1 in the environment it also prints where each main-loop pass spends its time: PyBoy
 hooks on the entries of the ROM0 routines MainLoop calls, timed by the scan line and DIV (64 M-cycles a
 tick in double speed). Each row is the stretch from that routine's entry to the next hooked entry, so it includes what runs
-in between. Hooks on banked routines upset the run, so only ROM0 ones are hooked."""
+in between. Hooks on banked routines upset the run, so only ROM0 ones are hooked.
+
+REPLAY=Name,Name... (ROM0 routines) gives exact M-cycles per call instead: at each call's entry, PyBoy's
+state is copied into the SM83 simulator (tools/gbasm/sm83.py), which runs the call to its return. Interrupts
+are not replayed, and the simulator starts with ROM bank 1 mapped, so the routine must map what it reads.
+REPLAY_EVERY=k samples every k-th call (default 1)."""
 import collections
 import math
 import os
@@ -16,7 +21,7 @@ import sys
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "gbasm"))
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "gbmodel"))
-from sm83 import load_sym                # noqa: E402
+from sm83 import SM83, load_sym          # noqa: E402
 from gbrender import World               # noqa: E402
 from pyboy import PyBoy                  # noqa: E402
 
@@ -75,10 +80,42 @@ def prof_hook(name):
     prof_at[0], prof_at[1] = name, t
 
 
+REPLAY = [n for n in os.environ.get("REPLAY", "").split(",") if n]
+REPLAY_EVERY = int(os.environ.get("REPLAY_EVERY", "1"))
+rep_cyc, rep_k, rep_seen = collections.Counter(), collections.Counter(), collections.Counter()
+romdata = open(rom, "rb").read()
+
+
+def replay_hook(name):
+    rep_seen[name] += 1
+    if rep_seen[name] % REPLAY_EVERY:
+        return
+    r = pb.register_file
+    c = SM83(romdata, sym)
+    c.a, c.f, c.b, c.c, c.d, c.e = r.A, r.F & 0xF0, r.B, r.C, r.D, r.E
+    c.hl, c.sp = r.HL, r.SP
+    c.mem[0xA000:0xC000] = bytes(pb.memory[0xA000:0xC000])
+    c.mem[0xC000:0xD000] = bytes(pb.memory[0xC000:0xD000])
+    svbk = m[0xFF70]
+    for b in range(1, 8):                   # (PyBoy's banked reads of $D000 fail: switch the bank)
+        m[0xFF70] = b
+        c.wram[b][:] = bytes(pb.memory[0xD000:0xE000])
+    m[0xFF70] = svbk
+    c.mem[0xFE00:0x10000] = bytes(pb.memory[0xFE00:0x10000])
+    c.wram_bank = (svbk & 7) or 1
+    rep_cyc[name] += c.call(sym[name] & 0xFFFF, max_cycles=2_000_000)
+    rep_k[name] += 1
+
+
+hooks = collections.defaultdict(list)     # PyBoy takes one hook an address
+for name in REPLAY:
+    hooks[name].append(replay_hook)
 if os.environ.get("LOOPPROF"):
     for name in PROF:
-        assert sym[name] & 0xFFFF < 0x4000, name
-        pb.hook_register(0, sym[name] & 0xFFFF, prof_hook, name)
+        hooks[name].insert(0, prof_hook)
+for name, fs in hooks.items():
+    assert sym[name] & 0xFFFF < 0x4000, name
+    pb.hook_register(0, sym[name] & 0xFFFF, lambda n, fs=fs: [f(n) for f in fs], name)
 
 
 def pos():
@@ -128,4 +165,12 @@ if os.environ.get("LOOPPROF"):
     for name in PROF:
         print(f"  {name:14s} {prof_n[name]:5d} calls {prof_t[name] / loops:8.0f}")
     print(f"  {'total':14s} {'':11s} {sum(prof_t.values()) / loops:8.0f}")
+if REPLAY:
+    passes = max(1, prof_n["MainLoop"]) if os.environ.get("LOOPPROF") else frames / 60 * 35112 / 150000
+    print("exact M-cycles (SM83 replay):" if os.environ.get("LOOPPROF") else
+          "exact M-cycles (SM83 replay; per pass assumes 150 k M-cycles a pass without LOOPPROF):")
+    for name in REPLAY:
+        per = rep_cyc[name] / max(1, rep_k[name])
+        print(f"  {name:14s} {rep_seen[name] / passes:6.2f} calls a pass, {per:7.0f} a call, "
+              f"{per * rep_seen[name] / passes:7.0f} a pass ({rep_k[name]} replayed)")
 sys.exit(0 if done else 1)
