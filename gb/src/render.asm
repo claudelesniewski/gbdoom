@@ -920,6 +920,26 @@ LogSin:
     ld a, b
     ret
 
+; Exp24 inline: on its small path (C = 0) it jumps to \1; the big path falls through.
+MACRO EXP24
+    ld a, h
+    cp $C0
+    jr nc, .big\@
+    LOOKUP64 EXP88_LO, EXP88_HI, e, d
+    ld c, 0
+    jr \1
+.big\@:
+    sub $40
+    ld h, a
+    LOOKUP64 EXP88_LO, EXP88_HI, d, c
+    ld e, 0
+    bit 7, c
+    jr z, .end\@
+    ld c, $7F
+    ld de, $FFFF
+.end\@:
+ENDM
+
 ; HL = biased log B -> CDE = 2^((B - $8000)/2048) in 16.8, capped at $7FFFFF.
 Exp24:
     ld a, h
@@ -1058,7 +1078,7 @@ MACRO EDGE_START
     ld a, [wBA1 + 1]
     ld h, a
     SATADD
-    call Exp24
+    EXP24 .vok\@
     ld a, c
     cp $20
     jr c, .vok\@
@@ -1158,9 +1178,7 @@ MakeEdge:
     LOOKUP64 LOG_LO, LOG_HI, e, d       ; DE = log|h|
     ldh a, [hWm1]                       ; one column wide: no step, and always the slow
     and a                               ; path (no max for the fast-path test)
-    jr nz, .wide
-    EDGE_START
-    ret
+    jp z, .one
 .wide:
     cp SLOWW                            ; narrow ranges take the slow path: no max either
     jr c, .nomax
@@ -1188,7 +1206,7 @@ MakeEdge:
     ld a, [wBA2 + 1]
     ld h, a
     SATADD
-    call Exp24
+    EXP24 .sok
     ld a, c
     and a
     jr z, .sok
@@ -1229,6 +1247,9 @@ MakeEdge:
     ld [hl], d
     inc l
     ld [hl], c
+    ret
+.one:
+    EDGE_START
     ret
 
     ASSERT LOW(wSE) % 8 == 0 && LOW(wSE) <= 256 - 24, "hEi: bit 1 is the edge's bit 0"
