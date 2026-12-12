@@ -301,9 +301,27 @@ TryMove::
     ld [wBump], a
 .b: scf
     ret
-.wnext:
-    NEXTREC
-    jp .wpiece
+.wnext:                         ; on to the next record, back into the scan with HL on its flags
+    ld a, [wRec]
+    add 12
+    ld l, a
+    ld a, [wRec + 1]
+    adc 0
+    ld h, a
+    ld a, [wCnt]
+    and a
+    jr z, .wend
+    ld c, a
+    ld de, 11
+    add hl, de
+    ld e, 12
+    jp .wscan
+.wend:                          ; none left: legal (carry clear), wRec past the last record
+    ld a, l
+    ld [wRec], a
+    ld a, h
+    ld [wRec + 1], a
+    ret
 
 ; HL = wRec
 RecHL:
