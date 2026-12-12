@@ -548,7 +548,7 @@ On the `cyclecheck` views the total falls by 1.1 % (8.69 M → 8.59 M M-cycles: 
 * **`VertexAngleD`.** When the larger of |dx|, |dy| is below `$4000` (nearly always in E1M1), both log lookups use `LOOKUP16` on the tables' first banks instead of `LOOKUP64`: about 14 cycles a vertex.
 * **`DoPiece`.** Vertex b stays in BC (then HL) from the record to `GetVertex`, so `hPVb` is no longer read back, and the chained test compares the bytes directly: about 5 cycles a piece.
 
-`cyclecheck` 8.50 M → 8.48 M M-cycles (−0.26 %; −0.30 % in 40 columns), and −0.35 % on the 40 heaviest poses. `rcheck.py` and `tcheck.py` (also `GBMOVE=1`) give 0 differing views. ROM0 keeps 48 bytes free in the game, for the fist's code; the inlined cached path of `GetVertex` (about 37 bytes, −0.1 %) waits for room.
+`cyclecheck` 8.50 M → 8.48 M M-cycles (−0.26 %; −0.30 % in 40 columns), and −0.35 % on the 40 heaviest poses. `rcheck.py` and `tcheck.py` (also `GBMOVE=1`) give 0 differing views. ROM0 keeps 48 bytes free in the game, for the fist's code. Inlining `GetVertex`'s cached case for vertex b was tried (after moving `Start`'s state setup to `ASSETBANK` for room) and gains nothing: b is rarely cached there, since a cell's next vertex is usually new.
 
 **Game loop.** The renderer writes tiles to SRAM at `$A000`. Four VBlank-time GDMAs of 1280 bytes then copy them into the hidden VRAM bank, and LCDC bit 3 flips the BG map.
 The HUD lives in the window layer, so a flip never touches it. A 32 Hz timer drives movement, so speed does not depend on frame rate (every tick is moved, in steps of at most 3 ticks).
