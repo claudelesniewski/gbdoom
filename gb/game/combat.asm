@@ -600,6 +600,16 @@ RelistAsset:
     ld [rROMB0], a
     ret
 
+; C = a dropped item (THBANK mapped), from ASSETBANK code: DropRelist, then back.
+DropRelistAsset:
+    ld a, COLBANK
+    ld [rROMB0], a
+    ld a, c
+    call DropRelist
+    ld a, ASSETBANK
+    ld [rROMB0], a
+    ret
+
 ; C = node, E = cell (THBANK mapped): push it onto the cell's chain.
 Link:
     ld d, HIGH(wMovHead)

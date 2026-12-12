@@ -4,7 +4,8 @@ usage: tcheck.py ROM SYM TABLES CELLS THINGS.BIN SAMPLES.csv N [near]
 "near": instead of the samples' views, look at each thing from 60-400 units away.
 Environment GBHALF=1: 40-column mode. GBMOVE=1: in each view, move some things near the
 viewer up to 128 units, so they are drawn from the chains of movers of their new cells and
-of the cells they reach (gbrender.mover_cells). Each view also sets the moving floors
+of the cells they reach (gbrender.mover_cells). GBDROP=1 (with GBMOVE=1): copy them into the
+spare slots of dropped items instead, listed through the nodes $E0 + d + 10 k. Each view also sets the moving floors
 (lifts) to random heights in their ranges and the light effects to random lights."""
 import csv
 import math
@@ -19,6 +20,7 @@ from gbrender import Tables, World, Renderer, Things, colour_image, mover_cells 
 from mkmap import movers, ram_init, set_lights                                 # noqa: E402
 
 STRIPS = 0xD000
+FIRSTDROP, FIRSTMISS = 115, 125                  # build/map/things.inc
 
 
 def strips_image(cpu):
@@ -36,26 +38,37 @@ def move_things(cpu, sym, th, W, col, orig, rng, vx, vy):
     """Put the things back, then move up to 8 near (vx, vy) to random places nearby, in the
     model and in the GB's RAM (wThings, wMovHead, wMovNext, wMovers, wNMov). Each is linked
     into its cell's chain and those of the cells it reaches (mover_cells), as Relist does."""
+    drop = os.environ.get("GBDROP") == "1"
     for i, (x, y) in enumerate(orig):
         th.things[i][0], th.things[i][1] = x, y
     near = [i for i, (x, y) in enumerate(orig) if (x or y) and abs(x - vx) + abs(y - vy) < 700]
     rng.shuffle(near)
-    moved, chains, nodes = [], {}, {}
+    moved, chains, nodes, copies = [], {}, {}, []
     for i in near[:8]:
         x, y = orig[i]
         nx, ny = x + rng.randint(-128, 128), y + rng.randint(-128, 128)
         c = W.locate(nx, ny)
         if c < 0:
             continue
-        th.things[i][0], th.things[i][1] = nx, ny
         m = len(moved)
+        if drop:                                         # a copy in drop slot m
+            if m == FIRSTMISS - FIRSTDROP:
+                break
+            src, i = i, FIRSTDROP + m
+            th.things[i] = list(th.things[src])
+            copies.append((src, i))
+        th.things[i][0], th.things[i][1] = nx, ny
         moved.append(i)
         for k, cc in enumerate([c] + mover_cells(col, c, nx, ny)):
             chains.setdefault(cc, []).insert(0, i)       # linked in at the head
-            nodes.setdefault(cc, []).insert(0, i if k == 0 else 0x80 + m + 32 * (k - 1))
+            nodes.setdefault(cc, []).insert(0, i if k == 0 else
+                                            (0xE0 + m + 10 * (k - 1) if drop else 0x80 + m + 32 * (k - 1)))
     th.moved, th.chains = frozenset(moved), chains
     bank = cpu.wram_bank
     cpu.wram_bank = 4
+    for src, i in copies:
+        for k in range(16):
+            cpu.wr(0xD000 + 16 * i + k, cpu.rd(0xD000 + 16 * src + k))
     for i, (x, y) in enumerate(orig):
         cpu.wr16(0xD000 + 16 * i, th.things[i][0] & 0xFFFF)
         cpu.wr16(0xD002 + 16 * i, th.things[i][1] & 0xFFFF)
@@ -66,6 +79,9 @@ def move_things(cpu, sym, th, W, col, orig, rng, vx, vy):
         for a, b in zip(ids, ids[1:] + [0xFF]):
             cpu.wr(0xD900 + a, b)
     cpu.wram_bank = bank
+    cpu.wr(0xB1EC, 1 if drop else 0)                     # wDrops
+    if drop:
+        moved = []
     cpu.wr(0xB1C6, len(moved))
     for k, i in enumerate(moved):
         cpu.wr(0xB1C7 + k, i)

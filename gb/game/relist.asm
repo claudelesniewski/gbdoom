@@ -4,42 +4,74 @@
 ; spec. Runs with COLBANK mapped (it lives there, after col.bin), so it reads the collision
 ; records directly: the lines of the mover's cell that are portals (nbr not $FF) and pass
 ; within about MOVR of its centre give the other cells, at most NXCELL, as the chain nodes
-; $80 + m + 32 k (gb/src/things.asm).
+; $80 + m + 32 k for mover m (gb/src/things.asm), or $E0 + d + 10 k for the dropped item in
+; spare slot d (FIRSTDROP + d, DropRelist).
 DEF MOVR      EQU 24            ; about a monster sprite's half width (18-26 units)
 DEF NXCELL    EQU 3
 DEF wRlM      EQU $B0B0         ; Relist: the mover's index in wMovers
 DEF wRlK      EQU $B0B1         ; ... 32 k, k the next free node
 DEF wRlN      EQU $B0B2         ; ... the neighbour + 1 being tested
 DEF wRlF      EQU $B0B3         ; ... its record's flags
+DEF wRlS      EQU $B07C         ; ... the stride between its nodes (32 movers, 10 drops)
+DEF wRlB      EQU $B07D         ; ... its first node
+DEF wRlI      EQU $B07E         ; ... its thing id
+DEF wRlE      EQU $B07F         ; ... NXCELL strides
+DEF DROPNODE  EQU $E0           ; the first drop node
 
 ; A = mover index m (THBANK mapped): take its nodes out of their chains, then link them
 ; into the chains of the cells it reaches now. Uses wNX, wNY, wNCell, wCnt, wRec.
 Relist:
     ld [wRlM], a
+    add LOW(wMovers)
+    ld l, a
+    ld h, HIGH(wMovers)
+    ld b, [hl]
+    ld a, [wRlM]
     or $80
     ld c, a
-.un:ld l, c                     ; unlink the nodes $80 + m + 32 k that are linked
+    ld a, 32
+    jr RelistNodes
+
+; A = the id of a dropped item (THBANK mapped): as Relist, with the nodes $E0 + d + 10 k.
+DropRelist:
+    ld b, a
+    add DROPNODE - FIRSTDROP
+    ld c, a
+    ld a, FIRSTMISS - FIRSTDROP
+    ; fall through
+
+; B = thing id, C = its first node, A = the stride between its nodes.
+RelistNodes:
+    ld [wRlS], a
+    ld e, a
+    add a
+    add e
+    ld [wRlE], a
+    ld a, c
+    ld [wRlB], a
+    ld a, b
+    ld [wRlI], a
+    ld d, NXCELL
+.un:ld l, c                     ; unlink the nodes that are linked
     ld h, HIGH(wXCell)
     ld a, [hl]
     and a
     jr z, .un1
     ld [hl], 0
     dec a
+    push de
     ld e, a
     push bc
     call Unlink
     pop bc
+    pop de
 .un1:
-    ld a, c
-    add 32
+    ld a, [wRlS]
+    add c
     ld c, a
-    cp $E0
-    jr c, .un
-    ld a, [wRlM]                ; the mover's position and cell
-    add LOW(wMovers)
-    ld l, a
-    ld h, HIGH(wMovers)
-    ld a, [hl]
+    dec d
+    jr nz, .un
+    ld a, [wRlI]                ; its position and cell
     call ThingRec
     ld de, wNX
     ld b, 4
@@ -74,15 +106,14 @@ Relist:
     ld b, a
     ld a, [hl]
     ld [wRlF], a
-    ld a, [wRlM]                ; a cell already taken
-    or $80
+    ld a, [wRlB]                ; a cell already taken
     ld l, a
     ld h, HIGH(wXCell)
     ld a, b
     cp [hl]
     jr z, .next
-    ld a, l
-    add 32
+    ld a, [wRlS]
+    add l
     ld l, a
     ld a, b
     cp [hl]
@@ -142,10 +173,9 @@ Relist:
     or l
     jp z, .next
 .take:
-    ld a, [wRlK]                ; node $80 + m + 32 k in the neighbour's chain
+    ld a, [wRlK]                ; node first + stride k in the neighbour's chain
     ld b, a
-    ld a, [wRlM]
-    or $80
+    ld a, [wRlB]
     add b
     ld c, a
     ld l, a
@@ -155,11 +185,15 @@ Relist:
     dec a
     ld e, a
     call Link
+    ld a, [wRlS]
+    ld b, a
     ld a, [wRlK]
-    add 32
+    add b
     ld [wRlK], a
-    cp 32 * NXCELL
-    jp c, .next
+    ld b, a
+    ld a, [wRlE]
+    cp b
+    jp nz, .next
     ret
 .box:                           ; DE = wNX or wNY, HL = the record's ax or ay: carry if
     ld a, [de]                  ; -MOVR < t < d + MOVR, t = [DE] - [HL], d = [HL + 4] (dx or
