@@ -746,6 +746,16 @@ LightRows:                      ; per slot, 32 x (ceiling shade, floor shade, di
 
 ; Every slot at its max light; a blink waits (rand & 64) + 1 ticks, a strobe 1 (in sync).
 InitLights:
+    ld a, THBANK                ; no monster has a monster target (combat.asm, TgtOn)
+    ldh [rSVBK], a
+    ld hl, wTgt
+    ld b, NTHINGS
+    xor a
+.g: ld [hl+], a
+    dec b
+    jr nz, .g
+    inc a
+    ldh [rSVBK], a
     ld de, LightTab
     ld hl, wLt
     ld b, NLIGHTS

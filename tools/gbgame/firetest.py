@@ -222,6 +222,7 @@ for kind_imp in (False, True):
         check(near and hp1 < hp0 and hp0 - hp1 in range(3, 25, 3) or (near and hp1 == 0),
               "a zombieman in the way takes 3-24 and the fireball bursts on it")
         check(abs(ey - by) < abs(ty - by), "it bursts short of the zombieman, not past it")
+        check(m[4, 0xDC00 + t] == imp + 1, "the zombieman turns on the imp (wTgt)")
     put(t, *home)                             # out of the next one's way
     run(120)
 
