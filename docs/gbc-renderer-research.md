@@ -814,6 +814,10 @@ A hit turns the view's palette red for 10 VBlanks. The HUD's second row now show
 
   ![The shotgun: the flash, the pump (SHTGC0), and the imp it killed (PyBoy)](img/gbc-shotgun.png)
 
+**Attack frames.** A monster that fires now shows its firing frame for the 8 ticks of the flash: `POSSF1` and `SPOSF1` (the muzzle flash) and `TROOG1` (the imp's throw), full bright as before. Then it takes its own sprite again, as after pain. Only the front view is stored: a monster fires facing the player, so that is the view the player sees. The 3 sprites (1.1 KB) are a third extra sprite per monster type (`T_EXTRA` + 2) and live in the second sprite bank, which now ends at `$5CC8` (about 6.6 KB left). `tcheck.py` gives 0 differing views (`s_doors` 60, near 150, `GBMOVE=1` near 60), and `cyclecheck` is unchanged in both modes. `imptest.py` now also requires the imp's firing frame; the other tests and autoplay pass.
+
+  ![Firing: an imp throws, a zombieman and a shotgun guy fire (PyBoy)](img/gbc-attack.png)
+
 ![Three zombiemen leave their room and walk up to the player (left to right: 0.5, 2, 4 and 10 s)](img/gbc-walk.png)
 
 Reproduce with:
@@ -1114,7 +1118,7 @@ Closing the gap to the §5.2 targets now depends on the heavy-tail work: fog, dy
    * Horizontal zoom by rewriting the BG map, so that tile columns repeat or drop out, moves in 8-pixel steps. At the zoom of one VBlank of walking (a few %), that would be a visible jump of one tile column.
    * One zoom is right for only one depth, so the pop when the true frame arrives stays, only smaller.
 5. ~~**Dynamic resolution.**~~ Done (§3.8): 40 columns as the governor's top level. The whole frame is 15–16 % cheaper. On the tour, frames of 8+ VBlanks fall from 3.1 % to 1.2 %. Interlaced columns and distance LOD were not tried.
-6. **Game:** (the weapon, shooting, monsters that wake, shoot back, walk, block and open doors, healing, nukage, the secrets count, sound effects, music, the moving floors, the imps, ammunition, armour and the shotgun are done, §5.4) dropped items (the zombiemen's clips, the shotgun guys' shotguns: things added at run time); attack frames (the second sprite bank has room); the imp's fireball as a projectile; CGB hues; procedural wall textures; a cycle-count regression check in CI (a local one exists: `cyclecheck.py`, §5.4). Known gaps: no fist, so a player with no bullets cannot fight.
+6. **Game:** (the weapon, shooting, monsters that wake, shoot back, walk, block and open doors, healing, nukage, the secrets count, sound effects, music, the moving floors, the imps, ammunition, armour, the shotgun and attack frames are done, §5.4) dropped items (the zombiemen's clips, the shotgun guys' shotguns: things added at run time); the imp's fireball as a projectile, and its claw; CGB hues; procedural wall textures; a cycle-count regression check in CI (a local one exists: `cyclecheck.py`, §5.4). Known gaps: no fist, so a player with no bullets cannot fight.
    * **E1M1's other specials.** ~~Two moving floors~~ Done (§5.4, *Moving floors*): the W1 fast floor (line 308) lowers the imp closet, sector 59, to −40, and the WR lift (line 195) moves sector 70 between 104 and −48, so sector 58 and the ledge (sector 62) can be reached. Light effects (one random blink, two glows, one strobe) are baked into ROM per piece, so they would cost a per-sector RAM offset in the hot loop and a new survey. The secrets counter is done (§5.4); with the lift, all 3 can be found.
 7. **Prune or merge cells.** Cells are cut from sector outlines (§5.7). What is left is real geometry, so pruning would have to drop cells that are actually seen. Low priority.
 8. **Low priority:** fair baselines for the optimisation log, and the view nudge at narrow corners (both in `optimization-log.md`).
