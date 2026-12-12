@@ -23,8 +23,18 @@ VertexAngle::
     ldh a, [hVY+1]
     sbc [hl]
     ld d, a                 ; DE = dy
-; in  BC = dx, DE = dy: as VertexAngle, and out also DE = theta, BC = log distance (0 if
-; degenerate)
+    call VertexAngleD
+    ld a, e                 ; (loads keep the carry)
+    ldh [hVTheta], a
+    ld a, d
+    ldh [hVTheta+1], a
+    ld a, c
+    ldh [hVLdist], a
+    ld a, b
+    ldh [hVLdist+1], a
+    ret
+; in  BC = dx, DE = dy -> DE = theta, BC = log distance (all 0 and carry set if
+; degenerate). Leaves hVTheta and hVLdist alone.
 VertexAngleD::
     ld l, 0                 ; octant: bit0 dx<0, bit1 dy<0, bit2 |dy|>|dx|
     bit 7, b
@@ -84,11 +94,11 @@ VertexAngleD::
     jr z, .idxok
     ld hl, $7FFF
 .idxok:
-    push hl
     ld a, h                            ; BC += LDIST[idx]
     rlca
     rlca
     and 1
+    ld d, a                            ; the half: ATAN uses the same one
     add LDIST_LO
     ld [rROMB0], a
     add LDIST_HI - LDIST_LO
@@ -102,16 +112,17 @@ VertexAngleD::
     ld a, [hl]
     adc b
     ld b, a
-    pop hl
-    LOOKUP32 ATAN_LO, ATAN_HI, e, d    ; DE = octant angle (0..8192)
+    ld a, d                            ; DE = ATAN[idx], the octant angle (0..8192)
+    add ATAN_LO
+    ld [rROMB0], a
+    ld e, [hl]
+    add ATAN_HI - ATAN_LO
+    ld [rROMB0], a
+    ld d, [hl]
     jr .compose
 .onaxis:
     ld de, 0
 .compose:
-    ld a, c
-    ldh [hVLdist], a
-    ld a, b
-    ldh [hVLdist+1], a
     ldh a, [hOct]
     ld l, a
     bit 2, l
@@ -141,18 +152,9 @@ VertexAngleD::
     sub d
     ld d, a
 .c3:
-    ld a, e
-    ldh [hVTheta], a
-    ld a, d
-    ldh [hVTheta+1], a
     and a
     ret
-.degenerate:
-    xor a
-    ldh [hVTheta], a
-    ldh [hVTheta+1], a
-    ldh [hVLdist], a
-    ldh [hVLdist+1], a
+.degenerate:            ; BC = 0 here, and DE = 0 since it is the smaller
     scf
     ret
 
