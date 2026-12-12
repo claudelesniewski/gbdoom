@@ -100,6 +100,17 @@ def check(c, t):
     ok &= bool(c)
 
 
+def slotv(i):
+    """Thing i's slot once a frame's projection is over: a render between ThingsBegin and the
+    thing's cell leaves it $FE or $FD (not projected yet) for a tick or two."""
+    for _ in range(8):
+        v = m[WTHSLOT + i]
+        if v not in (0xFD, 0xFE):
+            break
+        pb.tick()
+    return v
+
+
 def kill(i, dist=96):
     """Face monster i from dist units away, leave it 1 health and shoot it with the pistol."""
     x, y = xy(i)
@@ -132,7 +143,7 @@ check(rec(z)[13] in (2, 3) and r[6] == SPR["CLIP"] and xy(slot) == xy(z) and m[W
       "the zombieman dies and drops a clip where it fell")
 tele(vx, vy, va); run(20)
 shots.append(pb.screen.image.convert("RGB"))
-check(m[WTHSLOT + slot] < NVIS, "the clip is drawn")
+check(slotv(slot) < NVIS, "the clip is drawn")
 m[WAMMO] = 20
 walk_onto(*xy(slot))
 check(m[WAMMO] == 25 and m[WGONE + slot] == 1, f"the dropped clip gives 5 ({m[WAMMO]})")
@@ -158,7 +169,7 @@ vx, vy, va = kill(z3)
 check(xy(slot) == xy(z3), "the next death takes the last slot over")
 tele(vx, vy, va); run(20)
 shots.append(pb.screen.image.convert("RGB"))
-check(m[WTHSLOT + slot] < NVIS, "... and it is drawn there")
+check(slotv(slot) < NVIS, "... and it is drawn there")
 m[WAMMO] = 20
 walk_onto(*xy(slot))
 check(m[WAMMO] == 25, "... and picked up there")

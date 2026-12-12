@@ -27,10 +27,14 @@ ELSE
 ENDC
 ENDM
 
-; Advance edge \1 by one column.
+; Advance edge \1 by one column. \3 = 1: H is already right (an ESTEP came before).
 MACRO ESTEP
 IF \2
+IF _NARG > 2
+    ld l, LOW(wSE + 6 * \1)
+ELSE
     ld hl, wSE + 6 * \1
+ENDC
     ld a, [wSE + 6 * \1 + 3]
     add [hl]
     ld [hl+], a
@@ -41,13 +45,21 @@ IF \2
     adc [hl]
     ld [hl], a
 ELSE
-    STEP88 hTopF + 4 * \1
+IF _NARG > 2
+    STEP88 hTopF + 4 * \1, 1
+ELSE
+    STEP88 hTopF + 4 * \1, 0
+ENDC
 ENDC
 ENDM
 
-; Step the 8.8 value at HRAM \1 by the 8.8 step stored right after it.
+; Step the 8.8 value at HRAM \1 by the 8.8 step stored right after it (\2: H = $FF already).
 MACRO STEP88
+IF \2
+    ld l, LOW(\1)
+ELSE
     ld hl, \1
+ENDC
     ldh a, [\1 + 2]
     add [hl]
     ld [hl+], a
@@ -144,6 +156,12 @@ MACRO WALL_LOOP
 .yc_hi_ok\@:
     ld a, b
     ldh [hYC], a
+    ; ceiling span [t, yc-1]
+    cp d
+    jr z, .noceil\@
+    ld b, d
+    TOP_EMIT hShadeC
+.noceil\@:
     ; yf = clamp(botF, t-1, b)
     EROW 1, \1
     cp e
@@ -159,16 +177,7 @@ MACRO WALL_LOOP
 .yf_lo_ok\@:
     ld a, b
     ldh [hYF], a
-    ; ceiling span [t, yc-1]
-    ldh a, [hYC]
-    cp d
-    jr z, .noceil\@
-    ld b, d
-    TOP_EMIT hShadeC
-.noceil\@:
-    ; wall span [yc, yf]
-    ldh a, [hYF]
-    ld b, a
+    ; wall span [yc, yf] (B = yf)
     ldh a, [hYC]
     dec a
     cp b
@@ -193,7 +202,7 @@ MACRO WALL_LOOP
     ld [hl], 0
 .next\@:
     ESTEP 0, \1
-    ESTEP 1, \1
+    ESTEP 1, \1, 1
     ldh a, [hStr2]
     add c
     ld c, a
@@ -208,27 +217,6 @@ DrawWall::
 DrawWallS::
     WALL_LOOP 1
 
-; Reset clip windows and span lists for a new frame.
-ClearColumns::
-    ld hl, wClip
-    ld bc, (YBIAS + NROWS - 1) << 8 | YBIAS
-    ld e, NCOLS
-.c: ld a, c
-    ld [hl+], a
-    ld a, b
-    ld [hl+], a
-    dec e
-    jr nz, .c
-    ld hl, wPtr
-    ld bc, (LP0 + NE) << 8 | LP0
-    ld e, NCOLS
-.p: ld a, c
-    ld [hl+], a
-    ld a, b
-    ld [hl+], a
-    dec e
-    jr nz, .p
-    ret
 
 
 ; Portal column loop body, specialised by \1 = has upper wall, \2 = has lower wall.
@@ -268,6 +256,12 @@ MACRO PORTAL_LOOP
 .b\@:
     ld a, b
     ldh [hYC], a
+    ; ceiling [t, yc-1]
+    cp d
+    jr z, .noceil\@
+    ld b, d
+    TOP_EMIT hShadeC
+.noceil\@:
     ; yf = clamp(botF, t-1, b)
     EROW 1, \3
     cp e
@@ -283,15 +277,7 @@ MACRO PORTAL_LOOP
 .d\@:
     ld a, b
     ldh [hYF], a
-    ; ceiling [t, yc-1]
-    ldh a, [hYC]
-    cp d
-    jr z, .noceil\@
-    ld b, d
-    TOP_EMIT hShadeC
-.noceil\@:
     ; floor [yf+1, b]
-    ldh a, [hYF]
     cp e
     jr z, .nofloor\@
     inc a
@@ -364,12 +350,12 @@ ENDC
     ldh [hFirst], a
 .next\@:
     ESTEP 0, \3
-    ESTEP 1, \3
+    ESTEP 1, \3, 1
 IF \1
-    ESTEP 2, \3
+    ESTEP 2, \3, 1
 ENDC
 IF \2
-    ESTEP 3, \3
+    ESTEP 3, \3, 1
 ENDC
     ldh a, [hStr2]
     add c

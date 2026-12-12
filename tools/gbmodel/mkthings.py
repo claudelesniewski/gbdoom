@@ -17,7 +17,9 @@ Layout (bank-relative addresses, bank mapped at $4000):
         are its rotations 2-5 (DOOM's A2A8, A3A7, A4A6, A5; 6-8 are 4-2 mirrored), bit 3 its
         column table and runs are in the second sprite bank
   $4E00 thing lists: count, thing ids; column tables: per texel column a pointer to its
-        runs: count, then (first texel row, end texel row, colour) per run
+        runs: count, then (first texel row + RUN_J, end texel row + RUN_J, 2 colour + RUN_C)
+        per run: offsets of the row table and of the colour's row writer in the slot page
+        (P_ROWS, P_BLK in things.asm), so that ThRun adds nothing
 The second sprite bank (things2.bin, from $4E00) holds the same thing lists (Pickups reads them
 with that bank mapped), then the column tables and runs of the sprites of BANK2. The game's second bank is a copy of the first (MIRROR in things.asm) but for
 those, so the code and tables in it are the same at the same addresses: DrawSlot just maps the
@@ -31,7 +33,7 @@ import sys
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "mapcomp"))
 import wad as wadlib                     # noqa: E402
-from gbrender import World               # noqa: E402
+from gbrender import World, RUN_J, RUN_C  # noqa: E402
 
 CELLTAB, THINGS, SPRITES, DATA = 0x4000, 0x4400, 0x4C00, 0x4E00
 ROTATIONS = ("A1", "A2A8", "A3A7", "A4A6", "A5")
@@ -200,8 +202,9 @@ def build(w, m, W):
             rs = runs(tex, k)
             b[p - 0x4000] = len(rs)
             p += 1
-            for r in rs:
-                b[p - 0x4000:p - 0x4000 + 3] = bytes(r)
+            for j0, j1, c in rs:
+                assert j1 + RUN_J < RUN_C, (s, j1)        # the rows fit below P_BLK
+                b[p - 0x4000:p - 0x4000 + 3] = bytes((j0 + RUN_J, j1 + RUN_J, 2 * c + RUN_C))
                 p += 3
         if kind & 8:
             ptr2 = p
@@ -268,7 +271,8 @@ if __name__ == "__main__":
         f.write(f"DEF NTHINGS EQU {len(things)}\nDEF FIRSTDROP EQU {nplaced}\nDEF NSPRITES EQU {len(sprites)}\n"
                 f"DEF FIRSTMISS EQU {len(things) - NMISSILE}\nDEF SPR_BAL1 EQU {names.index('BAL1A0')}\n"
                 f"DEF NITEMS EQU {sum(1 for t in things if sprites[t[3]][3] & 2)}\n"
-                f"DEF NSECRETS EQU {len(secrets)}\n")
+                f"DEF NSECRETS EQU {len(secrets)}\n"
+                f"DEF RUN_J EQU {RUN_J}\nDEF RUN_C EQU {RUN_C}\n")
     if len(sys.argv) > 4:
         preview(sprites, sys.argv[4])
     print(f"{len(things)} things, {len(sprites)} sprites, {sum(map(len, lists.values()))} cell entries "
