@@ -77,6 +77,18 @@ VertexAngleD::
     jp z, .degenerate
     ld h, b
     ld l, c
+    ld a, b
+    cp $40
+    jr nc, .far                        ; both below $4000: the tables' first banks
+    LOOKUP16 LOG_LO, LOG_HI, c, b      ; BC = log(big)
+    ld a, d
+    or e
+    jr z, .onaxis
+    ld h, d
+    ld l, e
+    LOOKUP16 LOG_LO, LOG_HI, e, d      ; DE = log(small)
+    jr .logs
+.far:
     LOOKUP64 LOG_LO, LOG_HI, c, b      ; BC = log(big)
     ld a, d
     or e
@@ -84,6 +96,7 @@ VertexAngleD::
     ld h, d
     ld l, e
     LOOKUP64 LOG_LO, LOG_HI, e, d      ; DE = log(small)
+.logs:
     ld a, c                            ; HL = idx = log(big) - log(small) >= 0
     sub e
     ld l, a
