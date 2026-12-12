@@ -235,7 +235,7 @@ Drop:
     ld b, SPR_CLIP
 .s: ld a, [wDropN]
     inc a
-    cp NTHINGS - FIRSTDROP
+    cp FIRSTMISS - FIRSTDROP
     jr c, .n
     xor a
 .n: ld [wDropN], a
@@ -435,4 +435,451 @@ PickEffect:
     ld [wHave], a
     inc a
     ld [wWReq], a
+    ret
+
+; ---------------------------------------------------------------- the imp's fireball
+; DOOM's imp claws at melee range and otherwise throws a fireball (A_TroopAttack): a missile
+; that flies at 10 units a tic, so it can be dodged, and bursts on a wall or on the player
+; for 3-24 points. Here it takes one of the last NTHINGS - FIRSTMISS thing slots (none
+; free: no shot), flies level at the imp's height + FLYZ in the direction the imp faces, is
+; drawn from its cell's chain like a dropped item, and goes through monsters. Its steps are
+; TryAt's (the player's radius and steps), FLYSTEP units every 2 ticks.
+DEF MELEED  EQU 47              ; log2(60) * 8: DOOM's melee range (64 - 20 + the player's 16)
+DEF FLYSTEP EQU 22              ; units per 2 ticks of 32 Hz (DOOM: 10 a tic of 35 Hz)
+DEF FLYZ    EQU 32              ; above the imp's floor
+DEF BALLR   EQU 22              ; hits the player this close (his radius 16 + the ball's 6)
+DEF FLYT    EQU 4               ; ticks per flight frame
+DEF BOOMT   EQU 5               ; ticks per bursting frame
+DEF wFlyP   EQU $B0BB           ; the player's x, y (for Cheb)
+DEF wFlyZf  EQU $B0A0           ; per fireball slot: the fraction of its height (8.8)
+
+; The imp at wTB fires (Attack).
+ImpAttack:
+    ldh a, [hVLdist + 1]
+    cp MELEED
+    jr nc, .ball
+    call ImpDamage              ; the claw always hits
+    jp PlayerHurt
+.ball:
+    ld c, FIRSTMISS
+.f: ld a, c
+    call ThingRec
+    ld a, l
+    or T_STATE
+    ld l, a
+    ld a, [hl]
+    and a
+    jr z, .free
+    inc c
+    ld a, c
+    cp NTHINGS
+    jr c, .f
+    ret                         ; all in flight
+.free:
+    ld [hl], TS_FLY
+    inc l
+    ld [hl], FLYT               ; T_TIMER
+    ld a, l
+    and $F0
+    ld e, a
+    ld d, h                     ; DE = the fireball
+    FLD 0                       ; HL = the imp
+    ld b, 4
+.cp:                            ; x, y
+    ld a, [hl+]
+    ld [de], a
+    inc e
+    dec b
+    jr nz, .cp
+    ld a, [hl+]                 ; its floor + FLYZ
+    add FLYZ
+    ld [de], a
+    inc e
+    ld a, [hl+]
+    adc 0
+    ld [de], a
+    inc e
+    ld a, SPR_BAL1
+    ld [de], a                  ; T_SPR
+    inc e
+    ld a, 31                    ; T_LIGHT: full bright
+    ld [de], a
+    inc e
+    inc l
+    inc l
+    ld a, [hl+]                 ; T_FACE: towards the player (Face)
+    ld [de], a
+    inc e
+    ld a, [hl]                  ; T_CELL
+    ld [de], a
+    inc e
+    ld b, a
+    xor a
+    ld [de], a                  ; T_HP: not a monster
+    inc e
+    ld [de], a                  ; T_EXTRA: ticks not flown yet
+    ld e, b                     ; E = the cell
+    ld h, HIGH(wThGone)
+    ld l, c
+    ld [hl], a                  ; drawn
+    call Link                   ; C = node, E = cell
+    call Aim
+    ld a, 1
+    ld [wDrops], a              ; (ThingsBegin: drawn from the chains)
+    ld [wThChg], a
+    ld hl, wActN
+    inc [hl]
+    ret
+
+; The fireball C, just thrown by the imp at wTB, aims at the player as DOOM's P_SpawnMissile
+; does: its height changes by T_OWN.T_PAIN (8.8, signed) per FLYSTEP, so that it is level
+; with him (his cell's floor + FLYZ) when it gets there. Keeps C.
+Aim:
+    push bc
+    ld a, c
+    sub FIRSTMISS
+    add LOW(wFlyZf)
+    ld l, a
+    ld h, HIGH(wFlyZf)
+    ld [hl], $80
+    FLD 0                       ; DOOM's P_AproxDistance: |dx| + |dy| - min / 2
+    ldh a, [hPX]
+    sub [hl]
+    ld e, a
+    inc l
+    ldh a, [hPX + 1]
+    sbc [hl]
+    ld d, a
+    inc l
+    call Abs16
+    push de
+    ldh a, [hPY]
+    sub [hl]
+    ld e, a
+    inc l
+    ldh a, [hPY + 1]
+    sbc [hl]
+    ld d, a
+    call Abs16
+    pop bc
+    ld h, b
+    ld l, c
+    add hl, de
+    ld a, c
+    sub e
+    ld a, b
+    sbc d
+    jr c, .min                  ; BC is the smaller
+    ld b, d
+    ld c, e
+.min:
+    srl b
+    rr c
+    ld a, l
+    sub c
+    ld l, a
+    ld a, h
+    sbc b
+    ld h, a
+    ld de, -FLYSTEP             ; C = steps there, 1-255
+    ld c, 0
+.st:add hl, de
+    jr nc, .sd
+    inc c
+    jr nz, .st
+    dec c
+.sd:ld a, c
+    and a
+    jr nz, .dz
+    inc c
+.dz:ldh a, [hCell]              ; DE = his floor - its, B its sign
+    ld l, a
+    ld h, 0
+    add hl, hl
+    add hl, hl
+    ld de, CellInfo
+    add hl, de
+    ld e, [hl]
+    inc hl
+    ld d, [hl]
+    FLD 4
+    ld a, e
+    sub [hl]
+    ld e, a
+    inc l
+    ld a, d
+    sbc [hl]
+    ld d, a
+    ld b, d
+    call Abs16
+    ld a, d                     ; at most 255
+    and a
+    jr z, .q
+    ld e, 255
+.q: ld h, e                     ; HL = |dz| * 256 / steps
+    ld l, 0
+    call Div
+    bit 7, b
+    jr z, .pos
+    xor a
+    sub l
+    ld l, a
+    ld a, 0
+    sbc h
+    ld h, a
+.pos:
+    ld d, h
+    ld e, l
+    pop bc
+    ld a, c
+    call ThingRec
+    ld a, l
+    or T_PAIN
+    ld l, a
+    ld [hl], e
+    or T_OWN
+    ld l, a
+    ld [hl], d
+    ret
+
+; DE = |DE|. Keeps BC, HL.
+Abs16:
+    bit 7, d
+    ret z
+    xor a
+    sub e
+    ld e, a
+    ld a, 0
+    sbc d
+    ld d, a
+    ret
+
+; HL = HL / C (C > 0). Uses A, E.
+Div:
+    xor a
+    ld e, 16
+.d: add hl, hl
+    rla
+    jr c, .s
+    cp c
+    jr c, .n
+.s: sub c
+    inc l
+.n: dec e
+    jr nz, .d
+    ret
+
+; E = 3-24, DOOM's (rand % 8 + 1) * 3
+ImpDamage:
+    call Rand
+    and 7
+    inc a
+    ld e, a
+    add a
+    add e
+    ld e, a
+    ret
+
+; Think's for the fireball at wTB (THBANK mapped), wTSt its state.
+Fly:
+    ld a, [wTSt]
+    cp TS_BOOM
+    jr z, .boom
+    FLD T_EXTRA                 ; the ticks owed
+    ld a, [wDoorDt]
+    add [hl]
+    ld [hl], a
+.step:
+    FLD T_EXTRA
+    ld a, [hl]
+    sub 2
+    jr c, .anim
+    ld [hl], a
+    call FlyStep
+    ret c                       ; burst
+    jr .step
+.anim:                          ; flight frames A, B
+    call .tick
+    ret nc
+    ld [hl], FLYT
+    FLD T_SPR
+    ld a, [hl]
+    xor SPR_BAL1 ^ (SPR_BAL1 + 1)
+    ld [hl], a
+    ret
+.boom:                          ; bursting: C, D, E, then gone
+    call .tick
+    ret nc
+    ld [hl], BOOMT
+    FLD T_SPR
+    inc [hl]
+    ld a, [hl]
+    cp SPR_BAL1 + 5
+    ret c
+    FLD T_STATE                 ; the slot is free again
+    ld [hl], 0
+    call ThingId
+    ld c, a
+    ld h, HIGH(wThGone)
+    ld l, a
+    ld [hl], 1
+    FLD T_CELL
+    ld e, [hl]
+    call Unlink
+    ld hl, wActN
+    dec [hl]
+    ret
+.tick:                          ; T_TIMER -= the ticks: carry when it runs out (HL = it)
+    ld a, 1
+    ld [wThChg], a
+    FLD T_TIMER
+    ld a, [wDoorDt]
+    ld b, a
+    ld a, [hl]
+    sub b
+    jr z, .out
+    jr c, .out
+    ld [hl], a
+    ret
+.out:
+    scf
+    ret
+
+; The fireball at wTB (THBANK mapped) flies FLYSTEP units. Carry: it burst (TS_BOOM), on
+; a wall or the player.
+FlyStep:
+    FLD 0                       ; wMvOX/OY = x, y
+    ld de, wMvOX
+    ld b, 4
+.cp:ld a, [hl+]
+    ld [de], a
+    inc de
+    dec b
+    jr nz, .cp
+    FLD T_FACE
+    ld c, [hl]
+    FLD T_CELL
+    ld b, [hl]
+    ld a, 1
+    ldh [rSVBK], a
+    ldh a, [hCell]
+    ld [wMvCell], a
+    ld a, b
+    ldh [hCell], a
+    ld a, [wBump]
+    ld [wMvBump], a
+    ld a, FLYSTEP
+    ld [wDist], a
+    ld a, c
+    call Walk.aim
+    ld hl, wMvX
+    ld de, wMvY
+    call TryAtFar
+    push af
+    ld a, [wMvBump]             ; it opens no doors
+    ld [wBump], a
+    ld a, [wMvCell]
+    ldh [hCell], a
+    ld a, THBANK
+    ldh [rSVBK], a
+    pop af
+    jp c, Burst
+    ld hl, wPosX + 1            ; the player within BALLR of where it would be: he is hit,
+    ld de, wFlyP                ; and it bursts where it is (as DOOM's, at his edge)
+    ld a, [hl+]
+    ld [de], a
+    inc e
+    ld a, [hl]
+    ld [de], a
+    inc e
+    ld hl, wPosY + 1
+    ld a, [hl+]
+    ld [de], a
+    inc e
+    ld a, [hl]
+    ld [de], a
+    ld hl, wNX                  ; (wNX, wNY: x, y as in a record)
+    ld de, wFlyP
+    call Cheb
+    cp BALLR
+    jp c, .hit
+    FLD 0
+    ld a, [wNX]
+    ld [hl+], a
+    ld a, [wNX + 1]
+    ld [hl+], a
+    ld a, [wNY]
+    ld [hl+], a
+    ld a, [wNY + 1]
+    ld [hl], a
+    ld a, 1
+    ld [wThChg], a
+    call ThingId                ; its height: + T_OWN.T_PAIN
+    sub FIRSTMISS
+    add LOW(wFlyZf)
+    ld e, a
+    ld d, HIGH(wFlyZf)
+    FLD T_PAIN
+    ld a, [de]
+    add [hl]
+    ld [de], a
+    ld a, 0
+    adc a
+    ld c, a                     ; the fraction's carry
+    inc l
+    inc l
+    inc l
+    ld a, [hl]                  ; T_OWN
+    ld e, a
+    rla
+    sbc a
+    ld d, a
+    ld a, e
+    add c
+    ld e, a
+    ld a, d
+    adc 0
+    ld d, a
+    FLD 4
+    ld a, [hl]
+    add e
+    ld [hl+], a
+    ld a, [hl]
+    adc d
+    ld [hl], a
+    FLD T_CELL
+    ld a, [wNCell]
+    cp [hl]
+    jr z, .player
+    ld e, [hl]                  ; a new cell: move it to that chain
+    ld [hl], a
+    call ThingId
+    ld c, a
+    push bc
+    call Unlink
+    pop bc
+    FLD T_CELL
+    ld e, [hl]
+    call Link
+.player:
+    and a
+    ret
+.hit:
+    call ImpDamage
+    call PlayerHurt
+    ; fall through
+
+; The fireball at wTB bursts. Sets carry.
+Burst:
+    FLD T_STATE
+    ld [hl], TS_BOOM
+    inc l
+    ld [hl], BOOMT
+    FLD T_SPR
+    ld [hl], SPR_BAL1 + 2
+    ld a, SFX_BOOM
+    call Sfx
+    ld a, 1
+    ld [wThChg], a
+    scf
     ret

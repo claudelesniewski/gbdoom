@@ -300,14 +300,41 @@ DoorTab:
 ; (render.asm DoorCeil); the lines next to them are passable while the floor is in a range
 ; (DynTab, wDynPass, read by DoorShut in TryMove).
 
-; Walk-over lines: crossing one (its side changes between two frames, and the player is within
-; its ends' box + RADIUS) starts its mover, if still; a W1 line works only once.
+; Walk-over lines: crossing one (its side changes between two frames, and the point halfway
+; between the player's positions in those frames is within its ends' box + RADIUS) starts its
+; mover, if still; a W1 line works only once. (The halfway point: a slow frame can move the
+; player more than RADIUS past the line.)
+DEF wTrOld EQU $B0A3            ; the player's x, y in the last frame
+DEF wTrMid EQU $B0A7            ; halfway from there to here
+MACRO HALF                      ; x (\1 = 0) or y (2)
+    ld a, [wTrOld + \1 + 1]
+    ld h, a
+    ld a, [wTrOld + \1]
+    ld l, a
+    sra h
+    rr l
+    ld a, [wNX + \1 + 1]
+    ld d, a
+    ld [wTrOld + \1 + 1], a
+    ld a, [wNX + \1]
+    ld e, a
+    ld [wTrOld + \1], a
+    sra d
+    rr e
+    add hl, de
+    ld a, l
+    ld [wTrMid + \1], a
+    ld a, h
+    ld [wTrMid + \1 + 1], a
+ENDM
 Triggers:
     ld hl, wPosX + 1
     ld de, wNX
     call .copy
     ld hl, wPosY + 1
     call .copy
+    HALF 0                      ; wTrMid = wTrOld / 2 + wNX / 2, wTrOld = wNX
+    HALF 2
     ld hl, TrigTab
     xor a
 .t: ld [wTrK], a
@@ -356,18 +383,18 @@ Triggers:
     inc de
     ret
 
-; Carry if (wNX, wNY) is outside the box at HL: x0 x1 y0 y1, each ^ $8000.
+; Carry if wTrMid is outside the box at HL: x0 x1 y0 y1, each ^ $8000.
 InBox:
-    ld a, [wNX]
+    ld a, [wTrMid]
     ld c, a
-    ld a, [wNX + 1]
+    ld a, [wTrMid + 1]
     xor $80
     ld b, a
     call .in
     ret c
-    ld a, [wNY]
+    ld a, [wTrMid + 2]
     ld c, a
-    ld a, [wNY + 1]
+    ld a, [wTrMid + 3]
     xor $80
     ld b, a
 .in:ld a, c                     ; below the low end
