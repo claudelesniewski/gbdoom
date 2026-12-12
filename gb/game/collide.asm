@@ -183,9 +183,16 @@ TryMove::
     jr z, .pnext
     ld a, 1
     ld [wNearP], a
-.pnext:
+.pnext:                         ; on to the next record, back into the scan with HL on its flags
     NEXTREC
-    jp .ppiece
+    ld a, [wCnt]
+    and a
+    jp z, .pend
+    ld c, a
+    ld de, 11
+    add hl, de
+    ld e, 12
+    jp .pscan
 .walls:
     call CellPieces
 .wpiece:
