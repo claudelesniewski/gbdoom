@@ -1625,19 +1625,57 @@ AddMove:
     ld [wDy + 1], a
     ret
 
-SinMul:                         ; HL = SinTab[A] * wDist
+; HL = SinTab[A] * wDist (the low 16 bits of the signed product, as MulS16 gives them). The sine
+; is -256..256 and wDist a byte, so this is an unsigned 8 x 8 product, or wDist * 256, negated
+; for a negative sine.
+MACRO M8STEP
+    add hl, hl
+    add a
+    jr nc, .m\@
+    add hl, de
+.m\@:
+ENDM
+SinMul:
     ld l, a
     ld h, 0
     add hl, hl
     ld de, SinTab
     add hl, de
     ld a, [hl+]
-    ld c, a
-    ld b, [hl]
-    ld a, [wDist]
     ld e, a
+    ld b, [hl]                  ; 0, 1 (the sine is 256) or $FF (negative)
+    ld a, [wDist]
+    bit 7, b
+    jr z, .pos
+    ld c, a
+    xor a
+    sub e
+    ld e, a                     ; E = |sine|, 0 for 256
+    ld a, c
+    call z, .full
+    call nz, .mul8
+    xor a                       ; HL = -HL
+    sub l
+    ld l, a
+    sbc a
+    sub h
+    ld h, a
+    ret
+.pos:
+    dec b
+    jr nz, .mul8
+.full:                          ; HL = wDist * 256 (keeps the flags)
+    ld h, a
+    ld l, 0
+    ret
+.mul8:                          ; HL = A * E
     ld d, 0
-    jp MulS16
+    ld h, d
+    ld l, d
+    REPT 8
+    M8STEP
+    ENDR
+    ret
 
 ; [DE] (3 bytes) = [HL] (3 bytes) + sign-extended [BC] (2 bytes)
 Add24:
