@@ -83,34 +83,33 @@ PlayerDied:
 ThingThink:
     ld a, THBANK
     ldh [rSVBK], a
-    ld hl, wThings
+    ld hl, wThings + T_STATE    ; HL on each record's state in turn
     ld c, NTHINGS
-.t: ld a, l
-    or T_STATE
-    ld l, a
-    ld a, [hl]
+    ld de, 16
+.t: ld a, [hl]
     and a
-    jr z, .next
+    jr nz, .act
+.next:
+    add hl, de
+    dec c
+    jr nz, .t
+    ld a, 1
+    ldh [rSVBK], a
+    ret
+.act:
     cp TS_DEAD
     jr z, .next
     ld a, l
     and $F0
     ld l, a
     push bc
-    call Think
+    call Think                  ; (keeps HL)
     pop bc
-.next:
     ld a, l
-    and $F0
-    add 16
+    or T_STATE
     ld l, a
-    jr nc, .n
-    inc h
-.n: dec c
-    jr nz, .t
-    ld a, 1
-    ldh [rSVBK], a
-    ret
+    ld de, 16
+    jr .next
 
 ; HL = record of a monster that is awake, in pain or dying (THBANK mapped). Keeps HL.
 Think:
