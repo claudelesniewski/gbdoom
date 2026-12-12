@@ -583,6 +583,8 @@ LZMIN = 4 * 2048                     # things nearer than 16 units are not drawn
 XOFFMAX = 96 * 256                   # ... nor those centred more than 96 columns off-centre
 XBIAS = 64                           # sprite columns are biased by 64 (unsigned 8.8)
 NVIS = 14                            # at most this many things per frame
+RUN_J, RUN_C = 0xB0, 0xF2            # a run's bytes: j0 + RUN_J, j1 + RUN_J, 2 colour + RUN_C
+                                     # (things.asm's slot page offsets P_ROWS, P_BLK)
 MOVR = 24                            # a mover's footprint: its sprite's half width, about
 NXCELL = 3                           # ... listed in at most this many cells besides its own
 
@@ -646,7 +648,8 @@ class Things:
             cols = []
             for k in range(tw):
                 p = (b[ctab - 0x4000 + 2 * k] | b[ctab - 0x4000 + 2 * k + 1] << 8) - 0x4000
-                cols.append([tuple(b[p + 1 + 3 * i:p + 4 + 3 * i]) for i in range(b[p])])
+                cols.append([(b[p + 1 + 3 * i] - RUN_J, b[p + 2 + 3 * i] - RUN_J,
+                              (b[p + 3 + 3 * i] - RUN_C) // 2) for i in range(b[p])])
             self.sprites.append((tw, th, lo, to, cols, rom[a + 7]))
 
     gone = frozenset()                   # things picked up: never drawn

@@ -15,6 +15,7 @@ DEF VXL       EQU $40           ; map bank pages: vertex x low/high, y low/high 
 DEF VXH       EQU $43
 DEF VYL       EQU $46
 DEF VYH       EQU $49
+    ASSERT VXH == VXL + 3 && VYL == VXH + 3 && VYH == VYL + 3 ; GetVertex: INC H
 DEF SECTORS   EQU $4C00
 DEF CELLS     EQU $4F00
 DEF wVStamp   EQU $D000         ; vertex cache pages: +0 stamp, +3 theta lo, +6 theta hi,
@@ -58,9 +59,8 @@ DEF wBackF EQU wRange + 24      ; back sector floor - eye
 DEF wBackC EQU wRange + 26      ; back sector ceiling - eye
 DEF wFCeil EQU wRange + 28      ; front ceiling - eye, after the sky hack
 DEF wVar   EQU wRange + 30      ; portal variant: bit0 upper wall, bit1 lower wall
-DEF wRecF  EQU wRange + 32      ; the current piece record + 4 (phi ...)
-DEF wPrevV EQU wRange + 34      ; last vertex b fetched (a cell's pieces chain: the next
-DEF wPrevT EQU wRange + 36      ; piece's a is usually this b): index, theta, log distance
+DEF wPrevT EQU wRange + 36      ; vertex b (hPVb): theta, log distance (a cell's pieces
+                                ; chain: the next piece's a is usually this b)
 DEF wQN    EQU wRange + 40      ; queued windows
 DEF wQSeq  EQU wRange + 41      ; windows queued so far this frame
 DEF wQVis  EQU wRange + 42      ; cell walks so far this frame
@@ -93,7 +93,7 @@ hPNbr:      ds 1
 hPRev:      ds 1        ; portals: the reverse piece's index in cell hPNbr ($FF: none)
 hPFlags:    ds 1
 hPLight:    ds 1
-hEi:        ds 1
+hEi:        ds 1        ; MakeEdge: LOW(wSE + 6 * edge)
 hSh:        ds 1
 hWm1:       ds 1        ; range width - 1
 hHalf::     ds 1        ; in: 1 = 40-column mode (even columns only, each shown 4 pixels wide)
@@ -145,10 +145,12 @@ RenderView::
     inc a
     add a
     ldh [hStr2], a
+    ld a, BANK(ClearColumns)
+    ld [rROMB0], a
     call ClearColumns
     call ThingsBegin
     ld a, $FF
-    ld [wPrevV + 1], a          ; no vertex remembered (indices are < $FF00)
+    ldh [hPVb + 1], a           ; no vertex remembered (indices are < $FF00)
     ld a, 2
     ldh [rSVBK], a
     ldh a, [hFrame]
@@ -237,37 +239,11 @@ RenderView::
 .walked:
     ld a, 2
     ldh [rSVBK], a
+    ld a, BANK(FillHoles)
+    ld [rROMB0], a
     call FillHoles
     ld a, 1
     ldh [rSVBK], a
-    ret
-
-; Close any column the traversal left open (only if the visit limit or the queue runs out) with a
-; black span.
-FillHoles:
-    xor a
-    ldh [hShadeC], a
-    ld c, 0
-.col:
-    ld h, HIGH(wClip)
-    ld l, c
-    ld a, [hl+]
-    ld b, a
-    ld a, [hl]
-    cp b
-    jr c, .next
-    TOP_EMIT hShadeC
-    ld h, HIGH(wClip)
-    ld l, c
-    ld [hl], $FF
-    inc l
-    ld [hl], 0
-.next:
-    ldh a, [hStr2]
-    add c
-    ld c, a
-    cp 2 * NCOLS
-    jr nz, .col
     ret
 
 ; A = cell, B = xl, C = xr, hEntry = entry piece. A cell's pieces form one closed chain. Entered
@@ -828,57 +804,62 @@ GetVertex:
     push hl
     ld a, MAPBANK
     ld [rROMB0], a
-    ld a, h
+    ld a, h                     ; the vertex's x and y pages are 3 apart: INC H keeps the carry
     sub HIGH(wVStamp) - VXL
     ld h, a
+    ldh a, [hPX]                ; BC = x - px
+    ld c, a
     ld a, [hl]
-    ldh [hVX], a
-    ld a, h
-    add VXH - VXL
-    ld h, a
+    sub c
+    ld c, a
+    inc h
+    inc h
+    inc h
+    ldh a, [hPX + 1]
+    ld b, a
     ld a, [hl]
-    ldh [hVX + 1], a
-    ld a, h
-    add VYL - VXH
-    ld h, a
+    sbc b
+    ld b, a
+    inc h
+    inc h
+    inc h
+    ldh a, [hPY]                ; DE = y - py
+    ld e, a
     ld a, [hl]
-    ldh [hVY], a
-    ld a, h
-    add VYH - VYL
-    ld h, a
+    sub e
+    ld e, a
+    inc h
+    inc h
+    inc h
+    ldh a, [hPY + 1]
+    ld d, a
     ld a, [hl]
-    ldh [hVY + 1], a
-    call VertexAngle
-    sbc a
-    ld c, a                     ; C = $FF if degenerate
+    sbc d
+    ld d, a
+    call VertexAngleD           ; DE = theta, BC = log distance (all 0 and carry: degenerate)
     pop hl
-    ld a, h
-    add 3
-    ld h, a
-    ldh a, [hVTheta]
-    ld [hl], a
-    ld a, h
-    add 3
-    ld h, a
-    ldh a, [hVTheta + 1]
-    ld [hl], a
-    ld a, h
-    add 3
-    ld h, a
-    ldh a, [hVLdist]
-    ld [hl], a
-    ld a, h
-    add 3
-    ld h, a
-    ldh a, [hVLdist + 1]
-    bit 0, c
-    jr z, .ok
-    ld a, $80
+    jr nc, .ok
+    ld b, $80
 .ok:
-    ld [hl], a
-    ld a, h
-    sub 12
-    ld h, a
+    inc h
+    inc h
+    inc h
+    ld [hl], e
+    inc h
+    inc h
+    inc h
+    ld [hl], d
+    inc h
+    inc h
+    inc h
+    ld [hl], c
+    inc h
+    inc h
+    inc h
+    ld [hl], b
+    ld a, b
+    rla                         ; carry = degenerate marker
+    ret
 .cached:
     ld a, h
     add 3
@@ -1065,7 +1046,8 @@ MACRO SHADE_FROM_LS
     ldh [hShadeW], a
 ENDM
 
-; MakeEdge's start value: DE = log|h| -> wSE + 6*hEi, first 3 bytes. Destroys all.
+; MakeEdge's start value: DE = log|h| -> wSE + 6*edge, first 3 bytes; HL = that + 2.
+; Destroys all.
 MACRO EDGE_START
     ; v = min(exp(BA1 + lh), VCAP) * sign
     ld a, [wS1]
@@ -1105,6 +1087,9 @@ MACRO EDGE_START
     ld c, a
 .vadd\@:
     ldh a, [hEi]
+    ld l, a                     ; HL = this edge in wSE
+    ld h, HIGH(wSE)
+    rra                         ; bit 1: the edge index's bit 0
     rra
     ld b, $FF
     jr nc, .r1\@
@@ -1119,7 +1104,6 @@ MACRO EDGE_START
     ld a, c
     adc 0
     ld c, a
-    call EdgePtr
     ld [hl], e
     inc l
     ld [hl], d
@@ -1130,12 +1114,19 @@ ENDM
 ; Edge A (0 top, 1 bottom, 2 back top, 3 back bottom) for height DE (relative to the eye)
 ; -> wSE + 6*A: 16.8 start at the first column and 16.8 step.
 MakeEdge:
-    ldh [hEi], a
+    ld l, a
+    add a
+    add l
+    add a
+    add LOW(wSE)
+    ldh [hEi], a                ; LOW(wSE + 6*A)
     ld a, d
     or e
     jr nz, .nz
-    call EdgePtr
     ldh a, [hEi]
+    ld l, a
+    ld h, HIGH(wSE)
+    rra                         ; bit 1: A's bit 0
     rra
     ld a, $FF
     jr nc, .r0
@@ -1185,9 +1176,10 @@ MakeEdge:
     ld [hl], e
 .nomax:
     push de
-    EDGE_START
+    EDGE_START                          ; HL = this edge + 2
     ; step = sh*s2*min(exp(BA2 + lh), SCAP)
     pop de
+    push hl
     ld a, [wS2]
     and a
     jr z, .s0
@@ -1230,9 +1222,7 @@ MakeEdge:
     rl d
     rl c
 .sput:
-    call EdgePtr
-    inc l
-    inc l
+    pop hl
     inc l
     ld [hl], e
     inc l
@@ -1241,17 +1231,7 @@ MakeEdge:
     ld [hl], c
     ret
 
-; HL = wSE + 6 * hEi
-EdgePtr:
-    ldh a, [hEi]
-    ld l, a
-    add a
-    add l
-    add a
-    add LOW(wSE)
-    ld l, a
-    ld h, HIGH(wSE)
-    ret
+    ASSERT LOW(wSE) % 8 == 0 && LOW(wSE) <= 256 - 24, "hEi: bit 1 is the edge's bit 0"
 
 ; Copy edge \1 from wSE (16.8) to the fast-path HRAM edge (8.8).
 MACRO EDGE_FAST
@@ -1327,6 +1307,10 @@ DoPiece:
     inc a
     ldh [hPPtr + 1], a
     ret
+.nob:                           ; a degenerate vertex: wPrevT does not hold b
+    ld a, $FF
+    ldh [hPVb + 1], a
+    ret
 .full:
     ldh a, [hPPtr]
     ld l, a
@@ -1336,40 +1320,39 @@ DoPiece:
     ld e, a
     ld a, [hl+]
     ld d, a
+    ldh a, [hPVb]               ; C = 0: a is the last piece's b, whose data is in wPrevT
+    sub e                       ; (not if that piece was culled early)
+    ld c, a
+    ldh a, [hPVb + 1]
+    sub d
+    or c
+    ld c, a
     ld a, [hl+]                 ; vertex b
     ldh [hPVb], a
     ld a, [hl+]
     ldh [hPVb + 1], a
-    ld a, l                     ; the rest of the record is copied once the piece is
-    ld [wRecF], a               ; known to be in the window
-    add 6
+    ld a, l                     ; the rest of the record (hPPtr - 6) is copied once the
+    add 6                       ; piece is known to be in the window
     ldh [hPPtr], a
     ld a, h
-    ld [wRecF + 1], a
     adc 0
     ldh [hPPtr + 1], a
-    ; vertices: a is the previous piece's b unless that piece was culled early
-    ld a, [wPrevV]
-    cp e
-    jr nz, .fetcha
-    ld a, [wPrevV + 1]
-    cp d
+    ld a, c
+    and a
     jr nz, .fetcha
     ld hl, wPrevT
+    ld de, wTA                  ; wTA, then wLA
+    REPT 4
     ld a, [hl+]
-    ld [wTA], a
-    ld a, [hl+]
-    ld [wTA + 1], a
-    ld a, [hl+]
-    ld [wLA], a
-    ld a, [hl]
-    ld [wLA + 1], a
+    ld [de], a
+    inc e
+    ENDR
     jr .gota
 .fetcha:
     ld h, d
     ld l, e
     call GetVertex
-    ret c
+    jr c, .nob
     ld a, e
     ld [wTA], a
     ld a, d
@@ -1384,11 +1367,7 @@ DoPiece:
     ldh a, [hPVb + 1]
     ld h, a
     call GetVertex
-    ret c
-    ldh a, [hPVb]
-    ld [wPrevV], a
-    ldh a, [hPVb + 1]
-    ld [wPrevV + 1], a
+    jr c, .nob
     ld a, e
     ld [wPrevT], a
     ld a, d
@@ -1494,9 +1473,11 @@ DoPiece:
     ld [wC2], a
     ld a, MAPBANK               ; copy phi, nbr, rev, flags, light
     ld [rROMB0], a
-    ld a, [wRecF]
+    ldh a, [hPPtr]              ; the record + 4
+    sub 6
     ld l, a
-    ld a, [wRecF + 1]
+    ldh a, [hPPtr + 1]
+    sbc 0
     ld h, a
     ld a, [hl+]
     ldh [hPPhi], a
@@ -1980,3 +1961,129 @@ INCLUDE "things.asm"
 SECTION "rst00", ROM0[$0000]
     jp hl
 
+
+; Once-a-frame parts of RenderView, out of ROM0 (they read no ROM: any bank can follow).
+SECTION "render far", ROMX, BANK[SHADEBANK]
+
+; Reset clip windows and span lists for a new frame. With PUSH, from the top down, so that an
+; interrupt's pushes land only on bytes not written yet. wClip's first 16 columns are stored
+; plainly, so that SP stays 32 bytes above cartridge RAM (as RasterFrameEI's buffers).
+ClearColumns::
+    ld [hSPSave], sp
+    ld sp, wPtr + 2 * NCOLS
+    ld bc, (LP0 + NE) << 8 | LP0
+    ld e, NCOLS / 8
+.p:
+    REPT 8
+    push bc
+    ENDR
+    dec e
+    jr nz, .p
+    ld sp, wClip + 2 * NCOLS
+    ld bc, (YBIAS + NROWS - 1) << 8 | YBIAS
+    ld e, (NCOLS - 16) / 8
+.c:
+    REPT 8
+    push bc
+    ENDR
+    dec e
+    jr nz, .c
+    ld hl, hSPSave
+    ld a, [hl+]
+    ld h, [hl]
+    ld l, a
+    ld sp, hl
+    ld hl, wClip
+    ld e, 16
+.c16:
+    ld a, c
+    ld [hl+], a
+    ld a, b
+    ld [hl+], a
+    dec e
+    jr nz, .c16
+    ret
+    ASSERT NCOLS % 8 == 0
+
+; Mark every thing as not projected yet, or not visible if it was picked up. Called by
+; RenderView.
+ThingsBegin:
+    ld hl, wThSlot
+    ld de, wThGone
+    ld b, NTHINGS / 8
+.c:
+    REPT 8
+    ld a, [de]
+    inc e
+    add $FE                     ; 0 -> $FE, 1 -> $FF
+    ld [hl+], a
+    ENDR
+    dec b
+    jr nz, .c
+    ASSERT NTHINGS % 8 == 0 && LOW(wThGone) + NTHINGS <= 256
+    xor a
+    ld [wNVis], a
+    ld a, [wDrops]              ; dropped items: $FD, drawn from the chains as movers are
+    and a
+    jr z, .nodrop
+    ld hl, wThSlot + FIRSTDROP
+    ld b, NTHINGS - FIRSTDROP
+.d: ld a, [hl]
+    cp $FE
+    jr nz, .dn
+    dec [hl]
+.dn:
+    inc l
+    dec b
+    jr nz, .d
+.nodrop:
+    ld a, [wNMov]               ; movers: $FD, skipped in the ROM lists
+    and a
+    ret z
+    ld b, a
+    ld de, wMovers
+.m: ld a, [de]
+    inc e
+    ld l, a
+    ld h, HIGH(wThSlot)
+    ld a, [hl]
+    inc a
+    jr z, .mg                   ; gone (a spent fireball): not drawn
+    ld [hl], $FD
+.mg:
+    dec b
+    jr nz, .m
+    ret
+
+; Close any column the traversal left open (only if the visit limit or the queue runs out) with a
+; black span.
+FillHoles:
+    xor a
+    ldh [hShadeC], a
+    ldh a, [hStr2]
+    dec a
+    ld e, a                     ; E = column stride - 1
+    ld hl, wClip
+.col:
+    ld a, [hl+]                 ; open if t <= b
+    cp [hl]
+    jr c, .open
+    jr z, .open
+.next:
+    ld a, l
+    add e
+    ld l, a
+    cp 2 * NCOLS
+    jr nz, .col
+    ret
+.open:
+    ld b, a
+    dec l
+    ld c, l
+    TOP_EMIT hShadeC
+    ld h, HIGH(wClip)
+    ld l, c
+    ld [hl], $FF
+    inc l
+    ld [hl], 0
+    jr .next
