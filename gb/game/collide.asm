@@ -192,15 +192,41 @@ TryMove::
     ld a, [wCnt]
     and a
     ret z                       ; clear of every line: legal (carry clear)
+    ld c, a
+    RECFLAGS
+    ld de, 12
+.wscan:                         ; step over open portals (done in the first pass) with HL on
+    ld a, [hl]                  ; the flags
+    and %01000001
     dec a
+    jr nz, .wfound
+    add hl, de
+    dec c
+    jr nz, .wscan
+    ld [wCnt], a                ; (A = 0) none left: legal, wRec past the last record and
+    ld [wDoorHit], a            ; wDoorHit 0, as the record by record pass leaves them
+    ld a, l
+    sub 11
+    ld [wRec], a
+    ld a, h
+    sbc 0
+    ld [wRec + 1], a
+    and a
+    ret
+.wfound:
+    dec c
+    ld a, c
     ld [wCnt], a
+    ld a, l                     ; wRec = this record
+    sub 11
+    ld [wRec], a
+    ld a, h
+    sbc 0
+    ld [wRec + 1], a
     xor a
     ld [wDoorHit], a
-    RECFLAGS
     bit 0, [hl]
     jr z, .wall0
-    bit 6, [hl]
-    jp z, .wnext                ; an open portal: done in the first pass
     ld a, [hl]
     and %00011000
     jp z, .wnext                ; a sloped dynamic line: its wall is a record of its own
