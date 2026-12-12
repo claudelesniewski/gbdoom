@@ -1,8 +1,9 @@
 """Run RenderView of build/rtest.gbc in the simulator and compare its span lists with the model.
 usage: rcheck.py ROM SYM TABLES CELLS SAMPLES.csv N [FOG [DOORS]]
 FOG: fog distance in map units (0: off). DOORS "random": each view sets every door to a random
-height between closed and open, and every moving floor to a random height in its range, else
-doors are open and the floors where they start. Environment GBHALF=1: 40-column mode."""
+height between closed and open, every moving floor to a random height in its range and every
+light effect to a random light, else doors are open, the floors where they start and the lights
+at their max. Environment GBHALF=1: 40-column mode."""
 import csv
 import random
 import os
@@ -12,7 +13,7 @@ import sys
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "gbasm"))
 from sm83 import SM83, load_sym          # noqa: E402
 from gbrender import Tables, World, Renderer, NE, NCOLS   # noqa: E402
-from mkmap import door_slots, movers, ram_init            # noqa: E402
+from mkmap import door_slots, movers, ram_init, set_lights           # noqa: E402
 
 LP0, WPTR, WCLIP = 0xC1, 0xCE00, 0xC000
 
@@ -68,6 +69,7 @@ def main():
             W.sectors[s][0] = h
             cpu.wr16(0xCEA0 + 2 * (slot1 - 1), ram[0xCEA0 + 2 * (slot1 - 1)] & 0xFFFF)
             cpu.wr16(0xCEA0 + 2 * slot1, h & 0xFFFF)
+        R.ldim = set_lights(cpu, T, W, rng if rand_doors else None)
         f = R.render(x, y, ang, cell)
         try:
             c = cpu.call("RenderView", max_cycles=3_000_000)

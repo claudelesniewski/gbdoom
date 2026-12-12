@@ -5,7 +5,7 @@ usage: tcheck.py ROM SYM TABLES CELLS THINGS.BIN SAMPLES.csv N [near]
 Environment GBHALF=1: 40-column mode. GBMOVE=1: in each view, move some things near the
 viewer up to 128 units, so they are drawn from the chains of movers of their new cells and
 of the cells they reach (gbrender.mover_cells). Each view also sets the moving floors
-(lifts) to random heights in their ranges."""
+(lifts) to random heights in their ranges and the light effects to random lights."""
 import csv
 import math
 import os
@@ -16,7 +16,7 @@ import sys
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "gbasm"))
 from sm83 import SM83, load_sym                                    # noqa: E402
 from gbrender import Tables, World, Renderer, Things, colour_image, mover_cells  # noqa: E402
-from mkmap import movers, ram_init                                  # noqa: E402
+from mkmap import movers, ram_init, set_lights                                 # noqa: E402
 
 STRIPS = 0xD000
 
@@ -91,12 +91,13 @@ def sample_views(path, n):
             for r in list(csv.DictReader(open(path)))[:n]]
 
 
-def setup_cpu(rom, sym, cells, W):
+def setup_cpu(rom, sym, cells, W, T):
     """The simulator with all doors open, the moving floors where they start, and ThingsInit
     done."""
     cpu = SM83(rom, sym)
     for a, v in ram_init(W, World(cells, doors=False)).items():
         cpu.wr16(a, v & 0xFFFF)
+    set_lights(cpu, T, W)
     cpu.call("ThingsInit")
     cpu.wram_bank = 1
     return cpu
@@ -143,7 +144,7 @@ def main():
         views = near_views(R, W, int(sys.argv[7]))
     else:
         views = sample_views(sys.argv[6], int(sys.argv[7]))
-    cpu = setup_cpu(rom, sym, sys.argv[4], W)
+    cpu = setup_cpu(rom, sym, sys.argv[4], W, T)
     bad, cyc, nvis = 0, [], []
     orig = [t[:2] for t in R.things.things]
     col = open(os.path.join(os.path.dirname(sys.argv[5]), "col.bin"), "rb").read()
@@ -153,6 +154,7 @@ def main():
         if cell < 0:
             continue
         random_floors(cpu, W, rng_f, mv)
+        R.ldim = set_lights(cpu, T, W, rng_f)
         set_view(cpu, sym, x, y, ang, cell, R.half)
         if os.environ.get("GBMOVE") == "1":
             move_things(cpu, sym, R.things, W, col, orig, rng_m, x, y)
