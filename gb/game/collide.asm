@@ -14,6 +14,36 @@ MACRO RECFLAGS                  ; HL = wRec + 11, the record's flags
     adc 0
     ld h, a
 ENDM
+MACRO AXISR                     ; HL = an axis-aligned record's flags: DC = r = -(the inward
+    ld b, [hl]                  ; distance) in 16 bits, as Cross gives it; wAx = 1
+    ld a, 1
+    ld [wAx], a
+    RECHL
+    ld de, wNX
+    bit 3, b
+    jr nz, .av\@
+    inc hl
+    inc hl
+    ld de, wNY
+.av\@:
+    ld a, [de]
+    sub [hl]
+    ld c, a
+    inc de
+    inc hl
+    ld a, [de]
+    sbc [hl]
+    ld d, a
+    bit 5, b
+    jr z, .ap\@
+    xor a
+    sub c
+    ld c, a
+    ld a, 0
+    sbc d
+    ld d, a
+.ap\@:
+ENDM
 MACRO NEXTREC                   ; wRec and HL += 12
     ld a, [wRec]
     add 12
@@ -45,7 +75,7 @@ TryMove::
 .ppiece:
     ld a, [wCnt]
     and a
-    jr z, .pend
+    jp z, .pend
     ld c, a
     RECFLAGS
     ld de, 12
@@ -59,7 +89,7 @@ TryMove::
     jr nz, .pscan
     xor a
     ld [wCnt], a
-    jr .pend
+    jp .pend
 .pfound:                        ; a portal: wCnt = pieces after it, wRec = it
     ld a, c
     ld [wCnt], a
@@ -72,8 +102,34 @@ TryMove::
     bit 6, [hl]
     jr z, .popen
     call DoorShut
-    jr nz, .pshut               ; a shut door is a wall: second pass
-.popen:
+    jp nz, .pshut               ; a shut door is a wall: second pass
+.popen:                         ; HL = the record's flags
+    ld a, [hl]
+    and %00011000
+    jr z, .pslope
+    AXISR                       ; axis-aligned: in 16 bits
+    bit 7, d
+    jr nz, .panear
+    or c                        ; (A = D)
+    jr z, .panear0              ; on the line: closer than NEAR
+    RECHL
+    ld de, 10
+    add hl, de
+    jr .pbeyond
+.panear:
+    ld a, c                     ; r + NEAR > 0?
+    add NEAR
+    ld c, a
+    ld a, d
+    adc 0
+    jp nz, .pnext
+    or c
+    jp z, .pnext
+.panear0:
+    ld a, 1
+    ld [wNearP], a
+    jp .pnext
+.pslope:
     RECHL
     call Cross
     bit 7, d
@@ -85,7 +141,8 @@ TryMove::
     jr z, .pnear
     inc hl                      ; beyond a passable portal: continue in the neighbour if the
     inc hl                      ; point is also within the portal's extent (collinear pieces
-    ld a, [hl]                  ; share the line); else remember the first one crossed
+.pbeyond:                       ; share the line); else remember the first one crossed
+    ld a, [hl]
     ld [wPNbr], a
     call Within
     ld a, [wPNbr]
@@ -160,33 +217,8 @@ TryMove::
     ld a, [hl]
     and %00011000
     jr z, .slope
-    ld b, [hl]                  ; axis-aligned: r = -(inward distance) in 16 bits, as Cross
-    ld a, 1
-    ld [wAx], a
-    RECHL
-    ld de, wNX
-    bit 3, b
-    jr nz, .av
-    inc hl
-    inc hl
-    ld de, wNY
-.av:ld a, [de]
-    sub [hl]
-    ld c, a
-    inc de
-    inc hl
-    ld a, [de]
-    sbc [hl]
-    ld d, a
-    bit 5, b
-    jr z, .ap
-    xor a
-    sub c
-    ld c, a
-    ld a, 0
-    sbc d
-    ld d, a
-.ap:bit 7, d
+    AXISR                       ; axis-aligned: in 16 bits
+    bit 7, d
     jr nz, .aneg
     or c                        ; (A = D)
     jr nz, .blocked             ; beyond the line

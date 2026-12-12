@@ -2025,8 +2025,8 @@ INCLUDE "render.asm"
 SECTION "map", ROMX[$4000], BANK[MAPBANK]
     INCBIN "map.bin"
 SECTION "collision", ROMX[$4000], BANK[COLBANK]
-    INCBIN "col.bin", 0, $3800      ; (mkmap.py checks that the records end by $7800)
-SECTION "collision code", ROMX[$7800], BANK[COLBANK]
+    INCBIN "col.bin", 0, $3600      ; (mkmap.py checks that the records end by $7600)
+SECTION "collision code", ROMX[$7600], BANK[COLBANK]
 INCLUDE "relist.asm"
 INCLUDE "collide.asm"
 SECTION "assets", ROMX[$4000], BANK[ASSETBANK]

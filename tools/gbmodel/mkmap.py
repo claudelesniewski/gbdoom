@@ -313,7 +313,7 @@ def build_col(W, doors=()):
         for r in recs:
             rom[ptr - 0x4000:ptr - 0x4000 + 12] = r
             ptr += 12
-    assert ptr <= 0x7800, hex(ptr)                # the game's code from $7800 (Relist)
+    assert ptr <= 0x7600, hex(ptr)                # the game's code from $7600 (Relist, TryMove)
     return bytes(rom), dyn
 
 
