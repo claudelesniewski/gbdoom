@@ -18,6 +18,8 @@ inc = open(sys.argv[4]).read()
 SPR = {k: int(v) for k, v in re.findall(r"DEF SPR_(\w+) EQU (\d+)", inc)}
 NTHINGS = int(re.search(r"DEF NTHINGS EQU (\d+)", inc).group(1))
 FIRSTDROP = int(re.search(r"DEF FIRSTDROP EQU (\d+)", inc).group(1))
+FIRSTMISS = int(re.search(r"DEF FIRSTMISS EQU (\d+)", inc).group(1))   # (then the fireballs')
+NDROP = FIRSTMISS - FIRSTDROP
 pb = PyBoy(sys.argv[1], window="null", cgb=True, sound_emulated=False)
 pb.set_emulation_speed(0)
 m = pb.memory
@@ -116,7 +118,8 @@ def kill(i, dist=96):
 
 zombies = [i for i in range(FIRSTDROP) if rec(i)[10] == 20]
 sgts = [i for i in range(FIRSTDROP) if rec(i)[10] == 30]
-check(len(zombies) == 9 and len(sgts) == 16 and FIRSTDROP + 13 == NTHINGS == 128, "9 zombiemen, 16 shotgun guys, 13 spare slots")
+check(len(zombies) == 9 and len(sgts) == 16 and NTHINGS == 128 and NDROP == 10,
+      f"9 zombiemen, 16 shotgun guys, {NDROP} slots for drops")
 
 # 1. A zombieman drops a clip where it fell: drawn, half a clip
 z = zombies[0]
@@ -144,15 +147,15 @@ walk_onto(*xy(slot))
 check(m[WHAVE] == 1 and m[WSHELLS] == 4, f"it gives the shotgun and 4 shells ({m[WSHELLS]})")
 
 # 3. Out of slots: the oldest drop (still lying) moves to the newest death
-m[WDROPN] = 11
+m[WDROPN] = NDROP - 2
 z2 = zombies[1]
 kill(z2)
-slot = FIRSTDROP + 12
-check(xy(slot) == xy(z2) and m[WGONE + slot] == 0, "slot 12 holds the clip of the second zombieman")
-m[WDROPN] = 11
+slot = FIRSTDROP + NDROP - 1
+check(xy(slot) == xy(z2) and m[WGONE + slot] == 0, "the last slot holds the clip of the second zombieman")
+m[WDROPN] = NDROP - 2
 z3 = zombies[2]
 vx, vy, va = kill(z3)
-check(xy(slot) == xy(z3), "the next death takes slot 12 over")
+check(xy(slot) == xy(z3), "the next death takes the last slot over")
 tele(vx, vy, va); run(20)
 shots.append(pb.screen.image.convert("RGB"))
 check(m[WTHSLOT + slot] < NVIS, "... and it is drawn there")

@@ -85,6 +85,7 @@ For example, the first SM83 renderer (4116b82) and the per-piece cuts (66e7102) 
 | (this PR) | **feature** | The shotgun: picked up with 8 shells, 7 pellets a shot with DOOM's spread, Select to swap weapons (lowered and raised), shells and boxes. Weapon frames and state tables moved to WRAMX bank 6; the frames fill all 256 object tiles. Renderer unchanged; the tour moves 2–3 % with boot timing alone |
 | (this PR) | **feature** | Attack frames: zombiemen, shotgun guys and imps show their front firing frame (`POSSF1`, `SPOSF1`, `TROOG1`) while they fire; 1.1 KB in the second sprite bank. Bit-exact; `cyclecheck` unchanged |
 | (this PR) | **feature** | Dropped items: zombiemen drop clips (5 bullets) and shotgun guys their shotguns (4 shells) in 13 spare thing slots, linked into the cells' mover chains and drawn and picked up from there. `cyclecheck` +0.12 % (`ThingsBegin` loops over 128 slots), baselines saved again; bit-exact |
+| (this PR) | **feature** | The imp's fireball and claw: a claw at melee range; otherwise a fireball in one of 3 spare thing slots that flies 11 units a tick (`TryAt` per 22-unit step), aims at the player's height, can be dodged and bursts on walls or on him (`BAL1` A–E). Walk-over lines now test the halfway point between two frames' positions. Renderer unchanged, `cyclecheck` +0.00 %; bit-exact |
 
 **0. First survey** (9c90d27). The baseline: depth-first portal traversal, as in PR #5. Heavy views walk the same cells many times: 94 cell visits for 32 distinct cells.
 
