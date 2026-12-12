@@ -137,6 +137,13 @@ A one-column range costs 1,205 cycles instead of 2,012, and `RenderView` falls b
 | 7. Vertex and exponent calls | 4.8 | 5.7 | 6.5 | 8.7 | 14.0 | 67% | 47% |
 | 8. Screen columns from a table | 4.8 | 5.8 | 6.6 | 8.8 | 14.1 | 68% | 47% |
 
+**9. Small vertex cuts** (`vertex.asm`, `render.asm`). `VertexAngleD` takes both logs with `LOOKUP16` when |dx| and |dy| are below `$4000`, and `DoPiece` keeps vertex b in registers on its way to `GetVertex` (§5.3). Bit-exact. `cyclecheck` total 8.50 M → 8.48 M M-cycles (−0.26 %; −0.30 % in 40 columns), −0.35 % on the 40 heaviest poses. On the standable poses against round 8 only the median moves, 14.1 → 14.2 fps.
+
+| Round | p1 | p5 | p10 | p25 | median | ≥ 10 fps | ≥ 15 fps |
+|---|---|---|---|---|---|---|---|
+| 8. Screen columns from a table | 4.8 | 5.8 | 6.6 | 8.8 | 14.1 | 68% | 47% |
+| 9. Small vertex cuts | 4.8 | 5.8 | 6.6 | 8.8 | 14.2 | 68% | 47% |
+
 **Not in the CDF** (they change no surveyed cost):
 
 * **Latency prediction for walking** (5e792b4). Each frame is rendered from where the player will be when it is shown. This costs about 2.5 k cycles a frame in the game loop.
