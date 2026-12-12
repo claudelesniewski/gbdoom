@@ -143,20 +143,68 @@ TryMove::
     bit 0, [hl]
     jr z, .wall0
     bit 6, [hl]
-    jr z, .wnext                ; an open portal: done in the first pass
+    jp z, .wnext                ; an open portal: done in the first pass
     ld a, [hl]
     and %00011000
-    jr z, .wnext                ; a sloped dynamic line: its wall is a record of its own
+    jp z, .wnext                ; a sloped dynamic line: its wall is a record of its own
     call DoorShut
-    jr z, .wnext
+    jp z, .wnext
     ld [wDoorHit], a            ; a shut door
     jr .wall
 .wall0:
     bit 6, [hl]
     jr z, .wall
     call DoorShut               ; the wall of a sloped dynamic line: none while passable
+    jp z, .wnext
+.wall:                          ; HL = the record's flags
+    ld a, [hl]
+    and %00011000
+    jr z, .slope
+    ld b, [hl]                  ; axis-aligned: r = -(inward distance) in 16 bits, as Cross
+    ld a, 1
+    ld [wAx], a
+    RECHL
+    ld de, wNX
+    bit 3, b
+    jr nz, .av
+    inc hl
+    inc hl
+    ld de, wNY
+.av:ld a, [de]
+    sub [hl]
+    ld c, a
+    inc de
+    inc hl
+    ld a, [de]
+    sbc [hl]
+    ld d, a
+    bit 5, b
+    jr z, .ap
+    xor a
+    sub c
+    ld c, a
+    ld a, 0
+    sbc d
+    ld d, a
+.ap:bit 7, d
+    jr nz, .aneg
+    or c                        ; (A = D)
+    jr nz, .blocked             ; beyond the line
+    jr .along                   ; on it: within RADIUS
+.aneg:
+    ld a, c                     ; r + RADIUS > 0?
+    add RADIUS
+    ld c, a
+    ld a, d
+    adc 0
+    jr nz, .wnext
+    or c
     jr z, .wnext
-.wall:
+.along:
+    call Alongside
+    jr nc, .wnext
+    jr .blocked
+.slope:
     RECHL
     call Cross
     bit 7, d
