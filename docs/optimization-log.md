@@ -116,6 +116,13 @@ A one-column range costs 1,205 cycles instead of 2,012, and `RenderView` falls b
 | 4. Narrow-range setup | 4.5 | 5.5 | 6.2 | 8.3 | 13.4 | 65% | 45% |
 | 5. Sprite drawing (run setup, close up) | 4.5 | 5.4 | 6.2 | 8.3 | 13.4 | 64% | 45% |
 
+**6. Fewer round trips** (`vertex.asm`, `render.asm`, `column.asm`, `things.asm`). Bit-exact cuts to moves between registers, HRAM and WRAM: vertices returned in registers, the ceiling span emitted early and yf kept in B in the column loops, `MakeEdge` without `EdgePtr`, `DoPiece` without `wPrevV`, `ProjectThing`'s clamp test and row writers, sprite runs as slot-page offsets, and the once-a-frame routines moved out of ROM0 (§5.3). `cyclecheck` total 9.11 M → 8.69 M M-cycles (−4.7 %; −4.8 % in 40 columns). On the standable poses against round 5: p1 4.5 → 4.7 fps, p5 5.4 → 5.6, p10 6.2 → 6.4, median 13.4 → 13.9, ≥ 15 fps 45 % → 47 %. The worst pose rises from 3.1 to 3.2 fps.
+
+| Round | p1 | p5 | p10 | p25 | median | ≥ 10 fps | ≥ 15 fps |
+|---|---|---|---|---|---|---|---|
+| 5. Sprite drawing (run setup, close up) | 4.5 | 5.4 | 6.2 | 8.3 | 13.4 | 64% | 45% |
+| 6. Fewer round trips | 4.7 | 5.6 | 6.4 | 8.6 | 13.9 | 66% | 47% |
+
 **Not in the CDF** (they change no surveyed cost):
 
 * **Latency prediction for walking** (5e792b4). Each frame is rendered from where the player will be when it is shown. This costs about 2.5 k cycles a frame in the game loop.
