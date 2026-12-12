@@ -12,10 +12,10 @@ DEF wRlM      EQU $B0B0         ; Relist: the mover's index in wMovers
 DEF wRlK      EQU $B0B1         ; ... 32 k, k the next free node
 DEF wRlN      EQU $B0B2         ; ... the neighbour + 1 being tested
 DEF wRlF      EQU $B0B3         ; ... its record's flags
-DEF wRlS      EQU $B0AB         ; ... the stride between its nodes (32 movers, 10 drops)
-DEF wRlB      EQU $B0AC         ; ... its first node
-DEF wRlI      EQU $B0AD         ; ... its thing id
-DEF wRlE      EQU $B0AE         ; ... NXCELL strides
+DEF wRlS      EQU $B07C         ; ... the stride between its nodes (32 movers, 10 drops)
+DEF wRlB      EQU $B07D         ; ... its first node
+DEF wRlI      EQU $B07E         ; ... its thing id
+DEF wRlE      EQU $B07F         ; ... NXCELL strides
 DEF DROPNODE  EQU $E0           ; the first drop node
 
 ; A = mover index m (THBANK mapped): take its nodes out of their chains, then link them
