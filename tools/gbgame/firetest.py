@@ -184,6 +184,47 @@ for k in range(40 * 34):
 print("health", m[WHEALTH], "fireballs", balls())
 check(m[WHEALTH] < 100 and not balls(), "the claw hurts the player, no fireball")
 
+# 4. A zombieman in its path takes the hit and the fireball bursts there; another imp is spared
+def put(i, px, py):
+    for k, v in ((0, px), (2, py)):
+        m[4, 0xD000 + 16 * i + k] = v & 255; m[4, 0xD000 + 16 * i + k + 1] = (v >> 8) & 255
+    m[4, 0xD000 + 16 * i + 9] = W.locate(px, py)
+
+
+for kind_imp in (False, True):
+    t = next(i for i in range(FIRSTMISS) if i != imp and rec(i)[10] and rec(i)[12]
+             and (rec(i)[15] == SPR_TROO) == kind_imp)
+    hp0, home = rec(t)[10], xy(t)
+    ix, iy = xy(imp)
+    tele(ix, iy + 170, 270); run(10)
+    m[WHEALTH] = 100
+    b = throw(ix, iy + 170)
+    if b is None:
+        check(False, "a fireball for the blocking test")
+        continue
+    bx, by = xy(b)
+    tx, ty = bx, by + 50                      # in its path, towards the player
+    put(t, tx, ty)
+    for k in range(10 * 60):
+        m[WGOD] = 0
+        if k % 8 == 0:
+            put(t, tx, ty); tele1(ix, iy + 170, 270)
+        pb.tick()
+        if rec(b)[13] != 4:
+            break
+    hp1, (ex, ey) = rec(t)[10], xy(b)
+    print("blocker", t, "imp" if kind_imp else "zombie", "hp", hp0, "->", hp1, "burst at", (ex, ey),
+          "target", (tx, ty), "health", m[WHEALTH])
+    near = rec(b)[13] == 5 and abs(ey - ty) <= 26 + 22
+    if kind_imp:
+        check(near and hp1 == hp0, "another imp stops the fireball, unhurt")
+    else:
+        check(near and hp1 < hp0 and hp0 - hp1 in range(3, 25, 3) or (near and hp1 == 0),
+              "a zombieman in the way takes 3-24 and the fireball bursts on it")
+        check(abs(ey - by) < abs(ty - by), "it bursts short of the zombieman, not past it")
+    put(t, *home)                             # out of the next one's way
+    run(120)
+
 if len(sys.argv) > 5 and shots:
     from PIL import Image
     im = Image.new("RGB", (160 * len(shots), 144))

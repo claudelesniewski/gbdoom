@@ -484,6 +484,8 @@ DEF FLYZ    EQU 32              ; above the imp's floor
 DEF BALLR   EQU 22              ; hits the player this close (his radius 16 + the ball's 6)
 DEF FLYT    EQU 4               ; ticks per flight frame
 DEF BOOMT   EQU 5               ; ticks per bursting frame
+DEF wFlyOwn EQU $B099           ; per fireball slot: the id of the imp that threw it
+DEF BALLHIT EQU 26              ; a fireball hits a thing this near (6 + 20, on the larger axis)
 DEF wFlyP   EQU $B0BB           ; the player's x, y (for Cheb)
 DEF wFlyZf  EQU $B0A0           ; per fireball slot: the fraction of its height (8.8)
 
@@ -510,6 +512,16 @@ ImpAttack:
     jr c, .f
     ret                         ; all in flight
 .free:
+    push hl
+    call ThingId                ; the thrower, spared by its fireball (BallThing)
+    ld b, a
+    ld a, c
+    sub FIRSTMISS
+    add LOW(wFlyOwn)
+    ld l, a
+    ld h, HIGH(wFlyOwn)
+    ld [hl], b
+    pop hl
     ld [hl], TS_FLY
     inc l
     ld [hl], FLYT               ; T_TIMER
@@ -808,6 +820,67 @@ Fly:
     scf
     ret
 
+; Carry if a live monster or barrel other than the thrower is within BALLHIT of (wNX, wNY),
+; DOOM's fireball and thing radii added (6 + 20). It takes (rand % 8 + 1) * 3 (DamageN),
+; unless it is of the thrower's kind: as in DOOM, an imp's fireball spares imps. No
+; infighting: a monster hit still goes for the player. Keeps THBANK mapped.
+BallThing:
+    call ThingId
+    sub FIRSTMISS
+    add LOW(wFlyOwn)
+    ld l, a
+    ld h, HIGH(wFlyOwn)
+    ld b, [hl]
+    ld c, 0
+.t: ld a, c
+    cp b
+    jr z, .next                 ; the thrower
+    call ThingRec
+    ld a, l
+    or T_HP
+    ld l, a
+    ld a, [hl]
+    and a
+    jr z, .next                 ; not a monster or barrel, or dead
+    ld a, l
+    and $F0
+    ld l, a
+    ld de, wNX
+    call Far16
+    cp BALLHIT
+    jr c, .hit
+.next:
+    inc c
+    ld a, c
+    cp FIRSTMISS
+    jr c, .t
+    and a
+    ret
+.hit:
+    ld a, c
+    call ThingRec
+    ld a, l
+    or T_OWN
+    ld l, a
+    ld e, [hl]                  ; its kind
+    ld a, b
+    call ThingRec
+    ld a, l
+    or T_OWN
+    ld l, a
+    ld a, [hl]
+    cp e
+    jr z, .spare
+    call ImpDamage
+    ld b, e
+    ld a, c
+    call DamageN
+    ld a, THBANK
+    ldh [rSVBK], a
+.spare:
+    scf
+    ret
+
 ; The fireball at wTB (THBANK mapped) flies FLYSTEP units. Carry: it burst (TS_BOOM), on
 ; a wall or the player.
 FlyStep:
@@ -853,6 +926,8 @@ FlyStep:
     call Cheb
     cp BALLR
     jp c, .hit
+    call BallThing              ; a monster or barrel in the way: it bursts where it is
+    jp c, Burst
     FLD 0
     ld a, [wNX]
     ld [hl+], a
