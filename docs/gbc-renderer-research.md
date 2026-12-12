@@ -914,6 +914,22 @@ It renders every point of a 64-unit grid over E1M1 where the player can stand (9
 A point counts if its cell is tall enough and the game's collision test accepts it. Before round 4, the survey also took 1016 poses inside walls or within the player's radius of one, which often see almost nothing; the tables below compare on standable poses only.
 Each render is `RenderView`, `RasterFrame` and `DrawThings`, with doors open, things in place and no fog.
 fps here is 2²¹ / (those cycles + 15 k for the game), capped at the 19.9 fps of the 3-VBlank copy.
+The 15 k is low for a live level. `LOOPPROF=1 tools/gbgame/autoplay.py …` times each main-loop pass by routine on the autopilot's run through E1M1 with monsters awake (383 passes, 155.8 k M-cycles each, 13.5 fps). Before the render, the game takes 41.6 k:
+
+| from the entry of | to the next | M-cycles per pass |
+|---|---|---:|
+| `UpdatePlayer` (with `Pickups`) | `UpdateDoors` | 14.3 k |
+| `UpdateDoors` | `Combat` | 4.8 k |
+| `Combat` (with `CombatFar`, `Shoot`, `WakeNear`, `WakeSeen`) | `ThingThink` | 0.5 k |
+| `ThingThink` (260 of 383 passes) | `MoveSome` | 9.8 k |
+| `MoveSome` | `LevelClock` | 11.8 k |
+| `MainLoop`, `LevelClock`, `RestCheck`, `FogPick` | | 0.5 k |
+| `RenderView` (with `FogGovernor`) | `RasterFrameEI` | 74.0 k |
+| `RasterFrameEI` | `DrawThings` | 27.9 k |
+| `DrawThings`, the copy wait | `UpdateHud` | 9.1 k |
+| `UpdateHud` | `MainLoop` | 3.2 k |
+
+The survey keeps the 15 k so that rounds stay comparable; the game loop is the next place to cut.
 
 ![fps by position: mean over facings, and the worst facing with its direction](img/gbc-pose-fps.png)
 
