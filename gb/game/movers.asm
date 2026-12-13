@@ -343,6 +343,21 @@ Triggers:
     call .copy
     ld hl, wPosY + 1
     call .copy
+    ld hl, wTrOld               ; still since the last frame, with every side known: no line
+    ld de, wNX                  ; crossed, nothing to do
+    ld b, 4
+.same:
+    ld a, [de]
+    cp [hl]
+    jr nz, .moved
+    inc de
+    inc hl
+    dec b
+    jr nz, .same
+    ld a, [wTrSide]             ; (all are set in the first frame)
+    inc a
+    ret nz
+.moved:
     HALF 0                      ; wTrMid = wTrOld / 2 + wNX / 2, wTrOld = wNX
     HALF 2
     ld hl, TrigTab
