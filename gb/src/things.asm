@@ -95,6 +95,7 @@ DEF wDTw      EQU $B1B7
 DEF wDFm      EQU $B1B8         ; column = (texel column ^ wDFm) + wDFk: $FF, tw when mirrored
 DEF wDFk      EQU $B1B9         ; (wDTw, wDFm, wDFk, wDCtab in this order: ThCol steps through them)
 DEF wDCtab    EQU $B1BA
+DEF wTEnd     EQU $B1BC         ; ProjectThing: P_ROWS + wTTh, the last row's offset
 
 DEF P_ID      EQU $A0           ; slot page fields
 DEF P_SPR     EQU $A1
@@ -859,12 +860,14 @@ ProjectThing:
     ld d, a
     ld e, P_ROWS
     ld a, [wTTh]
-    inc a
+    add P_ROWS
+    ld [wTEnd], a
+    sub P_ROWS - 1
     ld b, a
 .row:                           ; rows[j] = clamp(Y >> 8, 0, 255), Y += K2
     ld a, c
     and a
-    jr z, .fast
+    jr z, .tofast
     rla                         ; negative: 0, else 255
     sbc a
     cpl
@@ -883,19 +886,35 @@ ProjectThing:
     dec b
     jr nz, .row
     jr .rowsdone
-.fast:                          ; C = 0 until Y carries
+.tofast:                        ; C = 0: until Y carries, rows[j] = Y >> 8, 4 rows a pass with
+    ldh a, [hYC]                ; K2 in BC. Up to 3 rows past the last are written; P_BLK
+    ld c, a                     ; (after the rows) is written after them
+    ldh a, [hYF]
+    ld b, a
+.fast:
+    REPT 4
     ld a, h
     ld [de], a
     inc e
-    ldh a, [hYC]
-    add l
-    ld l, a
-    ldh a, [hYF]
-    adc h
-    ld h, a
-    jr c, .inc
+    add hl, bc
+    jr c, .fill
+    ENDR
+    ld a, [wTEnd]
+    cp e
+    jr nc, .fast
+    jr .rowsdone
+.fill:                          ; Y carried: every row left is 255
+    ld a, [wTEnd]
+    sub e
+    jr c, .rowsdone
+    inc a
+    ld b, a
+    ld a, $FF
+.fillrow:
+    ld [de], a
+    inc e
     dec b
-    jr nz, .fast
+    jr nz, .fillrow
 .rowsdone:
     ; colours: the shade a wall would have here, scaled onto the sprite's 4 colours, as
     ; the row writers of those colours (BlkTab)
