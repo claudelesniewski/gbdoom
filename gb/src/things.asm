@@ -1055,6 +1055,7 @@ DrawSlot:
 ThCol:
     ld a, [wDX]
     ld hl, wDX1
+ThColX:                         ; (from ThNextCol: A = wDX, HL = wDX1)
     cp [hl]
     ret nc
     add a
@@ -1114,11 +1115,8 @@ ThCol:
     ldh [hTmp + 1], a
     ld a, c
     and 3
-    add LOW(MaskTab)
+    add LOW(MaskTab)            ; (H: the same page as StripOff)
     ld l, a
-    ld a, 0
-    adc HIGH(MaskTab)
-    ld h, a
     ld a, [hl]
     ldh [hShadeC], a
     cpl
@@ -1195,8 +1193,6 @@ ThRowDone:
     dec d
     jp nz, ThRun
 ThNextCol:
-    ld hl, wDX
-    inc [hl]
     ld a, [wDUS]
     ld hl, wDU
     add [hl]
@@ -1204,10 +1200,11 @@ ThNextCol:
     ld a, [wDUS + 1]
     adc [hl]
     ld [hl], a
-    jp ThCol
+    ld hl, wDX
+    inc [hl]
+    ld a, [hl+]                 ; HL = wDX1
+    jp ThColX
 
-MaskTab:
-    db $3F, $CF, $F3, $FC
 SECTION "stripoff", ROM0, ALIGN[8]
 StripOff:                       ; strip q -> q * 192 - 2 * YBIAS
 FOR Q, 20
@@ -1217,6 +1214,9 @@ Mul6:                           ; [2n] = -6n: minus the bytes of row writer code
 FOR N, NROWS + 1
     dw (-6 * N) & $FFFF
 ENDR
+MaskTab:                        ; the column's 2 bits in a byte, cleared (ThCol reads it with H
+    db $3F, $CF, $F3, $FC       ; still on StripOff's page)
+    ASSERT HIGH(MaskTab + 3) == HIGH(StripOff)
 
 SECTION "blktab", ROMX[$6000], BANK[SHADEBANK]    ; after ShadeTab
     ASSERT SIZEOF("shadetab") <= $2000
