@@ -884,6 +884,32 @@ LogCos:
     ld a, d
     add $40
     ld d, a
+    jr LogSin
+
+; A = column -> DE = log2|sin(gam - psi)| (5.11), A = its sign, wTmpL = log2 cos psi.
+; Uses HL, BC. Falls into LogSin.
+ColLogSin:
+    ld l, a
+    ld h, 0
+    add hl, hl
+    add hl, hl
+    ld de, ColPsi
+    add hl, de
+    ld a, [hl+]
+    ld c, a
+    ld a, [hl+]
+    ld b, a
+    ld a, [hl+]
+    ld [wTmpL], a
+    ld a, [hl]
+    ld [wTmpL + 1], a
+    ld hl, wGam
+    ld a, [hl+]
+    sub c
+    ld e, a
+    ld a, [hl]
+    sbc b
+    ld d, a
 LogSin:
     ld b, 1
     bit 7, d
@@ -974,30 +1000,6 @@ MACRO SCREENCOL
 .edge\@:
 ENDM
 
-; A = column -> DE = log2|sin(gam - psi)| (5.11), A = its sign, wTmpL = log2 cos psi.
-; Uses HL, BC.
-ColLogSin:
-    ld l, a
-    ld h, 0
-    add hl, hl
-    add hl, hl
-    ld de, ColPsi
-    add hl, de
-    ld a, [hl+]
-    ld c, a
-    ld a, [hl+]
-    ld b, a
-    ld a, [hl+]
-    ld [wTmpL], a
-    ld a, [hl]
-    ld [wTmpL + 1], a
-    ld a, [wGam]
-    sub c
-    ld e, a
-    ld a, [wGam + 1]
-    sbc b
-    ld d, a
-    jp LogSin
 
 ; DE = log|sin(gam - psi)|, wTmpL = log cos psi (ColLogSin) -> HL = biased log of
 ; 80/c * |sin(gam - psi)| / cos psi. Keeps BC.
