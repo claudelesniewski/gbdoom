@@ -179,6 +179,13 @@ A one-column range costs 1,205 cycles instead of 2,012, and `RenderView` falls b
 | 13. Saturating add and edge step | 4.9 | 5.8 | 6.7 | 8.9 | 14.3 | 68% | 48% |
 | 14. Vertex stores through HL | 4.9 | 5.9 | 6.7 | 8.9 | 14.3 | 69% | 48% |
 
+**15. Range stores through HL** (`render.asm`, #94). `DoPiece` stores wLogc, wK0b and wGam through HL and reads hViewAngle with `ldh`. The same pixels. Over the survey's poses `RenderView` falls from 114.2 k to 114.0 k M-cycles on average (−0.15 %), the worst pose 528 k to 527 k.
+
+| Round | p1 | p5 | p10 | p25 | median | ≥ 10 fps | ≥ 15 fps |
+|---|---|---|---|---|---|---|---|
+| 14. Vertex stores through HL | 4.9 | 5.9 | 6.7 | 8.9 | 14.3 | 69% | 48% |
+| 15. Range stores through HL | 4.9 | 5.9 | 6.7 | 8.9 | 14.3 | 69% | 48% |
+
 **Not in the CDF** (they change no surveyed cost):
 
 * **Latency prediction for walking** (5e792b4). Each frame is rendered from where the player will be when it is shown. This costs about 2.5 k cycles a frame in the game loop.
