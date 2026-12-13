@@ -66,7 +66,6 @@ DEF wOrder    EQU $B181         ; draw order (NVIS bytes)
 DEF wTFace    EQU $B1C2
 DEF wTKind    EQU $B1C3
 DEF wTFlip    EQU $B1C4
-DEF wDFlip    EQU $B1C5
 DEF wTI       EQU $B190         ; ProjectThing temporaries
 DEF wTFl      EQU $B191
 DEF wTSpr     EQU $B193
@@ -93,7 +92,9 @@ DEF wDX1      EQU $B1B2
 DEF wDU       EQU $B1B3
 DEF wDUS      EQU $B1B5
 DEF wDTw      EQU $B1B7
-DEF wDCtab    EQU $B1B8
+DEF wDFm      EQU $B1B8         ; column = (texel column ^ wDFm) + wDFk: $FF, tw when mirrored
+DEF wDFk      EQU $B1B9         ; (wDTw, wDFm, wDFk, wDCtab in this order: ThCol steps through them)
+DEF wDCtab    EQU $B1BA
 
 DEF P_ID      EQU $A0           ; slot page fields
 DEF P_SPR     EQU $A1
@@ -1021,7 +1022,11 @@ DrawSlot:
     ld e, [hl]
     ld l, P_FLIP
     ld a, [hl]
-    ld [wDFlip], a
+    and a
+    jr z, .nflip
+    ld a, $FF
+.nflip:
+    ld [wDFm], a
     ld l, P_X0
     ld a, [hl+]
     ld [wDX], a
@@ -1039,6 +1044,10 @@ DrawSlot:
     SPRHL 0
     ld a, [hl]
     ld [wDTw], a
+    ld b, a
+    ld a, [wDFm]
+    and b
+    ld [wDFk], a
     ld a, l
     add 5
     ld l, a
@@ -1077,22 +1086,19 @@ ThColX:                         ; (from ThNextCol: A = wDX, HL = wDX1)
     ld hl, wDTw
     cp [hl]
     jp nc, ThNextCol
-    ld b, a
-    ld a, [wDFlip]
-    and a
-    ld a, b
-    jr z, .nf
-    cpl                         ; mirrored: tw - 1 - column
+    inc l
+    xor [hl]                    ; mirrored: (column ^ $FF) + tw = tw - 1 - column
+    inc l
     add [hl]
-.nf:
+    inc l                       ; wDCtab (INC keeps the carry)
     add a
-    ld l, a
-    ld a, [wDCtab]
-    add l
-    ld l, a
-    ld a, [wDCtab + 1]
+    add [hl]
+    ld c, a
+    inc l
+    ld a, [hl]
     adc 0
     ld h, a
+    ld l, c
     ld a, [hl+]
     ld h, [hl]
     ld l, a
