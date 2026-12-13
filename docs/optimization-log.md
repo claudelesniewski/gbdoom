@@ -165,6 +165,13 @@ A one-column range costs 1,205 cycles instead of 2,012, and `RenderView` falls b
 | 11. Projection row loop | 4.9 | 5.8 | 6.7 | 8.8 | 14.2 | 68% | 48% |
 | 12. Edge start in one pass | 4.9 | 5.8 | 6.7 | 8.9 | 14.2 | 68% | 48% |
 
+**13. Saturating add and edge step** (`render.asm`, #92). `SATADD` tests D's sign before `add hl, de` (which keeps Z) instead of copying D to A, and `MakeEdge`'s step tests its sign with `add a` and negates its top byte with `sbc a; sub c`. The same pixels. Over the survey's poses `RenderView` falls from 114.9 k to 114.6 k M-cycles on average (−0.2 %), the worst pose 532 k to 531 k.
+
+| Round | p1 | p5 | p10 | p25 | median | ≥ 10 fps | ≥ 15 fps |
+|---|---|---|---|---|---|---|---|
+| 12. Edge start in one pass | 4.9 | 5.8 | 6.7 | 8.9 | 14.2 | 68% | 48% |
+| 13. Saturating add and edge step | 4.9 | 5.8 | 6.7 | 8.9 | 14.3 | 68% | 48% |
+
 **Not in the CDF** (they change no surveyed cost):
 
 * **Latency prediction for walking** (5e792b4). Each frame is rendered from where the player will be when it is shown. This costs about 2.5 k cycles a frame in the game loop.
