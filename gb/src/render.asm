@@ -60,6 +60,7 @@ DEF wBackC EQU wRange + 26      ; back sector ceiling - eye
 DEF wFCeil EQU wRange + 28      ; front ceiling - eye, after the sky hack
 DEF wVar   EQU wRange + 30      ; portal variant: bit0 upper wall, bit1 lower wall
 DEF wPrevT EQU wRange + 36      ; vertex b (hPVb): theta, log distance (a cell's pieces
+    ASSERT wK0b == wLogc + 2 && wGam == wLogc + 4 && HIGH(wLogc) == HIGH(wGam + 1), "DoPiece steps L through them"
     ASSERT HIGH(wTA) == HIGH(wLA + 1) && HIGH(wTA) == HIGH(wPrevT + 3) && wLA == wTA + 2, "DoPiece steps L through them"
                                 ; chain: the next piece's a is usually this b)
 DEF wQN    EQU wRange + 40      ; queued windows
@@ -1567,28 +1568,28 @@ DoPiece:
     jr nc, .cok
     ld de, $C000
 .cok:
-    ld a, e
-    ld [wLogc], a
-    ld a, d
-    ld [wLogc + 1], a
+    ld hl, wLogc                ; wLogc, wK0b, wGam in a row
+    ld [hl], e
+    inc l
+    ld [hl], d
+    inc l
     ld a, LOW(L80)              ; K0b = (L80 - logc) ^ $8000
     sub e
-    ld [wK0b], a
+    ld [hl+], a
     ld a, HIGH(L80)
     sbc d
     xor $80
-    ld [wK0b + 1], a
-    ld hl, hViewAngle           ; gamma = view - phi
-    ldh a, [hPPhi]
+    ld [hl+], a
+    ldh a, [hPPhi]              ; gamma = view - phi
     ld b, a
-    ld a, [hl+]
+    ldh a, [hViewAngle]
     sub b
-    ld [wGam], a
+    ld [hl+], a
     ldh a, [hPPhi + 1]
     ld b, a
-    ld a, [hl]
+    ldh a, [hViewAngle + 1]
     sbc b
-    ld [wGam + 1], a
+    ld [hl], a
     ; BA1 at the first column, and the wall shade from the depth at the middle column (one
     ; column wide: the same column, so the same log sine). BA1e at the last column only for
     ; ranges wide enough to try the fast path: narrower ones always take the slow edges.
