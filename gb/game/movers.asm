@@ -836,16 +836,18 @@ Lights:
     jr nz, .tick
     ; fall through
 
-LightShades:
-    ld bc, LightRows
-    ld hl, wLt
-    ld de, wLight
-    ld a, NLIGHTS
-.k: push af
-    ld a, [hl+]                 ; light >> 3, times 3
-    inc hl
-    inc hl
-    push hl
+MACRO LSHADE                    ; one shade byte: [DE] = [HL], wThChg if it changes
+    ld a, [de]
+    cp [hl]
+    jr z, .s\@
+    ld a, [hl]
+    ld [de], a
+    ld a, 1
+    ld [wThChg], a
+.s\@:
+ENDM
+MACRO LSLOT                     ; light slot \1: wLight row = LightRows row of light >> 3
+    ld a, [wLt + 3 * \1]
     rrca
     rrca
     rrca
@@ -853,36 +855,24 @@ LightShades:
     ld l, a
     add a
     add l
-    add c
+    add LOW(LightRows + 96 * \1)
     ld l, a
-    adc b
+    adc HIGH(LightRows + 96 * \1)
     sub l
     ld h, a
-    push bc
-    ld b, 3
-.c: ld a, [de]
-    cp [hl]
-    jr z, .same
-    ld a, [hl]
-    ld [de], a
-    ld a, 1
-    ld [wThChg], a
-.same:
+    ld de, wLight + 3 * \1
+    LSHADE
     inc hl
     inc de
-    dec b
-    jr nz, .c
-    pop bc
-    ld a, c
-    add 96
-    ld c, a
-    adc b
-    sub c
-    ld b, a
-    pop hl
-    pop af
-    dec a
-    jr nz, .k
+    LSHADE
+    inc hl
+    inc de
+    LSHADE
+ENDM
+LightShades:                    ; (unrolled: NLIGHTS <= 3)
+    FOR K, 0, NLIGHTS
+    LSLOT K
+    ENDR
     ret
 
 ; One tick of one slot: HL = its wLt record, DE = its LightTab record; both move to the next.
