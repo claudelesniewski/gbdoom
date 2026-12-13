@@ -200,7 +200,14 @@ A one-column range costs 1,205 cycles instead of 2,012, and `RenderView` falls b
 | 16. ColLogSin falls into LogSin | 4.9 | 5.9 | 6.7 | 8.9 | 14.3 | 69% | 48% |
 | 17. Octant from a table | 4.9 | 5.9 | 6.7 | 8.9 | 14.3 | 69% | 48% |
 
-Where `RenderView` stands after rounds 11-17 (100 survey poses): `DoPiece` 23 %, `MakeEdge` 10 %, `ProjectThing` 6.6 %, `DrawWall` 6 %, `VertexAngleD` 6 %, `DrawWallS` 5 %; the rest is under 4 % each. The cuts left are a few cycles each; the next real gain needs a change of method (for example fewer pieces per frame, or cheaper column loops).
+**18. Vertex clamp and exit** (`vertex.asm`, #97). `VertexAngleD` tests the index's sign with `add a` instead of `bit 7, h`, and its degenerate exit sits just above it (`VertexDegen`), in `jr` reach: 2 M-cycles a call. The same pixels. Over the survey's poses `RenderView` falls from 113.66 k to 113.59 k M-cycles on average (−0.06 %), the worst pose 524.5 k to 524.1 k.
+
+| Round | p1 | p5 | p10 | p25 | median | ≥ 10 fps | ≥ 15 fps |
+|---|---|---|---|---|---|---|---|
+| 17. Octant from a table | 4.9 | 5.9 | 6.7 | 8.9 | 14.3 | 69% | 48% |
+| 18. Vertex clamp and exit | 4.9 | 5.9 | 6.7 | 8.9 | 14.3 | 69% | 48% |
+
+Where `RenderView` stands after rounds 11-18 (100 survey poses): `DoPiece` 23 %, `MakeEdge` 10 %, `ProjectThing` 6.6 %, `DrawWall` 6 %, `VertexAngleD` 6 %, `DrawWallS` 5 %; the rest is under 4 % each. The cuts left are a few cycles each; the next real gain needs a change of method (for example fewer pieces per frame, or cheaper column loops).
 
 **Not in the CDF** (they change no surveyed cost):
 
@@ -210,7 +217,7 @@ Where `RenderView` stands after rounds 11-17 (100 survey poses): `DoPiece` 23 %,
 
 ## To do (low priority)
 
-* **`VertexAngleD`'s clamp and degenerate test.** `bit 7, h` after the index subtraction could be `add a` (1 M-cycle a call, about 60 a view), and `jp z, .degenerate` a `jr` if it is moved within reach. Too small for a round alone.
+* ~~**`VertexAngleD`'s clamp and degenerate test.**~~ Done in round 18.
 * ~~**`firetest.py`'s blocking-imp margin.**~~ Fixed on the infighting branch (stack 38): a same-species fireball is stopped by the movement test (`SOLIDR` 36), not hit at 26, so the test allows 36 + 22. `throw()` waits for a ball in flight, not the last case's still bursting. With round 8 merged on top, the case had failed: the ball burst 50 units short.
 * **Game-loop cost.** The survey charges 15 k M-cycles a frame for the game; `LOOPPROF=1 autoplay.py` measures 41.6 k before the render on the autopilot's run (§5.5): `UpdatePlayer` 14.3 k, `MoveSome` 11.8 k, `ThingThink` 9.8 k, `UpdateDoors` 4.8 k. Halving that would give about 15 % more fps on that run (155.8 k to 135 k a pass). `MulS16` (27 calls a pass, 16 shift-add steps each) now takes 8 steps when the second factor fits in a byte: 155.8 k to 154.7 k a pass. Taking 8 steps when either factor fits would need about 8 more bytes of ROM0 than are free.
   The collision test (`TryMove`, `NudgeAt`, `Cross` and their record helpers) now lives in COLBANK beside its records (`gb/game/collide.asm`). Inlining `RecFlags`, `RecHL` and `NextRec` there, and the freed ROM0 letting `MulS16` take 8 steps when either factor fits in a byte, bring a pass to 150.7 k (from 155.8 k before these cuts). Game logic before the render is now about 38.5 k.
