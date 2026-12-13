@@ -186,6 +186,15 @@ A one-column range costs 1,205 cycles instead of 2,012, and `RenderView` falls b
 | 14. Vertex stores through HL | 4.9 | 5.9 | 6.7 | 8.9 | 14.3 | 69% | 48% |
 | 15. Range stores through HL | 4.9 | 5.9 | 6.7 | 8.9 | 14.3 | 69% | 48% |
 
+**16. ColLogSin falls into LogSin** (`render.asm`, #95). `ColLogSin` sits just above `LogSin` and falls into it instead of `jp LogSin`; `LogCos` jumps there with `jr`. The same pixels. Over the survey's poses `RenderView` falls from 114.0 k to 113.9 k M-cycles on average (−0.1 %), the worst pose 527.2 k to 526.6 k.
+
+| Round | p1 | p5 | p10 | p25 | median | ≥ 10 fps | ≥ 15 fps |
+|---|---|---|---|---|---|---|---|
+| 15. Range stores through HL | 4.9 | 5.9 | 6.7 | 8.9 | 14.3 | 69% | 48% |
+| 16. ColLogSin falls into LogSin | 4.9 | 5.9 | 6.7 | 8.9 | 14.3 | 69% | 48% |
+
+Where `RenderView` stands after rounds 11-16 (100 survey poses): `DoPiece` 23 %, `MakeEdge` 10 %, `ProjectThing` 6.6 %, `DrawWall` 6 %, `VertexAngleD` 6 %, `DrawWallS` 5 %; the rest is under 4 % each. The cuts left are a few cycles each; the next real gain needs a change of method (for example fewer pieces per frame, or cheaper column loops).
+
 **Not in the CDF** (they change no surveyed cost):
 
 * **Latency prediction for walking** (5e792b4). Each frame is rendered from where the player will be when it is shown. This costs about 2.5 k cycles a frame in the game loop.
