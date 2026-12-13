@@ -158,6 +158,13 @@ A one-column range costs 1,205 cycles instead of 2,012, and `RenderView` falls b
 | 10. Sprite column cuts | 4.8 | 5.8 | 6.6 | 8.8 | 14.2 | 68% | 47% |
 | 11. Projection row loop | 4.9 | 5.8 | 6.7 | 8.8 | 14.2 | 68% | 48% |
 
+**12. Edge start in one pass** (`render.asm`, #91). `EDGE_START` subtracts v from the edge's base, or adds it, as one 24-bit operation instead of negating v first, and forms the base's low byte without a branch. The same pixels. Over the survey's poses `RenderView` falls from 115.3 k to 114.9 k M-cycles on average (−0.4 %), the worst pose 534 k to 532 k.
+
+| Round | p1 | p5 | p10 | p25 | median | ≥ 10 fps | ≥ 15 fps |
+|---|---|---|---|---|---|---|---|
+| 11. Projection row loop | 4.9 | 5.8 | 6.7 | 8.8 | 14.2 | 68% | 48% |
+| 12. Edge start in one pass | 4.9 | 5.8 | 6.7 | 8.9 | 14.2 | 68% | 48% |
+
 **Not in the CDF** (they change no surveyed cost):
 
 * **Latency prediction for walking** (5e792b4). Each frame is rendered from where the player will be when it is shown. This costs about 2.5 k cycles a frame in the game loop.
