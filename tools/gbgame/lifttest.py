@@ -38,6 +38,10 @@ def tele1(x, y, ang):
     for k, v in ((sym['hPX'], x), (sym['hPY'], y)):
         m[k] = v & 255; m[k + 1] = (v >> 8) & 255
     m[sym['hCell']] = c; m[0xB075] = c; m[0xB076] = c
+    # Forget the walk-over lines' sides (wTrSide, movers.asm) and the last position (wTrOld):
+    # a jump across a trigger line is not a walk over it, whatever frame it lands in.
+    for k in range(4): m[0xA0B8 + k] = 0xFF
+    for k, v in enumerate((x & 255, (x >> 8) & 255, y & 255, (y >> 8) & 255)): m[0xB0A3 + k] = v
     setang(ang)
 def run(n, key=None):
     if key: pb.button_press(key)
