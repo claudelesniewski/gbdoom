@@ -33,6 +33,9 @@ VertexAngle::
     ld a, b
     ldh [hVLdist+1], a
     ret
+VertexDegen:            ; (VertexAngleD) BC = 0 here, and DE = 0 since it is the smaller
+    scf
+    ret
 ; in  BC = dx, DE = dy -> DE = theta, BC = log distance (all 0 and carry set if
 ; degenerate). Leaves hVTheta and hVLdist alone.
 VertexAngleD::
@@ -76,7 +79,7 @@ VertexAngleD::
     ldh [hOct], a
     ld a, b
     or c
-    jp z, .degenerate
+    jr z, VertexDegen
     ld h, b
     ld l, c
     ld a, b
@@ -105,8 +108,8 @@ VertexAngleD::
     ld a, b
     sbc d
     ld h, a
-    bit 7, h
-    jr z, .idxok
+    add a
+    jr nc, .idxok
     ld hl, $7FFF
 .idxok:
     ld a, h                            ; BC += LDIST[idx]
@@ -159,9 +162,6 @@ VertexAngleD::
     sbc d
     ld d, a
     and a
-    ret
-.degenerate:            ; BC = 0 here, and DE = 0 since it is the smaller
-    scf
     ret
 
 SECTION "octk", ROM0, ALIGN[5]
