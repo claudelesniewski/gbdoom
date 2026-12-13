@@ -1966,27 +1966,39 @@ UpdateHud:
 
 ; [DE..DE+2] = A in 3 digit tiles, leading zeros blank; DE += 3
 Num3:
-    ld l, a
-    ld h, 0
-    push de
-    ld bc, -100
-    call DecDigit
-    ld bc, -10
-    call DecDigit
-    ld a, l
+    ld b, T_SPACE               ; B = the hundreds digit tile
+    cp 100
+    jr c, .t
+    ld b, T_ZERO + 1
+    sub 100
+    cp 100
+    jr c, .t
+    inc b
+    sub 100
+.t: ld l, a                     ; A = the rest, 0..99: packed BCD from BcdTab
+    ld h, HIGH(BcdTab)
+    ld c, [hl]
+    ld a, b
+    ld [de], a
+    inc de
+    ld a, c
+    swap a
+    and $0F
+    jr nz, .tens
+    ld a, b                     ; no tens: blank if the hundreds are blank too
+    cp T_SPACE
+    jr z, .tb
+    xor a
+.tens:
+    add T_ZERO
+.tb:
+    ld [de], a
+    inc de
+    ld a, c
+    and $0F
     add T_ZERO
     ld [de], a
     inc de
-    pop hl
-    ld a, [hl]
-    cp T_ZERO
-    ret nz
-    ld [hl], T_SPACE
-    inc hl
-    ld a, [hl]
-    cp T_ZERO
-    ret nz
-    ld [hl], T_SPACE
     ret
 
 ; [DE++] = digit tile of HL / -BC; HL = HL mod -BC
@@ -2059,6 +2071,12 @@ INCLUDE "vertex.asm"
 INCLUDE "column.asm"
 INCLUDE "raster.asm"
 INCLUDE "render.asm"
+
+SECTION "bcd", ROM0[$3F00]
+BcdTab:                         ; n mod 100 in packed BCD, for Num3 (n < 100 is all it reads)
+    FOR N, 0, 256
+    db ((N % 100) / 10) * 16 + N % 10
+    ENDR
 
 SECTION "map", ROMX[$4000], BANK[MAPBANK]
     INCBIN "map.bin"
