@@ -101,11 +101,10 @@ hStr2::     ds 1        ; 2 * column stride: 2, or 4 in 40-column mode
 
 SECTION "render", ROM0
 
-; HL += DE (DE signed), saturating to $0000..$FFFF. Destroys A.
+; HL += DE (DE signed), saturating to $0000..$FFFF. Keeps A.
 MACRO SATADD
-    ld a, d
-    add hl, de
-    bit 7, a
+    bit 7, d
+    add hl, de                  ; (keeps Z)
     jr nz, .neg\@
     jr nc, .done\@
     ld hl, $FFFF
@@ -1215,16 +1214,16 @@ MakeEdge:
     ld b, a
     ldh a, [hSh]
     xor b
-    bit 7, a
-    jr z, .spos
+    add a
+    jr nc, .spos
     xor a
     sub e
     ld e, a
     ld a, 0
     sbc d
     ld d, a
-    ld a, 0
-    sbc c
+    sbc a                       ; -borrow - C (no borrow out needed)
+    sub c
     ld c, a
 .spos:
     ldh a, [hHalf]              ; 40-column mode: the step is per two columns
