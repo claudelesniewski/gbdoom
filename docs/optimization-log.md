@@ -151,6 +151,13 @@ A one-column range costs 1,205 cycles instead of 2,012, and `RenderView` falls b
 | 9. Small vertex cuts | 4.8 | 5.8 | 6.6 | 8.8 | 14.2 | 68% | 47% |
 | 10. Sprite column cuts | 4.8 | 5.8 | 6.6 | 8.8 | 14.2 | 68% | 47% |
 
+**11. Projection row loop** (`things.asm`, #90). `ProjectThing`'s rows (Y >> 8 while Y has not carried) are written 4 a pass with K2 in BC and `add hl, bc`, and the end tested on E after every 4 (20 to about 9 M-cycles a row). The same pixels. Over the survey's poses `RenderView` falls from 115.8 k to 115.3 k M-cycles on average (−0.5 %), the worst pose 536 k to 534 k.
+
+| Round | p1 | p5 | p10 | p25 | median | ≥ 10 fps | ≥ 15 fps |
+|---|---|---|---|---|---|---|---|
+| 10. Sprite column cuts | 4.8 | 5.8 | 6.6 | 8.8 | 14.2 | 68% | 47% |
+| 11. Projection row loop | 4.9 | 5.8 | 6.7 | 8.8 | 14.2 | 68% | 48% |
+
 **Not in the CDF** (they change no surveyed cost):
 
 * **Latency prediction for walking** (5e792b4). Each frame is rendered from where the player will be when it is shown. This costs about 2.5 k cycles a frame in the game loop.
