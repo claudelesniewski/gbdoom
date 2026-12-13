@@ -60,6 +60,7 @@ DEF wBackC EQU wRange + 26      ; back sector ceiling - eye
 DEF wFCeil EQU wRange + 28      ; front ceiling - eye, after the sky hack
 DEF wVar   EQU wRange + 30      ; portal variant: bit0 upper wall, bit1 lower wall
 DEF wPrevT EQU wRange + 36      ; vertex b (hPVb): theta, log distance (a cell's pieces
+    ASSERT HIGH(wTA) == HIGH(wLA + 1) && HIGH(wTA) == HIGH(wPrevT + 3) && wLA == wTA + 2, "DoPiece steps L through them"
                                 ; chain: the next piece's a is usually this b)
 DEF wQN    EQU wRange + 40      ; queued windows
 DEF wQSeq  EQU wRange + 41      ; windows queued so far this frame
@@ -1377,31 +1378,32 @@ DoPiece:
     ld l, e
     call GetVertex
     jr c, .nobp
-    ld a, e
-    ld [wTA], a
-    ld a, d
-    ld [wTA + 1], a
-    ld a, c
-    ld [wLA], a
-    ld a, b
-    ld [wLA + 1], a
+    ld hl, wTA                  ; wTA, then wLA
+    ld [hl], e
+    inc l
+    ld [hl], d
+    inc l
+    ld [hl], c
+    inc l
+    ld [hl], b
     pop hl
 .gota:                          ; HL = vertex b
     call GetVertex
     jr c, .nob
-    ld a, e
-    ld [wPrevT], a
-    ld a, d
-    ld [wPrevT + 1], a
-    ld a, c
-    ld [wPrevT + 2], a
-    ld a, b
-    ld [wPrevT + 3], a
+    ld hl, wPrevT
+    ld [hl], e
+    inc l
+    ld [hl], d
+    inc l
+    ld [hl], c
+    inc l
+    ld [hl], b
     ; back-face test: d = theta_a - theta_b must be in 1..32767
-    ld a, [wTA]
+    ld l, LOW(wTA)              ; (the same page)
+    ld a, [hl+]
     sub e
     ld c, a
-    ld a, [wTA + 1]
+    ld a, [hl]
     sbc d
     ld b, a
     bit 7, b
