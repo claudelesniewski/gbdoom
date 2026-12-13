@@ -144,6 +144,13 @@ A one-column range costs 1,205 cycles instead of 2,012, and `RenderView` falls b
 | 8. Screen columns from a table | 4.8 | 5.8 | 6.6 | 8.8 | 14.1 | 68% | 47% |
 | 9. Small vertex cuts | 4.8 | 5.8 | 6.6 | 8.8 | 14.2 | 68% | 47% |
 
+**10. Sprite column cuts** (`things.asm`, #88 and #89). `ThCol` reads the column mask with H still on `StripOff`'s page, `ThNextCol` re-enters it with A and HL loaded, and the mirror flag became a per-sprite mask and offset. The same pixels (rcheck, tcheck: 0 views differ). Over the survey's 7960 poses `DrawThings` falls from 9,082 to 8,928 M-cycles on average (−1.7 %), p99 56.3 k to 55.3 k, worst 107.0 k to 105.3 k. Things are a small share of most poses, so the CDF stays within 0.05 fps.
+
+| Round | p1 | p5 | p10 | p25 | median | ≥ 10 fps | ≥ 15 fps |
+|---|---|---|---|---|---|---|---|
+| 9. Small vertex cuts | 4.8 | 5.8 | 6.6 | 8.8 | 14.2 | 68% | 47% |
+| 10. Sprite column cuts | 4.8 | 5.8 | 6.6 | 8.8 | 14.2 | 68% | 47% |
+
 **Not in the CDF** (they change no surveyed cost):
 
 * **Latency prediction for walking** (5e792b4). Each frame is rendered from where the player will be when it is shown. This costs about 2.5 k cycles a frame in the game loop.
