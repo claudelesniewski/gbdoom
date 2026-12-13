@@ -1080,34 +1080,36 @@ MACRO EDGE_START
     ld c, 0
     ld de, 0
 .vok\@:
-    ; start = base - sh*s1*v: subtract when the signs agree
+    ; start = base - sh*s1*v: subtract when the signs agree. base = (48 + YBIAS) * 256 + r,
+    ; r = $FF for edges 0 and 2, 0 for 1 and 3 (24 bits, as negating v and adding base)
     ld a, [wS1]
     ld b, a
     ldh a, [hSh]
     xor b
-    bit 7, a
-    jr nz, .vadd\@
-    xor a
+    add a                       ; carry: the signs differ
+    ldh a, [hEi]
+    ld l, a                     ; HL = this edge in wSE
+    ld h, HIGH(wSE)
+    jr c, .vadd\@
+    rra                         ; bit 1: the edge index's bit 0
+    rra
+    sbc a
+    cpl                         ; r
     sub e
     ld e, a
-    ld a, 0
+    ld a, 48 + YBIAS
     sbc d
     ld d, a
     ld a, 0
     sbc c
     ld c, a
+    jr .vput\@
 .vadd\@:
-    ldh a, [hEi]
-    ld l, a                     ; HL = this edge in wSE
-    ld h, HIGH(wSE)
-    rra                         ; bit 1: the edge index's bit 0
     rra
-    ld b, $FF
-    jr nc, .r1\@
-    ld b, 0
-.r1\@:
-    ld a, e
-    add b
+    rra
+    sbc a
+    cpl                         ; r
+    add e
     ld e, a
     ld a, d
     adc 48 + YBIAS
@@ -1115,6 +1117,7 @@ MACRO EDGE_START
     ld a, c
     adc 0
     ld c, a
+.vput\@:
     ld [hl], e
     inc l
     ld [hl], d
