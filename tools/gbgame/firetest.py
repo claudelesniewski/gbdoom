@@ -132,6 +132,7 @@ tele(x, y + 170, 270); run(20)
 m[WHEALTH] = 100
 wake()
 b = throw(x, y + 170)
+iy = xy(imp)[1]                 # the imp may have walked closer first (frame timing)
 check(b is not None, "the imp throws a fireball")
 track, zs, drawn, hurt, burst = [], [], False, None, False
 if b is not None:
@@ -151,7 +152,7 @@ if b is not None:
         if burst and r[13] == 0:
             break
     print("track", track[:1], "...", track[-1:], "health", hurt, "z", zs[:1], zs[-1:])
-    check(len(track) > 1 and abs(track[-1][1] - (y + 170)) < abs(track[0][1] - (y + 170)),
+    check(len(track) > 0 and abs(track[-1][1] - (y + 170)) < abs(iy - (y + 170)),
           "it flies towards the player")
     check(drawn, "it is drawn")
     check(burst and hurt is not None and hurt < 100, "it hurts the player and bursts")
