@@ -76,10 +76,19 @@ DoorsFar:
     call BumpDoorFar
     xor a
     ld [wBump], a
-.door:
+.door:                          ; a shut door (state 0) keeps its ceiling and pass byte (0): skip it
+    ld c, a
+    add LOW(wDoorSt)
+    ld l, a
+    ld h, HIGH(wDoorSt)
+    ld a, [hl]
+    and a
+    ld a, c
+    jr z, .dnext
     push af
     call DoorStep
     pop af
+.dnext:
     inc a
     cp NDOORS
     jr nz, .door
