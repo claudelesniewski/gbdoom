@@ -767,19 +767,15 @@ CellPieces:
     ld [rROMB0], a
     ld a, [wNCell]
     ld l, a
-    ld h, 0
+    ld h, $10                   ; HL = $4000 + 4 * cell
     add hl, hl
     add hl, hl
-    ld a, h
-    add $40
-    ld h, a
     ld a, [hl+]
     ld [wCnt], a
     inc hl
     ld a, [hl+]
     ld h, [hl]
     ld l, a
-    ld a, l
     ld [wRec], a
     ld a, h
     ld [wRec + 1], a
