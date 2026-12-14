@@ -37,6 +37,7 @@ INCLUDE "lookup.inc"
 INCLUDE "map.inc"
 
 DEF COLBANK EQU 50
+DEF BOXBANK EQU 56            ; TryAt's clear box per cell (boxes.bin)
 DEF ASSETBANK EQU 52            ; font, weapon tiles, fog budget table
 DEF WBANK   EQU 6               ; WRAMX bank of the OAM shadow
 DEF WOAM    EQU $D000           ; OAM shadow (160 bytes), copied by OAM DMA each VBlank
@@ -1700,18 +1701,68 @@ Copy3:                          ; [DE] = [HL], 3 bytes
     ld [de], a
     ret
 
-; Try the integer position [HL], [DE] (2 bytes each).
+; Try the integer position [HL], [DE] (2 bytes each). A point inside cell hCell's clear box
+; (mkmap.py, boxes.bin) is legal in that cell, with no portal near, whatever the doors: it skips
+; TryMove. Leaves COLBANK mapped either way.
 TryAt:
     ld a, [hl+]
     ld [wNX], a
+    ld c, a
     ld a, [hl]
     ld [wNX + 1], a
+    ld b, a
     ld a, [de]
     ld [wNY], a
     inc de
     ld a, [de]
     ld [wNY + 1], a
-
+    ld d, a
+    ld a, [wNY]
+    ld e, a
+    ld a, BOXBANK
+    ld [rROMB0], a
+    ldh a, [hCell]
+    ld l, a
+    ld h, HIGH(BoxTab)          ; x - x0 >= 0 (the sign of a 16-bit difference: no overflow
+    ld a, c                     ; in a map within +-16384)
+    sub [hl]
+    inc h
+    ld a, b
+    sbc [hl]
+    add a
+    jr c, .full
+    inc h                       ; y - y0 >= 0
+    ld a, e
+    sub [hl]
+    inc h
+    ld a, d
+    sbc [hl]
+    add a
+    jr c, .full
+    inc h                       ; x1 - x >= 0
+    ld a, [hl]
+    sub c
+    inc h
+    ld a, [hl]
+    sbc b
+    add a
+    jr c, .full
+    inc h                       ; y1 - y >= 0
+    ld a, [hl]
+    sub e
+    inc h
+    ld a, [hl]
+    sbc d
+    add a
+    jr c, .full
+    ld a, COLBANK
+    ld [rROMB0], a
+    ld a, l
+    ld [wNCell], a
+    xor a                       ; (carry clear: legal)
+    ld [wNearP], a
+    ret
+.full:
     ld a, COLBANK
     ld [rROMB0], a
     jp TryMove
@@ -2081,6 +2132,9 @@ SECTION "map", ROMX[$4000], BANK[MAPBANK]
     INCBIN "map.bin"
 SECTION "collision", ROMX[$4000], BANK[COLBANK]
     INCBIN "col.bin", 0, $3600      ; (mkmap.py checks that the records end by $7600)
+SECTION "clear boxes", ROMX[$4000], BANK[BOXBANK]
+BoxTab:                         ; x0, y0, x1, y1 by cell: low bytes, then high bytes (mkmap.py)
+    INCBIN "boxes.bin"
 SECTION "collision code", ROMX[$7600], BANK[COLBANK]
 INCLUDE "relist.asm"
 INCLUDE "collide.asm"
