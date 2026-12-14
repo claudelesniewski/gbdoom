@@ -12,20 +12,29 @@ WeaponInit:
     ld a, $FF
     ldh [$FF25], a
     call MusicInit
-    ld hl, WeaponTiles
+    ld hl, WeaponTiles          ; object tiles: 128 in each VRAM bank (the LCD is off)
     ld de, $8000
-    ld bc, WeaponTilesEnd - WeaponTiles
-.t: ld a, [hl+]
-    ld [de], a
-    inc de
-    dec bc
-    ld a, b
-    or c
-    jr nz, .t
+    ld bc, $800
+    call .copy
+    ld a, 1
+    ldh [rVBK], a
+    ld de, $8000
+    ld bc, $800
+    call .copy
+    xor a
+    ldh [rVBK], a
+    ld a, WBANK                 ; frames and state tables to WDATA
+    ldh [rSVBK], a
+    ld hl, WeaponData
+    ld de, WDATA
+    ld bc, WeaponDataEnd - WeaponData
+    call .copy
+    ld a, 1
+    ldh [rSVBK], a
     ld a, OCPSF_AUTOINC
     ldh [rOCPS], a
     ld hl, WeaponPals
-    ld b, 24
+    ld b, 32
 .p: ld a, [hl+]
     ldh [rOCPD], a
     dec b
@@ -63,6 +72,16 @@ WeaponInit:
     call hOamDma
     pop af
     ldh [rSVBK], a
+    ret
+
+.copy:                          ; BC bytes from HL to DE
+    ld a, [hl+]
+    ld [de], a
+    inc de
+    dec bc
+    ld a, b
+    or c
+    jr nz, .copy
     ret
 
 OamDmaRom:                      ; copied to hOamDma

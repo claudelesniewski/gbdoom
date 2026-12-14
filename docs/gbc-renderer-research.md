@@ -560,7 +560,7 @@ The render position is therefore pushed at least 3 units inside the cell. The co
 
 **Timewarp turning (§3.6).** The VBlank interrupt reads the pad and turns the *live* angle every VBlank. It then scrolls the shown frame by SCX = (shown − live) / 102.4 px, so the view pans at 60 Hz, whatever the render rate.
 On its own, this hit its ±24 px clamp during a steady turn. The time from snapshot to display is about 7 VBlanks.
-So each frame is now rendered at a predicted angle: the live angle plus the current turn rate times the last measured latency. With that, steady turns stay close to centred. Select toggles timewarp, to compare.
+So each frame is now rendered at a predicted angle: the live angle plus the current turn rate times the last measured latency. With that, steady turns stay close to centred. A + Select toggles timewarp, to compare (Select alone before the shotgun, §5.4).
 
 **Movement prediction.** Walking is predicted the same way. After the real move, `Predict` adds the move held now, continued from the last 32 Hz tick to the expected display time: the tick fraction at the snapshot (read from `TIMA`) plus the expected snapshot-to-display time. That is about 34 units when walking with the usual latency of 7 VBlanks, capped at 54, the longest real step. If the real move slid along a wall, only that axis is predicted.
 The predicted point is checked with `TryMove`, like a real move, which also finds its cell. `hCell` holds that cell only while `RenderView` runs.
@@ -802,6 +802,18 @@ A hit turns the view's palette red for 10 VBlanks. The HUD's second row now show
 
   ![The HUD at the start, after a box of bullets and green armour, and on nukage with armour (PyBoy)](img/gbc-ammo.png)
 
+**The shotgun.** E1M1's shotgun is placed and works as DOOM's: picking it up gives 8 shells and raises it at once, shells (4) and boxes (20) add up to 50, and Select swaps weapons. Swapping lowers one weapon 2 pixels a VBlank (DOOM's 6 units a tic) and raises the other, about 0.9 s in all. A shotgun with no shells left gives way to the pistol, and Select will not raise it empty. The HUD's ammunition is the weapon's.
+
+* **Pellets.** A shot is 7 pellets, as in DOOM's `A_FireShotgun`. Each tests 2 columns at an offset of −5 to 5 columns (DOOM's spread of about 5.6°, with more near the centre) and does a pistol bullet's 5, 10 or 15 points to the first live monster there. So an imp 112 units away usually dies from one shot. The pistol's bullet still tests the 4 centre columns.
+* **States.** The shotgun follows DOOM's `S_SGUN1`–`9` at 35 Hz in VBlanks, with its two flash frames (7 and 5 VBlanks). The tables (`WDurP`, `WDurS`, `WFrmP`, `WFrmS`) and per-weapon pointers now live with the frames in WRAMX bank 6, above the OAM shadow (`WDATA`): ROM0 has no room for them, and `WeaponStep`, in the VBlank handler, cannot change the ROM bank. In the game, interrupts during the raster push onto cartridge RAM, so nothing else writes there.
+* **Tiles.** The frames fill all 256 object tiles of the two VRAM banks (`$8000`–`$87FF` of each), which the view does not use: the pistol's 82, then the shotgun's 174, with a fourth object palette for its wood. The last pump frame, `SHTGD0` (62 tiles), did not fit; the one before it, `SHTGC0`, is shown for it.
+* **Controls.** Select alone now swaps weapons; A + Select toggles timewarp; B + Select is still the music.
+* **Not done.** The shotgun guys do not drop their shotguns, nor zombiemen their clips: dropping needs a thing to be added at run time.
+* **Tests.** `tools/gbgame/shotguntest.py` (PyBoy, all pass): Select does nothing with only the pistol; shells are kept before the shotgun is found (4); the shotgun gives 8 more and comes up; one shot spends a shell and does 60 damage to an imp at 112 units (a pistol bullet does at most 15); Select swaps both ways; with no shells the pistol comes up, and Select leaves the shotgun down. `ammotest.py`, `imptest.py`, `lifttest.py`, autoplay and `cyclecheck` (renderer unchanged) still pass.
+* **The tour is chaotic.** `tour.py` gave 4.62 VBlanks a frame against 4.49 before. The new ROM boots one tick later (it copies 4 KB of tiles), and from there every frame differs. The old ROM with only 1.5 KB of extra boot copying gives 4.58. So the tour moves 2–3 % with the boot phase alone (`Rand` reads `DIV`, so the monsters move differently); use the `cyclecheck` views to compare renderer costs.
+
+  ![The shotgun: the flash, the pump (SHTGC0), and the imp it killed (PyBoy)](img/gbc-shotgun.png)
+
 ![Three zombiemen leave their room and walk up to the player (left to right: 0.5, 2, 4 and 10 s)](img/gbc-walk.png)
 
 Reproduce with:
@@ -812,6 +824,7 @@ python3 tools/gbmodel/rcheck.py build/rtest.gbc build/rtest.sym build/tables bui
 python3 tools/gbgame/lifttest.py build/game.gbc build/game.sym build/maps/E1M1.cells    # moving floors
 python3 tools/gbgame/imptest.py build/game.gbc build/game.sym build/maps/E1M1.cells build/map/things.inc    # imps
 python3 tools/gbgame/ammotest.py build/game.gbc build/game.sym build/maps/E1M1.cells build/map/things.inc    # ammunition, armour
+python3 tools/gbgame/shotguntest.py build/game.gbc build/game.sym build/maps/E1M1.cells build/map/things.inc    # the shotgun
 python3 tools/gbmodel/tcheck.py build/rtest.gbc build/rtest.sym build/tables build/maps/E1M1.cells build/map/things.bin x 150 near
 GBMOVE=1 python3 tools/gbmodel/tcheck.py build/rtest.gbc build/rtest.sym build/tables build/maps/E1M1.cells build/map/things.bin x 100 near
 ```
@@ -1101,7 +1114,7 @@ Closing the gap to the §5.2 targets now depends on the heavy-tail work: fog, dy
    * Horizontal zoom by rewriting the BG map, so that tile columns repeat or drop out, moves in 8-pixel steps. At the zoom of one VBlank of walking (a few %), that would be a visible jump of one tile column.
    * One zoom is right for only one depth, so the pop when the true frame arrives stays, only smaller.
 5. ~~**Dynamic resolution.**~~ Done (§3.8): 40 columns as the governor's top level. The whole frame is 15–16 % cheaper. On the tour, frames of 8+ VBlanks fall from 3.1 % to 1.2 %. Interlaced columns and distance LOD were not tried.
-6. **Game:** (the weapon, shooting, monsters that wake, shoot back, walk, block and open doors, healing, nukage, the secrets count, sound effects, music, the moving floors, the imps, ammunition and armour are done, §5.4) the shotgun (E1M1 has one, and 68 shells; the shotgun guys drop theirs); dropped clips (the zombiemen's); attack frames (the second sprite bank has room); the imp's fireball as a projectile; CGB hues; procedural wall textures; a cycle-count regression check in CI (a local one exists: `cyclecheck.py`, §5.4). Known gaps: no fist, so a player with no bullets cannot fight.
+6. **Game:** (the weapon, shooting, monsters that wake, shoot back, walk, block and open doors, healing, nukage, the secrets count, sound effects, music, the moving floors, the imps, ammunition, armour and the shotgun are done, §5.4) dropped items (the zombiemen's clips, the shotgun guys' shotguns: things added at run time); attack frames (the second sprite bank has room); the imp's fireball as a projectile; CGB hues; procedural wall textures; a cycle-count regression check in CI (a local one exists: `cyclecheck.py`, §5.4). Known gaps: no fist, so a player with no bullets cannot fight.
    * **E1M1's other specials.** ~~Two moving floors~~ Done (§5.4, *Moving floors*): the W1 fast floor (line 308) lowers the imp closet, sector 59, to −40, and the WR lift (line 195) moves sector 70 between 104 and −48, so sector 58 and the ledge (sector 62) can be reached. Light effects (one random blink, two glows, one strobe) are baked into ROM per piece, so they would cost a per-sector RAM offset in the hot loop and a new survey. The secrets counter is done (§5.4); with the lift, all 3 can be found.
 7. **Prune or merge cells.** Cells are cut from sector outlines (§5.7). What is left is real geometry, so pruning would have to drop cells that are actually seen. Low priority.
 8. **Low priority:** fair baselines for the optimisation log, and the view nudge at narrow corners (both in `optimization-log.md`).

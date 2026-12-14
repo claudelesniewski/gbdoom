@@ -1,17 +1,22 @@
-"""The player's pistol as CGB sprites (8x16 objects).
+"""The player's pistol and shotgun as CGB sprites (8x16 objects).
 
 DOOM draws the weapon over a 320x168 view (with the status bar) at x = sx - leftoffset,
 y = 84 - (100.5 - (sy - topoffset)), with sx = 1 and sy = 32 at rest (r_things.c,
 R_DrawPSprite). Here each frame is scaled to the 160x96 view (x / 2, y * 96 / 168) and cut
-into 8x16 objects. Every object takes whichever of two palettes (gun metal, skin) fits it
-better; the muzzle flash has its own. Rows below the view are kept for the bob: the HUD's
-tiles have priority over objects, so they hide them.
+into 8x16 objects. Every object takes whichever palette fits it best (pistol: gun metal or
+skin; shotgun: also wood); the muzzle flashes have their own. Rows below the view are kept for
+the bob: the HUD's tiles have priority over objects, so they hide them.
 
-weapon.bin: object tiles (32 bytes each), from tile 0 (VRAM $8000, bank 0).
-weapon.inc: WFRAME_A, _B, _C, _F: per frame, the count of objects, then per object
-            (y, x, tile, attribute) relative to the screen at rest, as OAM wants them
-            (y + 16, x + 8). Palettes: OBJ palettes 0 (metal), 1 (skin), 2 (flash).
-            WeaponPals: the three palettes (CGB RGB555).
+The frames take all 256 object tiles of the two VRAM banks ($8000-$87FF of each), in order:
+the pistol, then the shotgun. So the shotgun's pump frame SHTGD0 is left out (C is shown for
+it).
+
+weapon.bin: object tiles (16 bytes each): 128 for VRAM bank 0, then 128 for bank 1.
+weapon.inc: WFRAME_PA, _PB, _PC, _PF (pistol), WFRAME_SA, _SB, _SC, _SF, _SG (shotgun): per
+            frame, per object (y, x, tile, attribute) relative to the screen at rest, as OAM
+            wants them (y + 16, x + 8; attribute bit 3: VRAM bank), then 0.
+            Palettes: OBJ palettes 0 (metal), 1 (skin), 2 (flash), 3 (wood).
+            WeaponPals: the four palettes (CGB RGB555).
 usage: mkweapon.py WAD OUTDIR [PREVIEW.png]"""
 import os
 import sys
@@ -21,11 +26,13 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "gbmodel"))
 import wad as wadlib                     # noqa: E402
 from mkthings import patch               # noqa: E402
 
-FRAMES = (("A", "PISGA0"), ("B", "PISGB0"), ("C", "PISGC0"), ("F", "PISFA0"))
+FRAMES = (("PA", "PISGA0"), ("PB", "PISGB0"), ("PC", "PISGC0"), ("PF", "PISFA0"),
+          ("SA", "SHTGA0"), ("SB", "SHTGB0"), ("SC", "SHTGC0"), ("SF", "SHTFA0"), ("SG", "SHTFB0"))
 PALS = [                                 # colours 1-3 of each OBJ palette (0 is transparent)
     [(24, 26, 20), (70, 74, 60), (132, 136, 112)],     # gun metal
     [(60, 36, 20), (150, 98, 58), (214, 160, 112)],    # skin
     [(200, 60, 16), (248, 168, 40), (255, 248, 200)],  # muzzle flash
+    [(44, 24, 12), (96, 56, 28), (150, 96, 52)],       # wood
 ]
 SY = 96 / 168
 VIEW_H = 96 + 10                          # rows kept below the view, for the bob
@@ -57,7 +64,7 @@ def frame_image(w, name, pal):
 
 
 def nearest(c, cols):
-    return min(range(3), key=lambda i: sum((a - b) ** 2 for a, b in zip(c, cols[i])))
+    return min(range(len(cols)), key=lambda i: sum((a - b) ** 2 for a, b in zip(c, cols[i])))
 
 
 def err(c, cols):
@@ -80,7 +87,7 @@ def main():
                 cells = {(x - bx, y - by): c for (x, y), c in img.items() if bx <= x < bx + 8 and by <= y < by + 16}
                 if not cells:
                     continue
-                choices = (2,) if tag == "F" else (0, 1)
+                choices = (2,) if tag[1] in "FG" else (0, 1) if tag[0] == "P" else (0, 1, 3)
                 p = min(choices, key=lambda k: sum(err(c, PALS[k]) for c in cells.values()))
                 t = bytearray(32)
                 for (x, y), c in cells.items():
@@ -90,13 +97,14 @@ def main():
                     if v & 2:
                         t[2 * y + 1] |= 0x80 >> x
                     preview.append((bx + x, by + y, PALS[p][v - 1], tag))
-                objs.append((by + 16, bx + 8, 2 * len(tiles), p))
+                bank, t0 = divmod(2 * len(tiles), 128)
+                objs.append((by + 16, bx + 8, t0, p | bank << 3))
                 tiles.append(bytes(t))
         inc.append(f"WFRAME_{tag}:   ; {name}, {len(objs)} objects, then 0\n")
         for y, x, tl, p in objs:
             inc.append(f"    db {y}, {x}, {tl}, {p}\n")
         inc.append("    db 0\n")
-    assert 2 * len(tiles) <= 128, len(tiles)
+    assert 2 * len(tiles) <= 256, len(tiles)
     inc.append("WeaponPals:\n")
     for cols in PALS:
         inc.append("    dw $0000, " + ", ".join(f"${(r >> 3) | (g >> 3) << 5 | (b >> 3) << 10:04X}" for r, g, b in cols) + "\n")
@@ -104,12 +112,13 @@ def main():
     with open(os.path.join(sys.argv[2], "weapon.bin"), "wb") as f:
         for t in tiles:
             f.write(t)
+        f.write(bytes(32 * (128 - len(tiles))))
     with open(os.path.join(sys.argv[2], "weapon.inc"), "w") as f:
         f.write("; made by tools/gbgame/mkweapon.py\n" + "".join(inc))
     print(f"{len(tiles)} objects, {2 * len(tiles)} tiles")
     if len(sys.argv) > 3:
         from PIL import Image
-        im = Image.new("RGB", (4 * 160, 110), (90, 70, 50))
+        im = Image.new("RGB", (len(FRAMES) * 160, 110), (90, 70, 50))
         for k, (tag, _) in enumerate(FRAMES):
             for x, y, c, t in preview:
                 if t == tag and 0 <= x < 160 and y < 110:

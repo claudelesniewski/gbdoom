@@ -1,7 +1,7 @@
 ; GB DOOM: walk around E1M1, rendered live on a Game Boy Color.
 ;
 ; Controls: Up/Down move, Left/Right turn, A + Left/Right strafe, hold B to run,
-; Select toggles timewarp, Start the fog, B + Select the music.
+; Select switches weapons, A + Select toggles timewarp, Start the fog, B + Select the music.
 ;
 ; Each frame: read the pad, move the player (with collision against the map's convex cells),
 ; RenderView (cell/portal traversal into per-column span lists), RasterFrame (span lists ->
@@ -132,7 +132,7 @@ DEF wMoveAx   EQU $B078         ; the move made: 0 both axes, 1 x only, 2 y only
 DEF wFallC    EQU $B079         ; TryMove: neighbour of the first crossed portal, $FF if none
 DEF wPNbr     EQU $B07A         ; TryMove: neighbour of the portal being tested
 DEF wFogBias  EQU $B07B         ; the governor's correction to the FogBudget level (signed)
-DEF wWSt      EQU $B0C0         ; weapon state: 0 ready, 1-4 firing (WDur, WFrm)
+DEF wWSt      EQU $B0C0         ; weapon state: 0 ready, then firing (WDurP/S, WFrmP/S)
 DEF wWTm      EQU $B0C1         ; VBlanks left in the state
 DEF wWFl      EQU $B0C2         ; VBlanks of muzzle flash left
 DEF wWPh      EQU $B0C3         ; bob phase, 8.8 (256 = one sideways cycle)
@@ -159,6 +159,15 @@ DEF wGod      EQU $B0D9         ; 1: the player takes no damage (tests)
 DEF wAmmo     EQU $B0DA         ; bullets, 0..200
 DEF wArmor    EQU $B0DB         ; armour points, 0..200
 DEF wArmT     EQU $B0DC         ; armour class: 0 none, 1 green (saves 1/3), 2 blue (1/2)
+DEF wWeap     EQU $B0DD         ; the weapon up: 0 pistol, 1 shotgun
+DEF wHave     EQU $B0DE         ; nonzero: the player has the shotgun
+DEF wShells   EQU $B0DF         ; shells, 0..50
+DEF wWLo      EQU $B0B4         ; weapon lowered by this many pixels (switching)
+DEF wWSw      EQU $B0B5         ; switching: 0 no, 1 lowering, 2 raising
+DEF wWNext    EQU $B0B6         ; the weapon to raise
+DEF wWReq     EQU $B0B7         ; a switch asked for (Select 1, the shotgun picked up 2)
+DEF wPel      EQU $B0B8         ; Hitscan: pellets left
+DEF wHitW     EQU $B0B9         ; ... columns wide
 DEF wStill    EQU $B080         ; 1 at rest: the fog steps out each frame (RestCheck)
 DEF wSame     EQU $B081         ; 1 if this frame's render pose is the last one rendered
 DEF wFogMv    EQU $B082         ; the governor's fog level when the player came to rest
@@ -334,6 +343,12 @@ Start:
     xor a
     ld [wArmor], a
     ld [wArmT], a
+    ld [wWeap], a
+    ld [wHave], a
+    ld [wShells], a
+    ld [wWLo], a
+    ld [wWSw], a
+    ld [wWReq], a
     xor a
     ld [wTimeT], a
     ld [wTimeS], a
@@ -1012,9 +1027,18 @@ VBlankISR:
     ld c, a
     bit 2, a
     jr z, .nosel
+    ld a, b                     ; Select alone: the other weapon; with A: timewarp
+    and 3                       ; (with B: the music's)
+    ld a, 1
+    jr z, .wsel
+    bit 0, b
+    jr z, .nosel
     ld a, [wTW]
     xor 1
     ld [wTW], a
+    jr .nosel
+.wsel:
+    ld [wWReq], a
 .nosel:
     bit 3, c                    ; Start (newly pressed) toggles the fog governor
     jr z, .nostart
@@ -2480,7 +2504,12 @@ UpdateHud:
     ld a, T_PCT
     ld [de], a
     inc de
+    ld a, [wWeap]               ; the weapon's ammunition
+    and a
     ld a, [wAmmo]
+    jr z, .am
+    ld a, [wShells]
+.am:
     call Num3
     ld a, [wArmor]
     call Num3
@@ -2600,6 +2629,7 @@ Font:
 WeaponTiles:
     INCBIN "weapon.bin"
 WeaponTilesEnd:
+INCLUDE "weapondata.asm"
 INCLUDE "fogbudget.inc"
 
 ; Start-up code, run with ASSETBANK mapped

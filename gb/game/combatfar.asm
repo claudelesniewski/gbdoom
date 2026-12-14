@@ -1,14 +1,57 @@
 ; In the assets bank (ASSETBANK), included at the end of game.asm. Uses only ROM0
 ; routines that do not change the ROM bank.
 
-; The shot. Slots of the last render: wNVis of them, wOrder back to front.
+; The shot (wShot 1 the pistol, 2 the shotgun). The pistol's bullet tests the 4 columns at
+; the centre of the screen. The shotgun fires 7 pellets, as DOOM's A_FireShotgun, each 2
+; columns wide, spread -5..5 columns (about 5.6 degrees, DOOM's spread) with more near the
+; centre; each does a pistol bullet's damage.
 Hitscan:
+    ld a, [wShot]
+    dec a
+    ld a, 1
+    ld b, 4
+    jr z, .set
+    ld a, 7
+    ld b, 2
+.set:
+    ld [wPel], a
+    ld a, b
+    ld [wHitW], a
     xor a
     ld [wShot], a
+.pellet:
     ldh a, [rSCX]               ; the screen centre is frame pixel 80 + SCX (signed)
     sra a
-    add 40 - 2
+    add 40
+    ld b, a
+    ld a, [wHitW]
+    srl a
+    ld c, a
+    ld a, b
+    sub c
+    ld b, a
+    ld a, [wHitW]
+    cp 4
+    jr z, .c
+    call Rand
+    and 7
+    ld c, a
+    call Rand
+    and 3
+    add c
+    sub 5
+    add b
+    ld b, a
+.c: ld a, b
     ld [wHitC], a
+    call HitOne
+    ld hl, wPel
+    dec [hl]
+    jr nz, .pellet
+    ret
+
+; The first monster under columns wHitC..wHitC + wHitW - 1 takes a bullet.
+HitOne:
     ld a, [wNVis]
     and a
     ret z
@@ -49,8 +92,10 @@ Hitscan:
     inc e
     ld a, [de]
     ld h, a
+    ld a, [wHitW]
+    ld l, a
     ld a, [wHitC]
-    add 4
+    add l
     cp h
     jr c, .x1
     ld a, h
@@ -259,6 +304,8 @@ PickEffect:
     ld a, [hl]
     and a
     ret z
+    bit 6, a
+    jr nz, .weapon
     bit 7, a
     jr z, .cls
     ld a, [wArmT]               ; a bonus: green only if none
@@ -267,4 +314,13 @@ PickEffect:
     inc a
 .cls:
     ld [wArmT], a
+    ret
+.weapon:                        ; a new weapon is raised at once, as in DOOM's P_GiveWeapon
+    ld a, [wHave]
+    and a
+    ret nz
+    inc a
+    ld [wHave], a
+    inc a
+    ld [wWReq], a
     ret

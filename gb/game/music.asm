@@ -266,7 +266,8 @@ MusPage:
     ds 4, 0
     ; mSfxHold, per SfxTab entry (noise effects only)
     db 16, 40, 0, 0, 0, 0, 48, 0
-    ds 8, 0
+    db 40
+    ds 7, 0
     ; mTick, mPos, mHold, mPad, mOn
     db 1, 0, 0, 0, $80
 MusPageEnd:

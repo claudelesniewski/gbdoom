@@ -1489,12 +1489,19 @@ IF DEF(PICKLEN)
     push de
     ld e, [hl]
     ld d, HIGH(wHealth)
-    ld a, l
-    add PICKLEN - 2
-    ld l, a
-    jr nc, .n
-    inc h
-.n: ld a, [de]
+    inc hl
+    inc hl
+    inc hl
+    bit 6, [hl]                 ; a weapon the player does not have: taken
+    jr z, .n
+    ld a, [wHave]
+    and a
+    jr nz, .n
+    pop de
+    scf
+    ret
+.n: inc hl
+    ld a, [de]
     cp [hl]
     pop de
     ret

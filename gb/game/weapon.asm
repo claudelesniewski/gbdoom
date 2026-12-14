@@ -1,12 +1,18 @@
 ; ---------------------------------------------------------------- the weapon: OAM sprites
-; The pistol is drawn with 8x16 objects (tools/gbgame/mkweapon.py) over the view, under the
-; HUD (the HUD's tiles have the BG-priority attribute). The VBlank handler copies the OAM
-; shadow WOAM (WRAMX bank WBANK) with OAM DMA, then steps the weapon and writes the shadow for
-; the next VBlank (WeaponStep).
+; The pistol and the shotgun are drawn with 8x16 objects (tools/gbgame/mkweapon.py) over the
+; view, under the HUD (the HUD's tiles have the BG-priority attribute). The VBlank handler
+; copies the OAM shadow WOAM (WRAMX bank WBANK) with OAM DMA, then steps the weapon and writes
+; the shadow for the next VBlank (WeaponStep). The frames and state tables live in WBANK too,
+; at WDATA (WeaponInit copies WeaponData there), so WeaponStep runs with WBANK mapped. (In the
+; game, interrupts that come during the raster push onto cartridge RAM, never WRAMX.)
 ;
-; Firing follows DOOM's pistol states at 35 Hz, in VBlanks: A 7, B 10 (the flash starts, for
-; 12), C 7, B 8, then fire again if A is still held. A held with Left or Right is a strafe and
-; does not fire. While ready the weapon bobs as in DOOM's A_WeaponReady: x = amp cos(p),
+; Firing follows DOOM's weapon states at 35 Hz, in VBlanks (WDurP, WDurS); the shot leaves at
+; the start of state 2, with a muzzle flash of 12 VBlanks (the shotgun's two flash frames 7 and
+; 5). Then fire again if A is still held. A held with Left or Right is a strafe and does not
+; fire. A weapon fires only with ammunition left (wAmmo, wShells); the shotgun with none left
+; is swapped for the pistol. Switching (Select, or picking up the shotgun: wWReq) lowers the
+; weapon 2 pixels a VBlank, as DOOM's A_Lower (6 units a tic), and raises the other.
+; While ready the weapon bobs as in DOOM's A_WeaponReady: x = amp cos(p),
 ; y = amp |sin(p)|, one sideways cycle in 64 tics (110 VBlanks), amp up to 8 pixels while
 ; walking. The bob is frozen while firing.
 
@@ -14,19 +20,62 @@ DEF WAMPMAX  EQU 128            ; 8 pixels, in 1/16
 DEF WAMPUP   EQU 12             ; per two VBlanks (the bob moves on even VBlanks only)
 DEF WAMPDN   EQU 20
 DEF WPHSTEP  EQU 1194           ; 2 * 256 * 256 / 109.7
+DEF WDATA    EQU $D100          ; (WBANK) WeaponData
+DEF WLOWER   EQU 56             ; pixels down for a switch (DOOM: 96 of 168 rows)
+DEF WLSTEP   EQU 2
+DEF WD_DUR   EQU 0              ; per weapon at WDATA, 8 bytes: durations, frames, flashes
+DEF WD_FRM   EQU 2
+DEF WD_FL1   EQU 4              ; flash while more than 5 VBlanks of it are left
+DEF WD_FL2   EQU 6
 
 ; In the VBlank handler, after the pad is read: B = pad bits. Steps the weapon and writes the
 ; shadow. Uses AF, BC, DE, HL.
 WeaponStep:
+    ldh a, [rSVBK]
+    ld [wWSv], a
+    ld a, WBANK
+    ldh [rSVBK], a
     ld a, [wWFl]
     and a
     jr z, .nofl
     dec a
     ld [wWFl], a
+    cp 5
+    jr z, .fldty                ; the second flash frame
+    and a
     jr nz, .nofl
-    inc a                       ; the flash ends: redraw
+.fldty:
+    ld a, 1                     ; the flash changes or ends: redraw
     ld [wWDty], a
 .nofl:
+    ld a, [wWSw]                ; switching: 1 lowering, 2 raising
+    and a
+    jr z, .noswitch
+    dec a
+    ld a, [wWLo]
+    jr nz, .raise
+    add WLSTEP
+    cp WLOWER
+    jr c, .lo
+    ld a, [wWNext]              ; at the bottom: the other weapon comes up
+    ld [wWeap], a
+    ld a, 2
+    ld [wWSw], a
+    ld a, WLOWER
+    jr .lo
+.raise:
+    sub WLSTEP
+    jr z, .up
+    jr nc, .lo
+.up:
+    xor a
+    ld [wWSw], a
+.lo:
+    ld [wWLo], a
+    ld a, 1
+    ld [wWDty], a
+    jp .bob
+.noswitch:
     ld a, [wWSt]
     and a
     jr z, .ready
@@ -34,16 +83,52 @@ WeaponStep:
     dec [hl]
     jp nz, .draw
     inc a
-    cp 5
-    jr c, .enter
-    xor a
-    ld [wWSt], a
+    jr .enter
 .ready:
-    ld a, b                     ; A held, neither Left nor Right: fire, if a bullet is left
+    ld a, [wWReq]               ; a switch asked for: 1 the other weapon, 2 the shotgun
+    and a
+    jr z, .noreq
+    ld c, a
+    xor a
+    ld [wWReq], a
+    ld a, [wHave]
+    and a
+    jr z, .noreq                ; only the pistol
+    ld a, [wWeap]
+    xor 1
+    dec c
+    jr z, .sw
+    ld a, 1
+.sw:
+    ld hl, wWeap
+    cp [hl]
+    jr z, .noreq
+    and a
+    jr z, .swto
+    ld a, [wShells]             ; not the shotgun with no shells
+    and a
+    jr z, .noreq
+    ld a, 1
+.swto:
+    ld [wWNext], a
+    ld a, 1
+    ld [wWSw], a
+    jp .bob
+.noreq:
+    ld a, [wWeap]               ; the shotgun with no shells: the pistol
+    and a
+    ld a, [wAmmo]
+    jr z, .am
+    ld a, [wShells]
+    and a
+    jr z, .swto                 ; (A = 0: the pistol)
+.am:
+    ld c, a
+    ld a, b                     ; A held, neither Left nor Right: fire, if ammunition is left
     and %00110001
     cp 1
     jr nz, .bob
-    ld a, [wAmmo]
+    ld a, c
     and a
     jr z, .bob
     ld a, 1
@@ -53,17 +138,28 @@ WeaponStep:
     ld [hl], 1
     ld e, a
     ld d, 0
-    ld hl, WDur
+    ld a, WD_DUR
+    call .desc
     add hl, de
     ld a, [hl]
+    and a
+    jr nz, .time
+    ld [wWSt], a                ; the last state: ready, and fire again if A is held
+    jr .ready
+.time:
     ld [wWTm], a
     ld a, e
     cp 2
     jr nz, .draw
     ld a, 12
     ld [wWFl], a
-    ld [wShot], a               ; (nonzero) the bullet: Hitscan in the main loop
-    xor a                       ; SFX_PISTOL
+    ld a, [wWeap]
+    inc a
+    ld [wShot], a               ; 1 pistol, 2 shotgun: the shot, for Hitscan in the main loop
+    dec a                       ; SFX_PISTOL or SFX_SHOTGUN
+    jr z, .snd
+    ld a, SFX_SHOTGUN
+.snd:
     call Sfx
     jr .draw
 .bob:
@@ -122,28 +218,30 @@ WeaponStep:
 .draw:
     ld a, [wWDty]               ; only when something moved or changed
     and a
-    ret z
+    jr z, .done
     xor a
     ld [wWDty], a
     inc a
     ld [wWDma], a
-                                ; (the raster runs with SP in a WRAMX buffer: no pushes
-    ldh a, [rSVBK]              ; across the bank switch)
-    ld [wWSv], a
-    ld a, WBANK
-    ldh [rSVBK], a
     ld de, WOAM
     ld a, [wWFl]
     and a
     jr z, .gun
-    ld hl, WFRAME_F
-    call .objs                  ; (calls push and pop in bank WBANK: SP stays above the shadow)
+    cp 6
+    ld a, WD_FL1
+    jr nc, .fl
+    ld a, WD_FL2
+.fl:
+    call .desc
+    call .objs
 .gun:
+    ld a, WD_FRM
+    call .desc
     ld a, [wWSt]
     add a
-    add LOW(WFrm)
+    add l
     ld l, a
-    adc HIGH(WFrm)
+    adc h
     sub l
     ld h, a
     ld a, [hl+]
@@ -170,8 +268,26 @@ WeaponStep:
     ldh [rSVBK], a
     ret
 
+.desc:                          ; HL = the word at WDATA + 8 * wWeap + A. Keeps DE.
+    ld l, a
+    ld a, [wWeap]
+    add a
+    add a
+    add a
+    add l
+    add LOW(WDATA)
+    ld l, a
+    ld h, HIGH(WDATA)
+    ld a, [hl+]
+    ld h, [hl]
+    ld l, a
+    ret
+
 .objs:                          ; HL = frame: (y, x, tile, attributes) to [DE] until y = 0
+    ld a, [wWLo]
+    ld b, a
     ld a, [wWBy]
+    add b
     ld b, a
     ld a, [wWBx]
     ld c, a
@@ -250,10 +366,3 @@ WeaponStep:
     cpl
     inc a
     ret
-
-WDur:                           ; VBlanks per state
-    db 0, 7, 10, 7, 8
-WFrm:                           ; frame per state
-    dw WFRAME_A, WFRAME_A, WFRAME_B, WFRAME_C, WFRAME_B
-
-INCLUDE "weapon.inc"

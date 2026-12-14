@@ -43,7 +43,11 @@ Combat:
     ld a, [wShot]
     and a
     jr z, .noshot
-    ld hl, wAmmo                ; the shot's bullet (WeaponStep fires only with one left)
+    ld hl, wAmmo                ; the shot's bullet or shell (WeaponStep fires only with one left)
+    dec a
+    jr z, .bul
+    ld l, LOW(wShells)
+.bul:
     ld a, [hl]
     and a
     jr z, .spent
@@ -364,8 +368,9 @@ PlayerHurtArmour:               ; (no god check) armour takes its share first, a
 
 ; What the pickups give (combatfar.asm, PickEffect) and when they are taken (things.asm,
 ; Pickups: only while the variable is below the last byte), as DOOM's P_TouchSpecialThing:
-; sprite, variable (low byte, in $B0xx), points, most, armour class ($81: green if none), need.
-; Sprites not listed (shells, weapons) are taken and do nothing.
+; sprite, variable (low byte, in $B0xx), points, most, armour class ($81: green if none; $40:
+; the shotgun, which is always taken while the player does not have it), need.
+; Sprites not listed are taken and do nothing.
 DEF PICKLEN EQU 6
 PickTab:
     db SPR_BON1, LOW(wHealth), 1, 200, 0, 255
@@ -376,6 +381,9 @@ PickTab:
     db SPR_ARM2, LOW(wArmor), 200, 200, 2, 200
     db SPR_CLIP, LOW(wAmmo), 10, 200, 0, 200
     db SPR_AMMO, LOW(wAmmo), 50, 200, 0, 200
+    db SPR_SHOT, LOW(wShells), 8, 50, $40, 50
+    db SPR_SHEL, LOW(wShells), 4, 50, 0, 50
+    db SPR_SBOX, LOW(wShells), 20, 50, 0, 50
     db $FF
 
 HitTab:                         ; 256ths, by half octave of distance from 32 units
@@ -1040,6 +1048,7 @@ DEF SFX_HURT   EQU 4
 DEF SFX_ITEM   EQU 5
 DEF SFX_DOOR   EQU 6
 DEF SFX_SIGHT  EQU 7
+DEF SFX_SHOTGUN EQU 8
 DEF SECRETDOOR EQU 2           ; wBump of the secret door: slot 1, sector 68 (line 247 is marked secret)
 
 ; A = sound. Uses A, C, HL; no stack but the call (the VBlank handler calls it).
@@ -1082,3 +1091,4 @@ SfxTab:                         ; first register ($FF00 + n), then 5 values
     db $15, 0, $80, $A1, $A0, $87       ; picked up: a high blip
     db $1F, 0, 0, $A5, $75, $80         ; a door: a slow low rumble
     db $15, 0, $A0, $C1, $80, $C6       ; a monster wakes: a short mid tone
+    db $1F, 0, 0, $F3, $66, $80         ; the shotgun: noise, loud, lower and longer than the pistol
