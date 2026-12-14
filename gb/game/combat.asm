@@ -16,10 +16,13 @@ DEF T_OWN     EQU 15            ; its own sprite
 DEF TS_IDLE   EQU 0             ; asleep
 DEF TS_AWAKE  EQU $80           ; bit 7: awake, facing the player and shooting
 DEF TS_PAIN   EQU $81           ; (pain wakes)
+DEF TS_FIRE   EQU $82           ; firing: full bright, standing
 DEF TS_DYING  EQU 2
 DEF TS_DEAD   EQU 3
 DEF PAINT     EQU 5             ; DOOM's 6 tics of pain
 DEF DYINGT    EQU 18            ; and 20 tics of falling, shown as the hit frame
+DEF FIRET     EQU 8             ; ticks of the firing flash (DOOM: 8 tics)
+DEF T_LIGHT   EQU 7
 DEF HEARD     EQU 80            ; log2(1024) * 8: a shot wakes the monsters this close
 
 ; HL = field \1 of the record at wTB
@@ -123,18 +126,26 @@ Think:
     jr z, .exp
     jr c, .exp
     ld [hl], a
-    jr .done
+    jp .done
 .exp:
     ld a, 1
     ld [wThChg], a
+    call CellLight              ; (the end of a firing flash)
     ld a, [wTSt]
     cp TS_DYING
     jr z, .dead
     cp TS_PAIN
     jr z, .painend
+    cp TS_FIRE
+    jr z, .fireend
     call Cooldown               ; awake: shoot if it can see the player
     call Seen
     call c, Attack
+    jr .done
+.fireend:
+    FLD T_STATE
+    ld [hl], TS_AWAKE
+    call Cooldown
     jr .done
 .painend:
     FLD T_STATE
@@ -160,6 +171,22 @@ Think:
     ld l, a
     ld a, [wTB + 1]
     ld h, a
+    ret
+
+; The thing at wTB (THBANK mapped) takes its cell's light again.
+CellLight:
+    ld a, ASSETBANK
+    ld [rROMB0], a
+    FLD T_CELL
+    ld l, [hl]
+    ld h, 0
+    add hl, hl
+    add hl, hl
+    ld de, CellInfo + 2
+    add hl, de
+    ld b, [hl]
+    FLD T_LIGHT
+    ld [hl], b
     ret
 
 ; The timer: 1.5 to 3.5 s to the next shot
@@ -222,6 +249,12 @@ Seen:
 Attack:
     ld a, SFX_MSHOT
     call Sfx
+    FLD T_LIGHT                 ; DOOM's firing frames are full bright
+    ld [hl], 31
+    FLD T_STATE
+    ld [hl], TS_FIRE
+    inc l
+    ld [hl], FIRET
     ldh a, [hVLdist + 1]        ; log2(d) * 8: index (L - 40) / 4, 0..12
     sub 40
     jr nc, .p

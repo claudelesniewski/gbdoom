@@ -735,7 +735,7 @@ The scripted walk drops from 15.8 to 15.3 fps, and the autopilot still finishes 
 * fires every 1.5–3.5 s if it was visible in the last render. Seeing it is taken as its line of sight, so a monster behind the player does not fire. Zombiemen fire 1 bullet, shotgun guys 3 pellets, each 3–15 points. DOOM spreads a monster's bullets by up to 22.5°, so the chance of a hit halves with each doubling of distance: 55 % at 128 units, 30 % at 256, 8 % at 1024.
 
 A hit turns the view's palette red for 10 VBlanks. The HUD's second row now shows health (the X and Y readout is gone; the web page still shows the position). At 0 % the screen goes red and the level restarts.
-* There are no attack frames: the sprite bank is full.
+* There are no attack frames: the sprite bank is full. Instead, a monster that fires is drawn at full brightness for 8 ticks (DOOM's firing frames are full bright) and stands still meanwhile (`TS_FIRE`). Its light row is set to 31, which doubles its brightest shade up close; when any of its timers runs out it takes its cell's light again (`CellLight`).
 * Costs, from the simulator: `ThingThink` is about 510 cycles per awake monster per frame, 12.8 k with all 25 awake.
 * `autoplay.py` and `tour.py` set `wGod`. `tour.py` completes at 3.92 VBlanks a frame, with 1.9 % of frames at 8+.
 * Start-up code and the level-end screen moved to the assets bank to make room in ROM0.
