@@ -14,6 +14,7 @@ Conventions
 """
 import math
 import os
+import struct
 
 YBIAS, NROWS, NCOLS, NE = 64, 96, 80, 13
 EYE = 41
@@ -575,6 +576,34 @@ LZMIN = 4 * 2048                     # things nearer than 16 units are not drawn
 XOFFMAX = 96 * 256                   # ... nor those centred more than 96 columns off-centre
 XBIAS = 64                           # sprite columns are biased by 64 (unsigned 8.8)
 NVIS = 14                            # at most this many things per frame
+MOVR = 24                            # a mover's footprint: its sprite's half width, about
+NXCELL = 3                           # ... listed in at most this many cells besides its own
+
+
+def mover_cells(col, c, x, y):
+    """The cells besides its own, c, whose chains also list a mover at (x, y), so that its
+    clip window is the union of theirs, as a fixed thing's is (Relist in gb/game/combat.asm).
+    From the collision bank (col.bin): the neighbours across the lines of c (portals,
+    passable or not; walls have nbr $FF) that pass within about MOVR of the point. A line
+    counts if the point is strictly inside its segment's bounding box grown by MOVR, and, for
+    a sloped line, if cross(b - a, p - a) + MOVR |b - a| > 0, where MOVR |b - a| comes from
+    the record's T: 8 T for a passable portal (T = 3 |b - a|), else T + T / 2 (T = 16 |b - a|).
+    At most NXCELL, in record order, each cell once."""
+    n, _, ptr = struct.unpack_from("<BBH", col, 4 * c)
+    out = []
+    for i in range(n):
+        ax, ay, dx, dy, T, nbr, f = struct.unpack_from("<hhhhHBB", col, ptr - 0x4000 + 12 * i)
+        if nbr == 0xFF or nbr in out:
+            continue
+        if any(not -MOVR < t < d + MOVR for t, d in ((x - ax if dx >= 0 else ax - x, abs(dx)),
+                                                     (y - ay if dy >= 0 else ay - y, abs(dy)))):
+            continue
+        if not f & 0x18 and dx * (y - ay) - dy * (x - ax) + (8 * T if f & 1 else T + (T >> 1)) <= 0:
+            continue
+        out.append(nbr)
+        if len(out) == NXCELL:
+            break
+    return out
 
 
 class Things:
@@ -610,8 +639,9 @@ class Things:
             self.sprites.append((tw, th, lo, to, cols, rom[a + 7]))
 
     gone = frozenset()                   # things picked up: never drawn
-    moved = frozenset()                  # movers: drawn from their cell's chain, not the lists
-    chains = {}                          # cell -> movers in it, in chain order
+    moved = frozenset()                  # movers: drawn from their cells' chains, not the lists
+    chains = {}                          # cell -> movers listed in it, in chain order: those
+                                         # in it, and those within reach (mover_cells)
 
     def begin(self, R):
         self.R = R

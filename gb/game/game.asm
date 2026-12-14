@@ -425,6 +425,8 @@ MainLoop:
     ld a, h
     ldh [hViewAngle + 1], a
     call UpdatePlayer
+    ld a, SPRBANK
+    ld [rROMB0], a
     call Pickups
     call UpdateDoors
     call Combat
@@ -2556,7 +2558,9 @@ INCLUDE "render.asm"
 SECTION "map", ROMX[$4000], BANK[MAPBANK]
     INCBIN "map.bin"
 SECTION "collision", ROMX[$4000], BANK[COLBANK]
-    INCBIN "col.bin"
+    INCBIN "col.bin", 0, $3800      ; (mkmap.py checks that the records end by $7800)
+SECTION "collision code", ROMX[$7800], BANK[COLBANK]
+INCLUDE "relist.asm"
 SECTION "assets", ROMX[$4000], BANK[ASSETBANK]
 CellInfo:                       ; per cell: floor(2) lightrow damage (mkthings.py)
     INCBIN "cellinfo.bin"
