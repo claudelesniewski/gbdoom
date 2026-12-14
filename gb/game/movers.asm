@@ -632,11 +632,7 @@ MoverStep:
 ; in the closet go down with it. A thing that walks into such a cell later gets the floor
 ; from ThingFloor.
 FollowFloor:
-    ld a, [wMvK]
-    call FloorPtr
-    ld c, [hl]
-    inc hl
-    ld b, [hl]                  ; BC = the floor
+    ASSERT LOW(CellMov) == 0    ; BC = CellMov + cell
     ld a, [wMvK]
     inc a
     ld e, a
@@ -646,25 +642,12 @@ FollowFloor:
     ldh [rSVBK], a
     ld hl, wThings + T_CELL
     ld d, NTHINGS
-.t: push hl
-    ld a, [hl]
-    add LOW(CellMov)
-    ld l, a
-    adc HIGH(CellMov)
-    sub l
-    ld h, a
-    ld a, [hl]
-    pop hl
+    ld b, HIGH(CellMov)
+.t: ld a, [hl]
+    ld c, a
+    ld a, [bc]
     cp e
-    jr nz, .n
-    ld a, l
-    sub T_CELL - 4
-    ld l, a
-    ld [hl], c                  ; 4: the floor
-    inc l
-    ld [hl], b
-    add T_CELL - 4 - 1 + 1
-    ld l, a
+    jr z, .set
 .n: ld a, l
     add 16
     ld l, a
@@ -675,6 +658,24 @@ FollowFloor:
     pop af
     ldh [rSVBK], a
     ret
+.set:                           ; 4: the floor (wDoorC, in WRAM0)
+    push hl
+    ld a, [wMvK]
+    call FloorPtr
+    ld c, [hl]
+    inc hl
+    ld b, [hl]
+    pop hl
+    ld a, l
+    sub T_CELL - 4
+    ld l, a
+    ld [hl], c
+    inc l
+    ld [hl], b
+    add T_CELL - 4
+    ld l, a
+    ld b, HIGH(CellMov)
+    jr .n
 
 ; The thing at wTB (THBANK and ASSETBANK mapped) takes its cell's floor and light: from
 ; CellInfo, or the moving floor's height in a cell of a moving floor (from Walk).
