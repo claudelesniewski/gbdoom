@@ -11,7 +11,8 @@
 ;
 ; Timewarp: turning is read and applied 60 times a second in the VBlank handler. Until the
 ; next rendered frame arrives, the last one is shifted sideways with SCX by the angle turned
-; since it was rendered (about 124 BAM per pixel), revealing black at the edge.
+; since it was rendered (about 124 BAM per pixel). The edge it reveals shows the view's own edge
+; tiles mirrored (BG map columns 20-31, flipped), not black.
 ; Each frame is rendered at the angle predicted for when it will be shown (the turn held
 ; now, continued for the last frame's snapshot-to-display latency), so a steady turn
 ; needs almost no shift. On release, the frames in flight are shifted back. (Coasting the
@@ -21,7 +22,7 @@
 ;
 ; Screen: BG map rows 6-17 = 160x96 view (tile index = strip*12 + row), shown with SCY = 48;
 ; map $9800 shows VRAM bank 0, map $9C00 bank 1, so flipping LCDC bit 3 swaps buffers.
-; Columns 20-31 of the view rows are black. The HUD is the window (WY = 96), drawn from
+; Columns 20-31 of the view rows mirror the view's edges (MapIndices). The HUD is the window (WY = 96), drawn from
 ; rows 0-5 of map $9C00, which the view does not use; it does not scroll.
 DEF wStrips EQU $A100           ; (unused: the two buffers below are picked through hStripHi)
 DEF STRIPS_HRAM EQU 1
@@ -2178,7 +2179,9 @@ CopyFont:                       ; 256 bytes from HL to tiles 240-255 of the curr
     jr nz, .c
     ret
 
-; HL = map (VBK = 0): blank tiles everywhere, the view's tile indices in rows 6-17
+; HL = map (VBK = 0): blank tiles everywhere, the view's tile indices in rows 6-17. Columns
+; 20-25 repeat the view's columns 19-14 and 26-31 its columns 5-0 (MapAttrs flips them), so the
+; edge that the timewarp scroll reveals (SCX, at most 32 px) mirrors the view's edge, not black.
 MapIndices:
     push hl
     ld bc, 32 * 32
@@ -2202,8 +2205,19 @@ MapIndices:
     ld e, a
     dec b
     jr nz, .v
-    ld de, 32 - 20
-    add hl, de
+    ld a, e                     ; E = 20 * 12 + row: columns 19-14, then 5-0
+    ld b, 6
+.r: sub 12
+    ld [hl+], a
+    dec b
+    jr nz, .r
+    ld a, c
+    add 5 * 12
+    ld b, 6
+.l: ld [hl+], a
+    sub 12
+    dec b
+    jr nz, .l
     inc c
     ld a, c
     cp 12
@@ -2258,8 +2272,11 @@ MapAttrs:
 .a: ld [hl+], a
     dec e
     jr nz, .a
-    ld de, 32 - 20
-    add hl, de
+    ld e, 12                    ; the mirrored columns 20-31: flipped horizontally
+    or $20
+.f: ld [hl+], a
+    dec e
+    jr nz, .f
     dec c
     jr nz, .row
     ret
