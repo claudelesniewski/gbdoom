@@ -37,6 +37,12 @@ Collision bank (col.bin), for player movement:
         axis-aligned one is one portal record; a sloped one is a portal record (skipped by the
         wall test) and an extra wall record with bit 6 (T = RADIUS * |b - a|, no wall while
         the line is open).
+Clear boxes (boxes.bin, 8 tables of 256 bytes: x0, y0, x1, y1, each low bytes then high bytes,
+indexed by cell): an axis-aligned box per cell whose points pass TryMove in that cell whatever
+the doors and movers do: at least NEAR (by T) inside every plain portal, and RADIUS * (|dx| + |dy|)
+inside every other line, a wall or a line that can shut, so no line blocks, none is crossed and
+NudgeView would not move the point. TryAt tests it first and skips TryMove for a point inside.
+A cell with no room for one gets an empty box (x0 = $7FFF, x1 = $8000).
 usage: mkmap.py TABLES CELLS OUTDIR
 """
 import math
@@ -317,6 +323,79 @@ def build_col(W, doors=()):
     return bytes(rom), dyn
 
 
+def clear_lines(col, c):
+    """Cell c's records as (ax, ay, dx, dy, T): the point is clear iff cross + T <= 0 for all."""
+    n, _, ptr = struct.unpack_from("<BBH", col, 4 * c)
+    out = []
+    for i in range(n):
+        ax, ay, dx, dy, T, nbr, f = struct.unpack_from("<hhhhHBB", col, ptr - 0x4000 + 12 * i)
+        if not (f & 1 and not f & 0x40):
+            T = max(T, RADIUS * (abs(dx) + abs(dy)))
+        out.append((ax, ay, dx, dy, T))
+    return out
+
+
+def box_ok(lines, x0, y0, x1, y1):
+    return x0 <= x1 and y0 <= y1 and all(
+        dx * (y - ay) - dy * (x - ax) + T <= 0
+        for ax, ay, dx, dy, T in lines for x in (x0, x1) for y in (y0, y1))
+
+
+def clear_box(lines, N=64):
+    """The largest box (by area, on a grid of N + 1 rows) in the region all lines leave clear."""
+    ys = [ay for ax, ay, *_ in lines] + [ay + dy for ax, ay, dx, dy, T in lines]
+    ylo, yhi = min(ys), max(ys)
+
+    def xs(y):
+        lo, hi = -1e9, 1e9
+        for ax, ay, dx, dy, T in lines:         # dy * (x - ax) >= dx * (y - ay) + T
+            r = dx * (y - ay) + T
+            if dy > 0:
+                lo = max(lo, ax + r / dy)
+            elif dy < 0:
+                hi = min(hi, ax + r / dy)
+            elif r > 0:
+                return None
+        return (lo, hi) if lo <= hi else None
+    Y = [ylo + (yhi - ylo) * i / N for i in range(N + 1)]
+    X = [xs(y) for y in Y]
+    best = None
+    for i in range(N + 1):
+        if X[i] is None:
+            continue
+        lo, hi = X[i]
+        for j in range(i, N + 1):
+            if X[j] is None:
+                break
+            lo, hi = max(lo, X[j][0]), min(hi, X[j][1])
+            if lo > hi:
+                break
+            b = (math.ceil(lo), math.ceil(Y[i]), math.floor(hi), math.floor(Y[j]))
+            for k in range(4):                  # rounding: shrink until exactly clear
+                if box_ok(lines, *b):
+                    break
+                b = (b[0] + 1, b[1] + 1, b[2] - 1, b[3] - 1)
+            else:
+                continue
+            a = (b[2] - b[0] + 1) * (b[3] - b[1] + 1)
+            if b[0] <= b[2] and b[1] <= b[3] and (best is None or a > best[0]):
+                best = (a, b)
+    return best[1] if best else None
+
+
+def build_boxes(col, ncells):
+    out = bytearray(8 * 256)
+    for c in range(256):
+        b = clear_box(clear_lines(col, c)) if c < ncells else None
+        if b is None:
+            b = (0x7FFF, 0x7FFF, -0x8000, -0x8000)
+        else:
+            assert box_ok(clear_lines(col, c), *b)
+        for k, v in enumerate(b):
+            out[512 * k + c], out[512 * k + 256 + c] = v & 0xFF, (v >> 8) & 0xFF
+    return bytes(out)
+
+
 if __name__ == "__main__":
     T, W, Wc = Tables(sys.argv[1]), World(sys.argv[2]), World(sys.argv[2], doors=False)
     doors = door_slots(Wc)
@@ -326,6 +405,7 @@ if __name__ == "__main__":
     open(os.path.join(sys.argv[3], "map.bin"), "wb").write(rom)
     col, dyn = build_col(W, doors)
     open(os.path.join(sys.argv[3], "col.bin"), "wb").write(col)
+    open(os.path.join(sys.argv[3], "boxes.bin"), "wb").write(build_boxes(col, len(W.cells)))
     with open(os.path.join(sys.argv[3], "map.inc"), "w") as f:
         f.write(f"DEF NVERTS EQU {len(W.vx)}\nDEF NCELLS EQU {len(W.cells)}\nDEF NSECTORS EQU {len(W.sectors)}\n")
         f.write(f"DEF NDOORS EQU {len(doors)}\n")

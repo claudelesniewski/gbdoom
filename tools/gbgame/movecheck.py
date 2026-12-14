@@ -1,4 +1,4 @@
-"""Random walks through E1M1 with the game ROM's TryMove, checked against a Python version
+"""Random walks through E1M1 with the game ROM's TryAt (its clear box, else TryMove), checked against a Python version
 (also its wNearP flag, which says whether NudgeView would move the point).
 Doors are set open or shut at random every step.
 usage: movecheck.py ROM SYM COL.BIN CELLS STEPS [X Y]   (start position, default the player start)"""
@@ -112,8 +112,9 @@ for step in range(int(sys.argv[5])):
     shut = {d for d in range(NDOORS) if rnd.random() < 0.3}
     for d in range(NDOORS):
         cpu.wr(DOORPASS + d, 0 if d in shut else 1)
-    cpu.bank = COLBANK                             # TryMove lives in the collision bank
-    cyc.append(cpu.call("TryMove"))
+    cpu.hl, cpu.d, cpu.e = 0xB00C, 0xB0, 0x0E      # TryAt: the clear box, else TryMove
+    cyc.append(cpu.call("TryAt"))
+    assert cpu.bank == COLBANK
     got = None if cpu.fc else cpu.rd(0xB010)
     want = try_move(cell, nx, ny, shut)
     assert got == want, (step, x, y, cell, nx, ny, got, want)
