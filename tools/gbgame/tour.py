@@ -79,7 +79,7 @@ for _ in range(60):
     tick()
 i, frames, stuck, last, best = 0, 0, 0, None, 1e9
 while i < len(path) and frames < 60 * 900:
-    m[0xB0D9] = 1                        # wGod: the monsters' shots do no harm
+    m[0xB0D9] = 3                        # wGod: no harm from shots, walk through monsters
     x, y = pos()
     tx, ty = path[i]
     if math.hypot(tx - x, ty - y) < 12:

@@ -1248,17 +1248,17 @@ UpdatePlayer:
     ; try the full move, then each axis alone (sliding along walls)
     ld hl, wNPX + 1
     ld de, wNPY + 1
-    call TryAt
+    call TryAtP
     ld b, 0
     jr nc, .both
     ld hl, wNPX + 1
     ld de, wPosY + 1
-    call TryAt
+    call TryAtP
     ld b, 1
     jr nc, .xonly
     ld hl, wPosX + 1
     ld de, wNPY + 1
-    call TryAt
+    call TryAtP
     jp c, StopView
     ld hl, wNPY
     ld de, wPosY
@@ -1376,7 +1376,7 @@ Predict:
     push af
     ld hl, wNPX + 1
     ld de, wNPY + 1
-    call TryAt
+    call TryAtP
     pop hl
     ld a, h
     ld [wBump], a
@@ -3033,3 +3033,5 @@ CompleteFar:
 
 CompleteRows:
     INCBIN "complete.bin"
+
+INCLUDE "winit.asm"
