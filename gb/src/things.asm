@@ -17,6 +17,13 @@ DEF STHINGS   EQU $4400         ; things, 16 bytes: x y floor sprite lightrow fa
 DEF SSPRITES  EQU $4C00         ; sprites, 8 bytes: tw th lo to(2) ctab(2) kind
 DEF THBANK    EQU 4             ; WRAMX bank of the things' RAM copy, where they can move
 DEF wThings   EQU $D000
+DEF wMovHead  EQU $D800         ; (THBANK) per cell: first mover in it, $FF none
+DEF wMovNext  EQU $D900         ; (THBANK) per thing: next mover in the same cell
+DEF wNMov     EQU $B1C6         ; movers: things that have left their place. They are drawn
+DEF wMovers   EQU $B1C7         ; from their cell's chain, not the ROM lists (32 at most)
+DEF NMOVMAX   EQU 32
+DEF wTCell    EQU $B1E7         ; ThingsInCell: the cell
+DEF wMovAcc   EQU $DA00         ; (THBANK) per thing: bit 7 a mover; ticks of walking owed
 DEF NVIS      EQU 14
 DEF LZMIN     EQU 4 * 2048      ; nearer than 16 units: not drawn
 DEF XOFFMAX   EQU 96 * 256      ; centre more than 96 columns off the screen centre: not drawn
@@ -92,11 +99,25 @@ ThingsInit::
     ld a, b
     or c
     jr nz, .cp
+    ld hl, wMovHead             ; no movers
+    ld b, 0
+    ld a, $FF
+.mh:
+    ld [hl+], a
+    dec b
+    jr nz, .mh
+    ld hl, wMovAcc
+    xor a
+.ma:
+    ld [hl+], a
+    dec b
+    jr nz, .ma
     pop af
     ldh [rSVBK], a
+    xor a
+    ld [wNMov], a
     ld hl, wThGone
     ld b, NTHINGS
-    xor a
 .c: ld [hl+], a
     dec b
     jr nz, .c
@@ -117,6 +138,18 @@ ThingsBegin:
     jr nz, .c
     xor a
     ld [wNVis], a
+    ld a, [wNMov]               ; movers: $FD, skipped in the ROM lists
+    and a
+    ret z
+    ld b, a
+    ld de, wMovers
+.m: ld a, [de]
+    inc e
+    ld l, a
+    ld h, HIGH(wThSlot)
+    ld [hl], $FD
+    dec b
+    jr nz, .m
     ret
 
 ; Pick up the things listed for the player's cell that the player touches (centres
@@ -234,6 +267,7 @@ Pickups::
 ; A = cell being entered, with window [hXL, hXR) in wClip. Keeps DE. Maps SPRBANK and others.
 ThingsInCell:
     push de
+    ld [wTCell], a
     ld l, a
     ld h, 0
     add hl, hl
@@ -267,8 +301,8 @@ ThingsInCell:
     ld [rROMB0], a
     ld a, b
 .have:
-    cp $FF
-    call nz, MergeClip
+    cp NVIS                     ; (not $FF: not visible, nor $FD: a mover)
+    call c, MergeClip
     ld hl, wTPtr
     ld a, [hl+]
     ld h, [hl]
@@ -279,6 +313,43 @@ ThingsInCell:
     ld [wTCnt], a
     jr nz, .next
 .done:
+    ld a, [wNMov]
+    and a
+    jr nz, .movers
+    pop de
+    ret
+.movers:                        ; then the cell's chain of movers
+    ld a, [wTCell]
+    ld l, a
+    ld h, HIGH(wMovHead)
+.chain:
+    ldh a, [rSVBK]
+    ld b, a
+    ld a, THBANK
+    ldh [rSVBK], a
+    ld c, [hl]
+    ld a, b
+    ldh [rSVBK], a
+    ld a, c
+    cp $FF
+    jr z, .cdone
+    ld [wTI], a
+    ld e, a
+    ld d, HIGH(wThSlot)
+    ld a, [de]
+    cp $FD
+    jr nz, .mhave
+    ld a, SPRBANK
+    ld [rROMB0], a
+    call ProjectThing
+.mhave:
+    cp NVIS
+    call c, MergeClip
+    ld a, [wTI]
+    ld l, a
+    ld h, HIGH(wMovNext)
+    jr .chain
+.cdone:
     pop de
     ret
 

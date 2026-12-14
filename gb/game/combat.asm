@@ -44,6 +44,7 @@ Combat:
     ld a, [wActN]
     and a
     call nz, ThingThink
+    call MoveSome
     ld a, [wHealth]
     and a
     ret nz
@@ -103,6 +104,9 @@ Think:
     ld [wTSt], a
     bit 7, a
     call nz, Face
+    ld a, [wTSt]
+    cp TS_AWAKE
+    call z, Approach
     FLD T_TIMER                 ; count down by the ticks since the last frame
     ld a, [wDoorDt]
     ld b, a
@@ -184,8 +188,8 @@ Face:
     ld [wThChg], a
     ret
 
-; Carry if the thing at wTB was visible in the last render.
-Seen:
+; A = the id of the thing at wTB
+ThingId:
     ld a, [wTB + 1]             ; id = (record - wThings) / 16
     sub HIGH(wThings)
     swap a
@@ -193,6 +197,11 @@ Seen:
     ld a, [wTB]
     swap a
     or b
+    ret
+
+; Carry if the thing at wTB was visible in the last render.
+Seen:
+    call ThingId
     ld l, a
     ld h, HIGH(wThSlot)
     ld a, [hl]
@@ -558,3 +567,301 @@ Rand:
 
 DmgTab:
     db 5, 10, 15, 10
+
+; ---------------------------------------------------------------- walking
+; Awake monsters walk toward the player until they are STOPD away. A monster that starts to
+; walk becomes a mover (gb/src/things.asm): it leaves the ROM's cell lists and is drawn from
+; the chain of the cell it is in. Think owes each one the ticks it should have walked
+; (wMovAcc, up to MAXACC); MoveSome pays at most MOVES of them per frame, round robin, with
+; the player's collision test (TryMove from the monster's cell; blocked: each axis alone).
+DEF T_FACE    EQU 8
+DEF T_CELL    EQU 9
+DEF STOPD     EQU 53            ; log2(96) * 8: close enough
+DEF MAXACC    EQU 10            ; at most 22 units in one step
+DEF MINACC    EQU 2
+DEF MOVES     EQU 2
+DEF wMvRR     EQU $B1F0         ; the last wMovers index moved
+DEF wMvLeft   EQU $B1F1
+DEF wMvBud    EQU $B1F2
+DEF wMvCell   EQU $B1F3         ; the player's hCell, kept
+DEF wMvBump   EQU $B1F4         ; and wBump
+DEF wMvId     EQU $B1F5
+DEF wMvX      EQU $B1F6         ; the position tried (2 bytes each)
+DEF wMvY      EQU $B1F8
+DEF wMvOX     EQU $B1FA         ; the position now
+DEF wMvOY     EQU $B1FC
+
+; The awake monster at wTB (THBANK mapped), hVLdist from Face: owe it this frame's walk.
+Approach:
+    call ThingId
+    ld c, a
+    ld l, a
+    ld h, HIGH(wMovAcc)
+    ldh a, [hVLdist + 1]
+    cp STOPD
+    jr nc, .far
+    ld a, [hl]                  ; close enough: stand
+    and $80
+    ld [hl], a
+    ret
+.far:
+    bit 7, [hl]
+    jr nz, .acc
+    ld a, [wNMov]
+    cp NMOVMAX
+    ret nc
+    push hl
+    call AddMover
+    pop hl
+    set 7, [hl]
+.acc:
+    ld a, [hl]
+    and $7F
+    ld b, a
+    ld a, [wDoorDt]
+    add b
+    cp MAXACC + 1
+    jr c, .s
+    ld a, MAXACC
+.s: or $80
+    ld [hl], a
+    ret
+
+; C = id of the thing at wTB (THBANK mapped): make it a mover, in its cell's chain.
+AddMover:
+    ld a, [wNMov]
+    add LOW(wMovers)
+    ld e, a
+    ld d, HIGH(wMovers)
+    ld a, c
+    ld [de], a
+    ld hl, wNMov
+    inc [hl]
+    FLD T_CELL
+    ld e, [hl]
+    ; fall through
+
+; C = id, E = cell (THBANK mapped): push it onto the cell's chain.
+Link:
+    ld d, HIGH(wMovHead)
+    ld a, [de]
+    ld l, c
+    ld h, HIGH(wMovNext)
+    ld [hl], a
+    ld a, c
+    ld [de], a
+    ret
+
+; C = id, E = cell (THBANK mapped): take it out of the cell's chain, where it is.
+Unlink:
+    ld d, HIGH(wMovHead)
+    ld h, HIGH(wMovNext)
+    ld a, [de]
+    cp c
+    jr nz, .walk
+    ld l, c
+    ld a, [hl]
+    ld [de], a
+    ret
+.walk:
+    ld l, a
+    ld a, [hl]
+    cp c
+    jr nz, .walk
+    ld e, l                     ; next[prev] = next[id]
+    ld l, c
+    ld a, [hl]
+    ld l, e
+    ld [hl], a
+    ret
+
+; Up to MOVES movers that are awake and owed MINACC ticks or more take their step.
+MoveSome:
+    ld a, [wNMov]
+    and a
+    ret z
+    ld [wMvLeft], a
+    ld a, MOVES
+    ld [wMvBud], a
+    ld a, THBANK
+    ldh [rSVBK], a
+.next:
+    ld a, [wMvRR]
+    inc a
+    ld hl, wNMov
+    cp [hl]
+    jr c, .ok
+    xor a
+.ok:ld [wMvRR], a
+    add LOW(wMovers)
+    ld l, a
+    ld h, HIGH(wMovers)
+    ld a, [hl]
+    ld c, a
+    ld l, a
+    ld h, HIGH(wMovAcc)
+    ld a, [hl]
+    and $7F
+    cp MINACC
+    jr c, .skip
+    ld a, c
+    call ThingRec
+    ld a, l
+    or T_STATE
+    ld l, a
+    ld a, [hl]
+    cp TS_AWAKE
+    jr nz, .skip
+    call Walk
+    ld hl, wMvBud
+    dec [hl]
+    jr z, .out
+.skip:
+    ld hl, wMvLeft
+    dec [hl]
+    jr nz, .next
+.out:
+    ld a, 1
+    ldh [rSVBK], a
+    ret
+
+; C = id of an awake mover (THBANK mapped): walk wMovAcc ticks toward its facing.
+Walk:
+    ld a, c
+    ld [wMvId], a
+    call ThingRec
+    ld a, l
+    ld [wTB], a
+    ld a, h
+    ld [wTB + 1], a
+    ld l, c
+    ld h, HIGH(wMovAcc)
+    ld a, [hl]
+    and $7F
+    ld b, a
+    ld [hl], $80                ; paid
+    add a                       ; 2.25 units a tick (DOOM's zombies: 8 units per 4 tics)
+    add a
+    add a
+    add b
+    srl a
+    srl a
+    ld [wDist], a
+    xor a
+    ld [wDx], a
+    ld [wDx + 1], a
+    ld [wDy], a
+    ld [wDy + 1], a
+    FLD T_FACE
+    ld a, [hl]
+    call AddMove
+    FLD 0                       ; wMvOX/OY = x, y; wMvX/Y = x + round(dx), y + round(dy)
+    ld de, wMvOX
+    ld b, 4
+.cp:ld a, [hl+]
+    ld [de], a
+    inc de
+    dec b
+    jr nz, .cp
+    ld hl, wDx
+    ld de, wMvOX
+    ld bc, wMvX
+    call .add
+    ld hl, wDy
+    ld de, wMvOY
+    ld bc, wMvY
+    call .add
+    FLD T_CELL
+    ld b, [hl]
+    ld a, 1
+    ldh [rSVBK], a
+    ldh a, [hCell]
+    ld [wMvCell], a
+    ld a, b
+    ldh [hCell], a
+    ld a, [wBump]
+    ld [wMvBump], a
+    ld hl, wMvX                 ; the whole step, else each axis alone
+    ld de, wMvY
+    call TryAt
+    jr nc, .go
+    ld hl, wMvX
+    ld de, wMvOY
+    call TryAt
+    jr nc, .go
+    ld hl, wMvOX
+    ld de, wMvY
+    call TryAt
+.go:
+    ld a, [wMvBump]
+    ld [wBump], a
+    ld a, [wMvCell]
+    ldh [hCell], a
+    ld a, THBANK
+    ldh [rSVBK], a
+    ret c                       ; blocked
+    FLD 0
+    ld a, [wNX]
+    ld [hl+], a
+    ld a, [wNX + 1]
+    ld [hl+], a
+    ld a, [wNY]
+    ld [hl+], a
+    ld a, [wNY + 1]
+    ld [hl], a
+    ld a, 1
+    ld [wThChg], a
+    FLD T_CELL
+    ld a, [wNCell]
+    cp [hl]
+    ret z
+    ld e, [hl]                  ; a new cell: move it to that chain, with that floor and light
+    ld [hl], a
+    ld a, [wMvId]
+    ld c, a
+    push de
+    call Unlink
+    pop de
+    FLD T_CELL
+    ld e, [hl]
+    call Link
+    ld a, ASSETBANK
+    ld [rROMB0], a
+    FLD T_CELL
+    ld l, [hl]
+    ld h, 0
+    add hl, hl
+    add hl, hl
+    ld de, CellInfo
+    add hl, de
+    ld a, [hl+]
+    ld b, a
+    ld a, [hl+]
+    ld c, a
+    ld d, [hl]
+    FLD 4
+    ld a, b
+    ld [hl+], a
+    ld a, c
+    ld [hl+], a
+    inc l                       ; (6: the sprite)
+    ld [hl], d                  ; 7: light row
+    ret
+.add:                           ; [BC] = [DE] + hi([HL] + $80), 2 bytes
+    ld a, [hl+]
+    add $80
+    ld a, [hl]
+    adc 0
+    ld l, a
+    rla
+    sbc a
+    ld h, a                     ; HL = rounded move, sign-extended
+    ld a, [de]
+    add l
+    ld [bc], a
+    inc de
+    inc bc
+    ld a, [de]
+    adc h
+    ld [bc], a
+    ret

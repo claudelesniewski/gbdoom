@@ -610,6 +610,8 @@ class Things:
             self.sprites.append((tw, th, lo, to, cols, rom[a + 7]))
 
     gone = frozenset()                   # things picked up: never drawn
+    moved = frozenset()                  # movers: drawn from their cell's chain, not the lists
+    chains = {}                          # cell -> movers in it, in chain order
 
     def begin(self, R):
         self.R = R
@@ -617,7 +619,7 @@ class Things:
         self.vis = []                    # slots: dict of projection results and clip windows
 
     def visit(self, f, c, xl, xr):
-        for i in self.lists.get(c, ()):
+        for i in [i for i in self.lists.get(c, ()) if i not in self.moved] + self.chains.get(c, []):
             if i not in self.slot:
                 self.slot[i] = self.project(i)
             k = self.slot[i]

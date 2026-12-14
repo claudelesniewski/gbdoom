@@ -210,6 +210,11 @@ if __name__ == "__main__":
     rom, end, names, sprites, things, lists = build(w, m, W)
     os.makedirs(sys.argv[3], exist_ok=True)
     open(os.path.join(sys.argv[3], "things.bin"), "wb").write(rom[:end - 0x4000])
+    info = bytearray(1024)               # per cell: floor(2) lightrow pad, for things that move
+    for c, cell in enumerate(W.cells[:256]):
+        sec = W.sectors[cell[0]]
+        struct.pack_into("<hBB", info, 4 * c, sec[0], min(max(sec[2], 0), 255) >> 3, 0)
+    open(os.path.join(sys.argv[3], "cellinfo.bin"), "wb").write(info)
     with open(os.path.join(sys.argv[3], "things.inc"), "w") as f:
         f.write(f"DEF NTHINGS EQU {len(things)}\nDEF NSPRITES EQU {len(sprites)}\n"
                 f"DEF NITEMS EQU {sum(1 for t in things if sprites[t[3]][3] & 2)}\n")

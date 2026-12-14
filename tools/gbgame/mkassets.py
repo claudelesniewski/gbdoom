@@ -5,7 +5,6 @@ complete.bin: the HUD's rows 2-4 once the level is done ("E1M1 COMPLETE", "TIME 
           "ITEMS nn/nn"), each as 20 tile indices then 20 attributes; the digits are filled in
           at run time.
 sin.bin:  320 signed 16-bit entries, round(256 * sin(2 pi i / 256)); cos(i) = entry i + 64.
-bob.bin:  320 signed bytes, round(8 * sin(2 pi i / 256)): the weapon's bob at full amplitude.
 usage: mkassets.py OUTDIR"""
 import math
 import os
@@ -89,5 +88,3 @@ with open(os.path.join(sys.argv[1], "complete.bin"), "wb") as f:
 with open(os.path.join(sys.argv[1], "sin.bin"), "wb") as f:
     for i in range(320):
         f.write(struct.pack("<h", round(256 * math.sin(2 * math.pi * i / 256))))
-with open(os.path.join(sys.argv[1], "bob.bin"), "wb") as f:
-    f.write(bytes(round(8 * math.sin(2 * math.pi * i / 256)) & 0xFF for i in range(320)))
