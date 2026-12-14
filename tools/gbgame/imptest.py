@@ -1,6 +1,6 @@
 """Test E1M1's imps in PyBoy: they are placed with 60 health; the two in the closet go down with
-its floor; one that is seen is drawn, wakes, and hurts the player (god mode off); the pistol
-kills it. Prints PASS or FAIL per step and ALL PASS at the end.
+its floor; one that is seen is drawn, wakes, shows its firing frame and hurts the player (god
+mode off); the pistol kills it. Prints PASS or FAIL per step and ALL PASS at the end.
 usage: imptest.py ROM SYM CELLS THINGS.INC [OUT.png]"""
 import os
 import re
@@ -87,14 +87,23 @@ check(m[WTHSLOT + imp] < NVIS, "the imp in 74 is drawn")
 # 2. Awake and god mode off: it hurts the player
 m[WHEALTH] = 100
 m[4, 0xD000 + 16 * imp + 13] = 0x80; m[4, 0xD000 + 16 * imp + 14] = 2; m[0xB0CD] += 1
-for k in range(20):
-    run(30, god=0)
-    tele1(x, y + 170, 270)
-    if m[WHEALTH] < 100:
+fired = None
+for k in range(20 * 34):
+    m[WGOD] = 0
+    pb.tick()
+    if k % 30 == 29:
+        tele1(x, y + 170, 270)
+    if fired is None and rec(imp)[6] == rec(imp)[11] + 2:
+        for _ in range(3):
+            pb.tick()
+        fired = pb.screen.image.convert("RGB")
+    if m[WHEALTH] < 100 and fired:
         break
-shots.append(pb.screen.image.convert("RGB"))
+run(4, god=0)
+shots.append(fired or pb.screen.image.convert("RGB"))
 print("health", m[WHEALTH], "imp state", hex(rec(imp)[13]))
 check(m[WHEALTH] < 100, "the imp hurts the player")
+check(fired is not None, "firing: its firing frame (extra + 2)")
 
 # 3. The pistol kills it
 for k in range(60):

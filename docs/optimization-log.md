@@ -83,6 +83,7 @@ For example, the first SM83 renderer (4116b82) and the per-piece cuts (66e7102) 
 | (this PR) | **feature** | Imps: E1M1's four imps, with a fireball of 3–24 points; the closet's imps go down with its floor (§5.4). A second sprite bank (bank 53, a `MIRROR` of bank 51 but for its runs) and 64 sprite slots make room. `cyclecheck` fixed views +0.44 % (imps now in view), baselines saved again |
 | (this PR) | **feature** | Ammunition and armour: 50 bullets to start, clips and boxes, green and blue armour and bonuses, armour taking 1/3 or 1/2 of each hit (also from nukage), pickups left lying when they would do nothing (§5.4). New HUD layout. Fixes pickups, broken by the second sprite bank. Renderer unchanged |
 | (this PR) | **feature** | The shotgun: picked up with 8 shells, 7 pellets a shot with DOOM's spread, Select to swap weapons (lowered and raised), shells and boxes. Weapon frames and state tables moved to WRAMX bank 6; the frames fill all 256 object tiles. Renderer unchanged; the tour moves 2–3 % with boot timing alone |
+| (this PR) | **feature** | Attack frames: zombiemen, shotgun guys and imps show their front firing frame (`POSSF1`, `SPOSF1`, `TROOG1`) while they fire; 1.1 KB in the second sprite bank. Bit-exact; `cyclecheck` unchanged |
 
 **0. First survey** (9c90d27). The baseline: depth-first portal traversal, as in PR #5. Heavy views walk the same cells many times: 94 cell visits for 32 distinct cells.
 
