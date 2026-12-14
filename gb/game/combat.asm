@@ -459,6 +459,7 @@ DEF wMvY      EQU $B1F8
 DEF wMvOX     EQU $B1FA         ; the position now (also Solid's "from")
 DEF wMvOY     EQU $B1FC
 DEF wSNew     EQU $B1FE
+DEF wMvDir    EQU $B1E9         ; the direction of the step
 DEF SOLIDR    EQU 36            ; the player's radius 16 + a zombie's 20
 
 ; The awake monster at wTB (THBANK mapped), hVLdist from Face: owe it this frame's walk.
@@ -617,15 +618,10 @@ Walk:
     srl a
     srl a
     ld [wDist], a
-    xor a
-    ld [wDx], a
-    ld [wDx + 1], a
-    ld [wDy], a
-    ld [wDy + 1], a
     FLD T_FACE
     ld a, [hl]
-    call AddMove
-    FLD 0                       ; wMvOX/OY = x, y; wMvX/Y = x + round(dx), y + round(dy)
+    ld [wMvDir], a
+    FLD 0                       ; wMvOX/OY = x, y
     ld de, wMvOX
     ld b, 4
 .cp:ld a, [hl+]
@@ -633,14 +629,6 @@ Walk:
     inc de
     dec b
     jr nz, .cp
-    ld hl, wDx
-    ld de, wMvOX
-    ld bc, wMvX
-    call .add
-    ld hl, wDy
-    ld de, wMvOY
-    ld bc, wMvY
-    call .add
     FLD T_CELL
     ld b, [hl]
     ld a, 1
@@ -651,6 +639,8 @@ Walk:
     ldh [hCell], a
     ld a, [wBump]
     ld [wMvBump], a
+    ld a, [wMvDir]
+    call .aim
     ld hl, wMvX                 ; the whole step, else each axis alone
     ld de, wMvY
     call TryAtM
@@ -660,6 +650,16 @@ Walk:
     call TryAtM
     jr nc, .go
     ld hl, wMvOX
+    ld de, wMvY
+    call TryAtM
+    jr nc, .go
+    call Rand                   ; stuck: a step to the left or right, at random
+    and $80
+    add 64
+    ld hl, wMvDir
+    add [hl]
+    call .aim
+    ld hl, wMvX
     ld de, wMvY
     call TryAtM
 .go:
@@ -717,6 +717,24 @@ Walk:
     inc l                       ; (6: the sprite)
     ld [hl], d                  ; 7: light row
     ret
+.aim:                           ; A = direction: wMvX/Y = wMvOX/OY + wDist that way (rounded)
+    ld hl, wDx
+    ld b, 4
+    ld c, a
+    xor a
+.z: ld [hl+], a
+    dec b
+    jr nz, .z
+    ld a, c
+    call AddMove
+    ld hl, wDx
+    ld de, wMvOX
+    ld bc, wMvX
+    call .add
+    ld hl, wDy
+    ld de, wMvOY
+    ld bc, wMvY
+    ; fall through
 .add:                           ; [BC] = [DE] + hi([HL] + $80), 2 bytes
     ld a, [hl+]
     add $80
