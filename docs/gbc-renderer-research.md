@@ -917,19 +917,25 @@ Closing the gap to the §5.2 targets now depends on the heavy-tail work: fog, dy
    Over `rcheck.py`'s 300 views: mean 142 k → 135 k, p90 291 k → 274 k, max 404 k → 370 k. With fog at 512: mean 107 k → 104 k.
    On 30 heavy views, `DoPiece` is entered 196 times instead of 314, for the same 59 ranges. The waste left is the near-side pieces before the far side, and the far pieces left of the window.
    The changed walking order changes a few merges and draw-order ties. 2 of the 300 heavy and 1 of 300 random views differ, in 0.0036 % of pixels. The same views differ when the walk is only rotated, without the stop. `rcheck.py` (also with fog and random doors) and `tcheck.py` give 0 differing views.
-4. **A better fog test.** ~~Test the segment distance, not the infinite line, and test it at internal portals too.~~ Done (`FogFar`): a portal's nearest point is the foot of the perpendicular if it falls between the ends (the ends' `cos(θ − φ)` differ in sign), otherwise its nearer end. Bit-exact; see the fog table in §5.5. The game's governor now steps down to 512 and 384 units as well.
-   Still to do: a per-(cell, octant) table of fog distances, to set the budget before rendering instead of reacting a frame late.
-5. **Prune or merge cells** that add almost nothing to the view. Make portal ranges cheaper: they cost about 1.9 k cycles each, the costliest term in the cost model.
-   Cells are now cut from the sector outlines, per sector in the cheapest direction (§5.7): 190 cells and 978 pieces instead of 199 and 1141, and 11 % less on the heavy poses. What is left is real geometry: pruning would have to drop cells that are actually seen.
-6. **Near/far split.** Re-render only the near cells every frame. Reuse the far part from an older full render: reproject its per-column span lists, which carry depth, so each column gets its own correct parallax.
-   Refresh the far part every few frames, so its traversal cost is spread out, and fill uncovered gaps from neighbouring spans. This may make item 7 unnecessary.
-7. **Timewarp for walking (experiment).**
+4. ~~**A better fog test.**~~ ~~Test the segment distance, not the infinite line, and test it at internal portals too.~~ Done (`FogFar`): a portal's nearest point is the foot of the perpendicular if it falls between the ends (the ends' `cos(θ − φ)` differ in sign), otherwise its nearer end. Bit-exact; see the fog table in §5.5. The game's governor now steps down to 512 and 384 units as well.
+5. ~~**Cheaper range setup.**~~ Done for narrow ranges (§5.3, *Narrow ranges*): `RenderView` −4.7 % on the heaviest poses.
+6. ~~**Fog backdrop.**~~ Done (§3.7): a fogged portal shows a flat wall in the far room's colours, not black.
+
+**Open, in priority order** (re-prioritised 11 Dec 2026):
+
+1. **Turning jump-back.** A frame is rendered at the angle the turn will have reached when it is shown, assuming the button stays held (up to 12 VBlanks ahead, about 40 px). On release, the frames in flight overshoot. Timewarp shifts them back only up to 24 px, so the rest shows as a jump-back. The same happens in reverse when a turn starts. Fix as for walking: coast the turn on release to the angle already predicted, and make the shift cover the whole lead.
+2. **Fog budget before rendering.** A per-(cell, octant) table of fog distances, so the governor sets the fog for a heavy view before rendering it instead of a frame late. That would remove most fog pops, and the slow frame that triggers them.
+3. **Near/far split.** Re-render only the near cells every frame. Reuse the far part from an older full render: reproject its per-column span lists, which carry depth, so each column gets its own correct parallax.
+   Refresh the far part every few frames, so its traversal cost is spread out, and fill uncovered gaps from neighbouring spans. Prototype in the model first: how much is near, and how bad the reprojection error is.
+4. **Smaller setup and traversal cuts.** Cache log|h| of the front sector's floor and ceiling per cell visit (about 80 cycles a range). A faster `GetVertex`/`VertexAngle`. Raster skipping of unchanged strips.
+5. **Timewarp for walking (experiment).**
    * Vertical zoom about the horizon, at whole-pixel precision: change `SCY` at the few scanlines where the source row steps (LYC interrupts).
    * Horizontal zoom by rewriting the BG map so that tile columns repeat or drop out, 8 px at a time.
    * Flat shading should hide repeated tiles inside walls. The artefacts are at wall edges and at the pop when the true frame arrives.
-8. Dynamic resolution, interlaced columns, distance LOD, frame-to-frame coherence, a faster `GetVertex`/`VertexAngle`, raster skipping of unchanged strips.
-9. Game: monsters that wake, walk and shoot; a weapon on OAM sprites with bob; the lift; sound; CGB hues; procedural wall textures; a cycle-count regression check in CI.
-10. Low priority: fair baselines for the optimisation log (`optimization-log.md`). Back each optimisation out of the feature-complete version, instead of surveying old commits that lack later features.
+6. **Dynamic resolution** (40 columns in heavy views, about 15 % on a median view by the cost model), interlaced columns, distance LOD.
+7. **Game:** monsters that wake, walk and shoot; a weapon on OAM sprites with bob; the lift; sound; CGB hues; procedural wall textures; a cycle-count regression check in CI.
+8. **Prune or merge cells.** Cells are cut from sector outlines (§5.7). What is left is real geometry, so pruning would have to drop cells that are actually seen. Low priority.
+9. **Low priority:** fair baselines for the optimisation log, and the view nudge at narrow corners (both in `optimization-log.md`).
 
 **History:**
 1. ~~Obtain `DOOM1.WAD`.~~ Done. Place it at `wad/DOOM1.WAD` (git-ignored).
