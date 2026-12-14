@@ -20,7 +20,7 @@ jobs:
         with:
           python-version: "3.13"
       - name: Install PyBoy (for the game tests)
-        run: pip install pyboy==2.9.0
+        run: pip install pyboy==2.9.0 pillow   # PyBoy needs Pillow for the screen
       - name: Fetch the WAD
         run: |
           mkdir -p wad

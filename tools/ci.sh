@@ -29,7 +29,7 @@ python3 tools/gbmodel/cyclecheck.py
 python3 tools/gbmodel/cyclecheck.py --half
 
 game() {                        # run a game test; fail unless it ends with "ALL PASS"
-    out=$("$@" 2>&1)
+    out=$("$@" 2>&1) || true   # under set -e a failing test would end the script silently
     echo "$out" | grep -q "^ALL PASS" || { echo "$out"; echo "FAIL: $*"; exit 1; }
     echo "ALL PASS: $(basename "$2")"
 }
