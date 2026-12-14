@@ -64,12 +64,26 @@ def tele1(x, y, ang):
     m[0xB030] = a & 255; m[0xB031] = a >> 8
 
 
+tele_pending = []
+
+
+def tele_hook(_):
+    """At MainLoop's entry, between passes: a pose written mid-render corrupts the span lists."""
+    if tele_pending:
+        tele1(*tele_pending[0])
+        tele_pending[1] += 1
+
+
+pb.hook_register(0, sym["MainLoop"], tele_hook, None)
+
+
 def tele(x, y, ang):
-    for _ in range(3):
-        tele1(x, y, ang)
-        for _ in range(3):
-            pb.tick()
-    tele1(x, y, ang)
+    tele_pending[:] = [(x, y, ang), 0]
+    for _ in range(60):
+        pb.tick()
+        if tele_pending[1] >= 3:
+            break
+    tele_pending.clear()
 
 
 def run(n, god=3):
