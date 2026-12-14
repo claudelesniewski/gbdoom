@@ -578,6 +578,8 @@ DEF wMvY      EQU $B1F8
 DEF wMvOX     EQU $B1FA         ; the position now (also Solid's "from")
 DEF wMvOY     EQU $B1FC
 DEF wSNew     EQU $B1FE
+DEF wSTXL     EQU $B1EF         ; Solid: wNX + SOLIDR (low, high)
+DEF wSTXH     EQU $B1FF
 DEF wMvDir    EQU $B1E9         ; the direction of the step
 DEF SOLIDR    EQU 36            ; the player's radius 16 + a zombie's 20
 
@@ -917,30 +919,29 @@ Solid:
     and a
     jr z, .rom
     ld b, a
+    ld a, [wNX]
+    add SOLIDR
+    ld [wSTXL], a
+    ld a, [wNX + 1]
+    adc 0
+    ld [wSTXH], a
     ld de, wMovers
-.m: ld a, [de]                  ; quick test first: |x - thing's x| < SOLIDR
-    inc e
+.m: ld a, [de]                  ; quick test first: |x - thing's x| < SOLIDR,
+    inc e                       ; as wNX + SOLIDR - x in [0, 2 * SOLIDR)
+    swap a                      ; HL = wThings + 16 * id
     ld l, a
-    ld h, 0
-    add hl, hl
-    add hl, hl
-    add hl, hl
-    add hl, hl
-    ld a, h
+    and $0F
     add HIGH(wThings)
     ld h, a
-    ld a, [wNX]
+    ld a, l
+    and $F0
+    ld l, a
+    ld a, [wSTXL]
     sub [hl]
     ld c, a
     inc l
-    ld a, [wNX + 1]
+    ld a, [wSTXH]
     sbc [hl]
-    ld h, a
-    ld a, c
-    add SOLIDR
-    ld c, a
-    ld a, h
-    adc 0
     jr nz, .mn
     ld a, c
     cp 2 * SOLIDR
