@@ -110,7 +110,9 @@ check(all(rec(i)[6] == SPR_BAL1 and rec(i)[13] == 0 for i in range(FIRSTMISS, 12
 
 
 def wake():
-    m[4, 0xD000 + 16 * imp + 13] = 0x80; m[4, 0xD000 + 16 * imp + 14] = 2; m[0xB0CD] += 1
+    was = m[4, 0xD000 + 16 * imp + 13]; m[4, 0xD000 + 16 * imp + 13] = 0x80; m[4, 0xD000 + 16 * imp + 14] = 2
+    if was in (0, 3):                                    # not thinking yet: onto the list (wActL)
+        m[4, 0xDD00 + m[0xB0CD]] = imp; m[0xB0CD] += 1
 
 
 def throw(px, py, limit=40 * 34):

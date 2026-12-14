@@ -30,12 +30,13 @@ python3 tools/gbmodel/cyclecheck.py --half
 
 game() {                        # run a game test; fail unless it ends with "ALL PASS"
     out=$("$@" 2>&1) || true   # under set -e a failing test would end the script silently
-    echo "$out" | grep -q "^ALL PASS" || { echo "$out"; echo "FAIL: $*"; exit 1; }
-    echo "ALL PASS: $(basename "$2")"
+    echo "$out" | grep -q "^ALL PASS" && ! echo "$out" | grep -q "^ACT MISMATCH" ||
+        { echo "$out"; echo "FAIL: $*"; exit 1; }
+    for a; do case $a in *test.py) echo "ALL PASS: $(basename "$a")"; break;; esac; done
 }
 G="build/game.gbc build/game.sym build/maps/E1M1.cells"
-for t in ammo barrel drop fire fist imp infight shotgun; do
-    game python3 tools/gbgame/${t}test.py $G build/map/things.inc
+for t in ammo barrel drop fire fist imp infight shotgun; do   # (actcheck: the thinking list)
+    game python3 tools/gbgame/actcheck.py tools/gbgame/${t}test.py $G build/map/things.inc
 done
 game python3 tools/gbgame/lifttest.py $G
 game python3 tools/gbgame/lighttest.py build/game.gbc build/game.sym build/tables build/maps/E1M1.cells

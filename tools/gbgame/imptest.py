@@ -96,11 +96,17 @@ imp = next(i for i in imps if W.cells[W.locate(*xy(i))][0] == 74)
 x, y = xy(imp)
 tele(x, y + 170, 270); run(20)
 shots.append(pb.screen.image.convert("RGB"))
+for _ in range(8):               # $FD, $FE: met or projected later in a pass that is under way
+    if m[WTHSLOT + imp] < 0xFD:
+        break
+    pb.tick()
 check(m[WTHSLOT + imp] < NVIS, "the imp in 74 is drawn")
 
 # 2. Awake and god mode off: it hurts the player
 m[WHEALTH] = 100
-m[4, 0xD000 + 16 * imp + 13] = 0x80; m[4, 0xD000 + 16 * imp + 14] = 2; m[0xB0CD] += 1
+was = m[4, 0xD000 + 16 * imp + 13]; m[4, 0xD000 + 16 * imp + 13] = 0x80; m[4, 0xD000 + 16 * imp + 14] = 2
+if was in (0, 3):                                    # not thinking yet: onto the list (wActL)
+    m[4, 0xDD00 + m[0xB0CD]] = imp; m[0xB0CD] += 1
 fired = None
 for k in range(20 * 34):
     m[WGOD] = 0

@@ -147,7 +147,7 @@ DEF wWSv      EQU $B0C9         ; SVBK while the shadow is written
 DEF wWDty     EQU $B0CA         ; 1: write the shadow
 DEF wWDma     EQU $B0CB         ; 1: the shadow changed since the last OAM DMA
 DEF wShot     EQU $B0CC         ; 1: the pistol fired, the shot is not yet resolved (combat.asm)
-DEF wActN     EQU $B0CD         ; monsters in pain or dying
+DEF wActN     EQU $B0CD         ; things that think: how many (wActL, combat.asm)
 DEF wThChg    EQU $B0CE         ; nonzero: a thing's sprite changed, render even at rest
 DEF wHitC     EQU $B0CF         ; Hitscan: first of the 4 crosshair columns
 DEF wHitId    EQU $B0D0         ; ... the thing being tested
