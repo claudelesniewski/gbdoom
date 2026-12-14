@@ -6,6 +6,7 @@ Design notes and measurements live in `docs/gbc-renderer-research.md`. The WAD g
 
 - Build the game ROM: `sh tools/gbgame/build.sh` (writes `build/game.gbc`).
 - `tools/gbmodel/gbrender.py` is the bit-exact spec. After a renderer change, run `rcheck.py` and `tcheck.py` (commands in §5.3 and §5.4 of the doc). Expect 0 differing views.
+- After a renderer change, also run `python3 tools/gbmodel/cyclecheck.py` (and with `--half`; about 5 s each). It compares the M-cycles of 50 fixed views with `docs/data/cycles-baseline*.csv` and fails if the total rises by more than 1 % or one view by more than 5 %. After an intended change, rewrite the baselines with `--save` (§5.4).
 
 ## After every significant optimisation round
 

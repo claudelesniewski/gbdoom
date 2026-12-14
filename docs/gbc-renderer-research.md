@@ -765,6 +765,14 @@ python3 tools/gbmodel/tcheck.py build/rtest.gbc build/rtest.sym build/tables bui
 GBMOVE=1 python3 tools/gbmodel/tcheck.py build/rtest.gbc build/rtest.sym build/tables build/maps/E1M1.cells build/map/things.bin x 100 near
 ```
 
+**Cycle-count check.** `tools/gbmodel/cyclecheck.py` catches slowdowns. It runs 50 fixed views through `RenderView`, `RasterFrame` and `DrawThings` on `build/rtest.gbc` (doors open, no fog): every 100th view of `build/s_doors.csv` and 10 views near things, made as in `tcheck.py`'s near mode. It compares the M-cycles with `docs/data/cycles-baseline.csv` (with `--half`, 40 columns, `cycles-baseline-half.csv`). It fails if the total rises by more than 1 % or any view by more than 5 %, and lists the worst views. The baseline stores the views, so the check needs only the build, and it takes about 5 s. CI cannot run it, because the tables come from the WAD. At 35c8cee the totals are 8.62 million M-cycles (`RenderView` 6.38 M, `RasterFrame` 1.60 M, `DrawThings` 0.63 M), and 7.14 million with `--half`.
+
+```
+python3 tools/gbmodel/cyclecheck.py            # and with --half
+python3 tools/gbmodel/cyclecheck.py --save docs/data/cycles-baseline.csv   # after an intended change
+python3 tools/gbmodel/cyclecheck.py --half --save docs/data/cycles-baseline-half.csv
+```
+
 ### 5.5 Frame rate by pose
 
 How much does the frame rate depend on where you stand and which way you face? `tools/gbmodel/posesurvey.py` measures it on the ROM.
@@ -1039,7 +1047,7 @@ Closing the gap to the §5.2 targets now depends on the heavy-tail work: fog, dy
    * Horizontal zoom by rewriting the BG map, so that tile columns repeat or drop out, moves in 8-pixel steps. At the zoom of one VBlank of walking (a few %), that would be a visible jump of one tile column.
    * One zoom is right for only one depth, so the pop when the true frame arrives stays, only smaller.
 5. ~~**Dynamic resolution.**~~ Done (§3.8): 40 columns as the governor's top level. The whole frame is 15–16 % cheaper. On the tour, frames of 8+ VBlanks fall from 3.1 % to 1.2 %. Interlaced columns and distance LOD were not tried.
-6. **Game:** (the weapon, shooting, monsters that wake, shoot back, walk and block, and sound effects are done, §5.4) attack frames (needs room in the sprite bank); the lift; music; CGB hues; procedural wall textures; a cycle-count regression check in CI.
+6. **Game:** (the weapon, shooting, monsters that wake, shoot back, walk and block, and sound effects are done, §5.4) attack frames (needs room in the sprite bank); the lift; music; CGB hues; procedural wall textures; a cycle-count regression check in CI (a local one exists: `cyclecheck.py`, §5.4).
 7. **Prune or merge cells.** Cells are cut from sector outlines (§5.7). What is left is real geometry, so pruning would have to drop cells that are actually seen. Low priority.
 8. **Low priority:** fair baselines for the optimisation log, and the view nudge at narrow corners (both in `optimization-log.md`).
 

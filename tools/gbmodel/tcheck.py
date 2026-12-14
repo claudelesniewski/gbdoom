@@ -65,6 +65,57 @@ def move_things(cpu, sym, th, W, orig, rng, vx, vy):
         cpu.wr(0xB1C7 + k, i)
 
 
+def near_views(R, W, n, seed=2):
+    """n views of things from 60-400 units away, roughly facing them."""
+    rng = random.Random(seed)
+    views = []
+    while len(views) < n:
+        x, y, *_ = R.things.things[rng.randrange(len([t for t in R.things.things if t[0] or t[1]]))]
+        d, a = rng.uniform(60, 400), rng.uniform(0, 2 * math.pi)
+        vx, vy = round(x - d * math.cos(a)), round(y - d * math.sin(a))
+        ang = round((a + rng.uniform(-0.6, 0.6)) / (2 * math.pi) * 65536) & 0xFFFF
+        if W.locate(vx, vy) >= 0:
+            views.append((vx, vy, ang))
+    return views
+
+
+def sample_views(path, n):
+    """The first n views (x, y, 16-bit angle) of a samples CSV."""
+    return [(round(float(r["x"])), round(float(r["y"])), round(float(r["ang"]) / 360 * 65536) & 0xFFFF)
+            for r in list(csv.DictReader(open(path)))[:n]]
+
+
+def setup_cpu(rom, sym, cells, W):
+    """The simulator with all doors open and ThingsInit done."""
+    cpu = SM83(rom, sym)
+    for k, s in enumerate(door_slots(World(cells, doors=False))):   # doors open
+        cpu.wr16(0xCEA0 + 2 * k, W.sectors[s][1] & 0xFFFF)
+    cpu.call("ThingsInit")
+    cpu.wram_bank = 1
+    return cpu
+
+
+def set_view(cpu, sym, x, y, ang, cell, half):
+    cpu.sp = 0xD000
+    cpu.wram_bank = 1
+    cpu.wr16(sym["hPX"], x & 0xFFFF)
+    cpu.wr16(sym["hPY"], y & 0xFFFF)
+    cpu.wr16(sym["hViewAngle"], ang)
+    cpu.wr(sym["hCell"], cell)
+    cpu.wr16(sym["hFog"], 0x7FFF ^ 0x8000)
+    cpu.wr(sym["hHalf"], int(half))
+
+
+def run_view(cpu, sym):
+    """RenderView, RasterFrame and DrawThings into the strips; their M-cycles."""
+    a = cpu.call("RenderView", max_cycles=4_000_000)
+    b = cpu.call("RasterFrame", max_cycles=4_000_000)
+    cpu.wr(sym["hStripHi"], STRIPS >> 8)
+    cpu.wram_bank = 1
+    c = cpu.call("DrawThings", max_cycles=4_000_000)
+    return a, b, c
+
+
 def main():
     rom = open(sys.argv[1], "rb").read()
     sym = load_sym(sys.argv[2])
@@ -72,25 +123,11 @@ def main():
     R = Renderer(T, W)
     R.things = Things(T, sys.argv[5])
     R.half = os.environ.get("GBHALF") == "1"
-    views = []
     if len(sys.argv) > 8 and sys.argv[8] == "near":
-        rng = random.Random(2)
-        while len(views) < int(sys.argv[7]):
-            x, y, *_ = R.things.things[rng.randrange(len([t for t in R.things.things if t[0] or t[1]]))]
-            d, a = rng.uniform(60, 400), rng.uniform(0, 2 * math.pi)
-            vx, vy = round(x - d * math.cos(a)), round(y - d * math.sin(a))
-            ang = round((a + rng.uniform(-0.6, 0.6)) / (2 * math.pi) * 65536) & 0xFFFF
-            if W.locate(vx, vy) >= 0:
-                views.append((vx, vy, ang))
+        views = near_views(R, W, int(sys.argv[7]))
     else:
-        for r in list(csv.DictReader(open(sys.argv[6])))[:int(sys.argv[7])]:
-            views.append((round(float(r["x"])), round(float(r["y"])),
-                          round(float(r["ang"]) / 360 * 65536) & 0xFFFF))
-    cpu = SM83(rom, sym)
-    for k, s in enumerate(door_slots(World(sys.argv[4], doors=False))):   # doors open
-        cpu.wr16(0xCEA0 + 2 * k, W.sectors[s][1] & 0xFFFF)
-    cpu.call("ThingsInit")
-    cpu.wram_bank = 1
+        views = sample_views(sys.argv[6], int(sys.argv[7]))
+    cpu = setup_cpu(rom, sym, sys.argv[4], W)
     bad, cyc, nvis = 0, [], []
     orig = [t[:2] for t in R.things.things]
     rng_m = random.Random(5)
@@ -98,24 +135,13 @@ def main():
         cell = W.locate(x, y)
         if cell < 0:
             continue
-        cpu.sp = 0xD000
-        cpu.wram_bank = 1
-        cpu.wr16(sym["hPX"], x & 0xFFFF)
-        cpu.wr16(sym["hPY"], y & 0xFFFF)
-        cpu.wr16(sym["hViewAngle"], ang)
-        cpu.wr(sym["hCell"], cell)
-        cpu.wr16(sym["hFog"], 0x7FFF ^ 0x8000)
-        cpu.wr(sym["hHalf"], int(R.half))
+        set_view(cpu, sym, x, y, ang, cell, R.half)
         if os.environ.get("GBMOVE") == "1":
             move_things(cpu, sym, R.things, W, orig, rng_m, x, y)
         f = R.render(x, y, ang, cell)
         cimg = colour_image(f.image(R.half))
         R.things.draw(cimg)
-        cpu.call("RenderView", max_cycles=4_000_000)
-        cpu.call("RasterFrame", max_cycles=4_000_000)
-        cpu.wr(sym["hStripHi"], STRIPS >> 8)
-        cpu.wram_bank = 1
-        c = cpu.call("DrawThings", max_cycles=4_000_000)
+        c = run_view(cpu, sym)[2]
         cyc.append(c)
         nvis.append(len(R.things.vis))
         got = strips_image(cpu)
@@ -130,4 +156,5 @@ def main():
     print(f"DrawThings M-cycles: mean {statistics.mean(cyc):.0f} max {max(cyc)}")
 
 
-main()
+if __name__ == "__main__":
+    main()
