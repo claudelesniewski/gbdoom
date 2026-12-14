@@ -713,6 +713,15 @@ The scripted walk drops from 15.8 to 15.3 fps, and the autopilot still finishes 
 
 **Pickups.** Things in the player's cell whose centre is within 31 units on both axes disappear if they are pickups. Health and armour bonuses count towards DOOM's items tally, shown on the complete screen ("ITEMS nn/38").
 
+**The weapon.** The pistol is drawn with 8×16 OAM sprites over the view, so it costs the renderer nothing.
+* `tools/gbgame/mkweapon.py` cuts DOOM's PISG A–C and the flash PISF A into objects, placed as DOOM places a player sprite and scaled to the 160×96 view: 11–12 objects a frame (82 tiles in all). Each object takes the better of two 3-colour palettes, gunmetal or skin; the flash has its own.
+* VRAM: the view's tiles moved to the $8800 addressing (same indices, the GDMA copy split at tile 128), which leaves $8000–$87FF of bank 0 to sprites. The HUD's tiles now have the BG-priority attribute and draw their background in colour 1, so the HUD hides the weapon's lower part.
+* The VBlank handler copies an OAM shadow (WRAMX bank 6) with OAM DMA, when it changed and there are at least 2 lines of VBlank left. It then steps the weapon and writes the shadow for the next VBlank.
+* Firing (A without Left or Right) follows DOOM's pistol states in VBlanks: A 7, B 10 with the flash for 12, C 7, B 8, then again while A is held. While ready, the weapon bobs as in `A_WeaponReady`: x = amp·cos p, y = amp·|sin p|, a cycle in 64 tics, up to 8 pixels while walking, from a table at full amplitude. The bob freezes while firing.
+* Cost, measured on the simulator: about 400 M-cycles a VBlank while walking (1.2 % of the CPU), 90 at rest. The renderer's code paths are unchanged. The autopilot still finishes the level and `movecheck.py` passes.
+
+![The weapon: walking, then firing](img/gbc-weapon.png)
+
 Reproduce with:
 
 ```
@@ -993,7 +1002,7 @@ Closing the gap to the §5.2 targets now depends on the heavy-tail work: fog, dy
    * Horizontal zoom by rewriting the BG map, so that tile columns repeat or drop out, moves in 8-pixel steps. At the zoom of one VBlank of walking (a few %), that would be a visible jump of one tile column.
    * One zoom is right for only one depth, so the pop when the true frame arrives stays, only smaller.
 5. ~~**Dynamic resolution.**~~ Done (§3.8): 40 columns as the governor's top level. The whole frame is 15–16 % cheaper. On the tour, frames of 8+ VBlanks fall from 3.1 % to 1.2 %. Interlaced columns and distance LOD were not tried.
-6. **Game:** monsters that wake, walk and shoot; a weapon on OAM sprites with bob; the lift; sound; CGB hues; procedural wall textures; a cycle-count regression check in CI.
+6. **Game:** monsters that wake, walk and shoot (the weapon is done, §5.4); the lift; sound; CGB hues; procedural wall textures; a cycle-count regression check in CI.
 7. **Prune or merge cells.** Cells are cut from sector outlines (§5.7). What is left is real geometry, so pruning would have to drop cells that are actually seen. Low priority.
 8. **Low priority:** fair baselines for the optimisation log, and the view nudge at narrow corners (both in `optimization-log.md`).
 
@@ -1012,4 +1021,4 @@ Closing the gap to the §5.2 targets now depends on the heavy-tail work: fog, dy
 7. ~~Doors and the exit.~~ Done, see §5.3.
 8. ~~Things: sprites clipped by cell windows, pickups.~~ Done, see §5.4. Next steps:
    * Monsters that wake, walk and shoot, with a RAM thing table that moves things between cells' lists.
-   * A weapon on OAM sprites.
+   * ~~A weapon on OAM sprites.~~ Done, see §5.4.

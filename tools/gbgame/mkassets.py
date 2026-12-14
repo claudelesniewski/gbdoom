@@ -5,6 +5,7 @@ complete.bin: the HUD's rows 2-4 once the level is done ("E1M1 COMPLETE", "TIME 
           "ITEMS nn/nn"), each as 20 tile indices then 20 attributes; the digits are filled in
           at run time.
 sin.bin:  320 signed 16-bit entries, round(256 * sin(2 pi i / 256)); cos(i) = entry i + 64.
+bob.bin:  320 signed bytes, round(8 * sin(2 pi i / 256)): the weapon's bob at full amplitude.
 usage: mkassets.py OUTDIR"""
 import math
 import os
@@ -49,15 +50,15 @@ BANK1 = ["F", "P", "S", "X", "Y", "T", "I", "L", "O", "M", "E", "1", "C", "N", "
 
 
 def hud_row(text):
-    """Tile indices and attributes (palette 1; bank 1 for letters) for a 20-column HUD row."""
+    """Tile indices and attributes (palette 1, over sprites; bank 1 for letters) for a HUD row."""
     tiles, attrs = bytearray(), bytearray()
     for ch in text.ljust(20):
         if ch in BANK0[1:]:
             tiles.append(240 + BANK0.index(ch, 1))
-            attrs.append(0x01)
+            attrs.append(0x81)
         else:
             tiles.append(240 + BANK1.index(ch))
-            attrs.append(0x09)
+            attrs.append(0x89)
     return bytes(tiles + attrs)
 
 
@@ -65,7 +66,7 @@ def tile(ch):
     out = bytearray()
     if ch == "border":
         for r in range(8):
-            out += bytes((0, 0xFF)) if r == 1 else bytes((0, 0))   # colour 2 line
+            out += bytes((0, 0xFF)) if r == 1 else bytes((0xFF, 0))   # colour 2 line on colour 1
         return out
     rows = [""] + G[ch] + [""]
     for r in range(8):
@@ -74,7 +75,7 @@ def tile(ch):
         for i, b in enumerate(bits):
             if b == "1":
                 v |= 0x80 >> (i + 1)
-        out += bytes((v, v))                                         # colour 3
+        out += bytes((0xFF, v))                                      # colour 3 on colour 1
     return out
 
 
@@ -87,3 +88,5 @@ with open(os.path.join(sys.argv[1], "complete.bin"), "wb") as f:
 with open(os.path.join(sys.argv[1], "sin.bin"), "wb") as f:
     for i in range(320):
         f.write(struct.pack("<h", round(256 * math.sin(2 * math.pi * i / 256))))
+with open(os.path.join(sys.argv[1], "bob.bin"), "wb") as f:
+    f.write(bytes(round(8 * math.sin(2 * math.pi * i / 256)) & 0xFF for i in range(320)))
