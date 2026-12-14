@@ -39,6 +39,7 @@ def measure(job):
         cpu.wram_bank = 1
         cpu.wr16(sym["hPX"], x & 0xFFFF)
         cpu.wr16(sym["hPY"], y & 0xFFFF)
+        posesurvey.forget_position(cpu, x)
         cpu.wr16(sym["hViewAngle"], ang)
         cpu.wr(sym["hCell"], cell)
         cpu.wr16(sym["hFog"], (T.log[fog] if fog else 0x7FFF) ^ 0x8000)

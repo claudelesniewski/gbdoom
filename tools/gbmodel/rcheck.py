@@ -3,7 +3,9 @@ usage: rcheck.py ROM SYM TABLES CELLS SAMPLES.csv N [FOG [DOORS]]
 FOG: fog distance in map units (0: off). DOORS "random": each view sets every door to a random
 height between closed and open, every moving floor to a random height in its range and every
 light effect to a random light, else doors are open, the floors where they start and the lights
-at their max. Environment GBHALF=1: 40-column mode."""
+at their max. Environment GBHALF=1: 40-column mode. GBTURN=1: each view is first rendered at another
+angle from the same point (0x2345 BAM away, or GBTURNBY, hex), so the compared render reuses the
+vertex cache (turning in place)."""
 import csv
 import random
 import os
@@ -72,6 +74,12 @@ def main():
         R.ldim = set_lights(cpu, T, W, rng if rand_doors else None)
         f = R.render(x, y, ang, cell)
         try:
+            if os.environ.get("GBTURN") == "1":
+                cpu.wr16(sym["hViewAngle"], (ang + int(os.environ.get("GBTURNBY", "0x2345"), 16)) & 0xFFFF)
+                cpu.call("RenderView", max_cycles=3_000_000)
+                cpu.sp = 0xD000
+                cpu.wram_bank = 1
+                cpu.wr16(sym["hViewAngle"], ang)
             c = cpu.call("RenderView", max_cycles=3_000_000)
         except RuntimeError as e:
             print(f"view {i} ({x},{y},{ang}): {e}")

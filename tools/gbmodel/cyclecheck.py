@@ -48,6 +48,7 @@ def measure(b, views, half):
         if cell < 0:
             sys.exit(f"view {name} ({x},{y}) is outside the map")
         set_view(cpu, sym, x, y, ang, cell, half)
+        cpu.wram[2][0xFF8] = ~x & 0xFF          # wVPos: a new position, so the vertex cache is cold
         a, r, t = run_view(cpu, sym)
         rows.append({"name": name, "x": x, "y": y, "ang": ang,
                      "renderview": a, "raster": r, "things": t, "total": a + r + t})
