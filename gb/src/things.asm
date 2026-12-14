@@ -104,6 +104,7 @@ DEF P_U0      EQU $A6
 DEF P_US      EQU $A8
 DEF P_CMAP    EQU $AA
 DEF P_FLIP    EQU $AE
+DEF P_MOV     EQU $AF           ; 1: a mover, projected from a chain (ThingsInCell skips it in lists)
 DEF P_ROWS    EQU $B0
 DEF P_BLK     EQU $F2           ; per sprite colour: its row writer (RowEnd of its colour)
 
@@ -235,7 +236,16 @@ ThingsInCell:
     ld a, b
 .have:
     cp NVIS                     ; (not $FF: not visible, nor $FD: a mover)
-    call c, MergeClip
+    jr nc, .skip
+    ld b, a                     ; nor a mover already met in a chain: it is still listed
+    add HIGH(wThSlot) + 1       ; where it was placed, but drawn only where it is
+    ld h, a
+    ld l, P_MOV
+    ld a, [hl]
+    and a
+    ld a, b
+    call z, MergeClip
+.skip:
     ld hl, wTPtr
     ld a, [hl+]
     ld h, [hl]
@@ -675,7 +685,10 @@ ProjectThing:
     ld a, [wTI]
     ld l, a
     ld h, HIGH(wThSlot)
+    ld a, [hl]                  ; $FD: a mover, met in a chain; $FE: met in a list
     ld [hl], b
+    and 1
+    push af
     ld a, b
     add HIGH(wThSlot) + 1
     ld [wTPg], a
@@ -695,7 +708,9 @@ ProjectThing:
     ld [hl], a
     ld l, P_FLIP
     ld a, [wTFlip]
-    ld [hl], a
+    ld [hl+], a
+    pop af
+    ld [hl], a                  ; P_MOV
     ; clip windows of [x0, x1) closed
     ld a, [wTX0]
     add a
