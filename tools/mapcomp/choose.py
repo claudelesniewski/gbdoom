@@ -53,9 +53,9 @@ def run(W, idx):
     res, seen = {}, []
     orig = R.cell_
 
-    def cell_(f, c, xl, xr, depth):
+    def cell_(f, c, xl, xr, depth, entry=-1):
         seen.append(W.cells[c][0])
-        return orig(f, c, xl, xr, depth)
+        return orig(f, c, xl, xr, depth, entry)
     R.cell_ = cell_
     for i in idx:
         x, y, a = G["poses"][i]
