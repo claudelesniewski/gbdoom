@@ -50,12 +50,14 @@ DEF T_BORDER EQU 240            ; HUD tiles, bank 0
 DEF T_SPACE  EQU 241
 DEF T_ZERO   EQU 242
 DEF T_DOT    EQU 252
-DEF T_MINUS  EQU 253
+DEF T_PCT    EQU 253
 DEF L_F EQU 240                 ; HUD tiles, bank 1
 DEF L_P EQU 241
 DEF L_S EQU 242
-DEF L_X EQU 243
-DEF L_Y EQU 244
+DEF L_H EQU 243
+DEF L_A EQU 244
+DEF L_T EQU 245
+DEF L_L EQU 247
 DEF L_E EQU 250
 DEF L_1 EQU 251
 DEF L_M EQU 249
@@ -104,7 +106,7 @@ DEF wFogLv    EQU $B03C         ; fog level 0 (off) .. FOGMAX, set by the frame-
 DEF wFogOn    EQU $B03D         ; Start toggles the governor
 DEF wRBuf     EQU $B03E         ; page of the buffer the next frame is rasterised into
 DEF wPendBuf  EQU $B03F         ; page of the buffer being copied
-DEF wHud    EQU $B040           ; 14 tiles: fps (4), x (5), y (5)
+DEF wHud    EQU $B040           ; HUD tiles: fps (4), health (4)
 DEF wDoorSt   EQU $B050         ; per door: 0 closed, 1 opening, 2 open, 3 closing
 DEF wDoorTm   EQU $B058         ; per door: ticks left before it closes
 DEF wDoorPass EQU $B060         ; per door: 1 while high enough to walk through
@@ -142,6 +144,13 @@ DEF wThChg    EQU $B0CE         ; nonzero: a thing's sprite changed, render even
 DEF wHitC     EQU $B0CF         ; Hitscan: first of the 4 crosshair columns
 DEF wHitId    EQU $B0D0         ; ... the thing being tested
 DEF wRnd      EQU $B0D1         ; Rand's state
+DEF wHealth   EQU $B0D2         ; the player's health, 0..100
+DEF wRed      EQU $B0D3         ; VBlanks of red (hurt) still to show
+DEF wRedOn    EQU $B0D4         ; 1 while the view palette is the red one
+DEF wTB       EQU $B0D5         ; Think: the record (2)
+DEF wTSt      EQU $B0D7         ; ... its state
+DEF wThr      EQU $B0D8         ; Attack: a bullet hits if a random byte is below this
+DEF wGod      EQU $B0D9         ; 1: the player takes no damage (tests)
 DEF wStill    EQU $B080         ; 1 at rest: the fog steps out each frame (RestCheck)
 DEF wSame     EQU $B081         ; 1 if this frame's render pose is the last one rendered
 DEF wFogMv    EQU $B082         ; the governor's fog level when the player came to rest
@@ -304,6 +313,11 @@ Start:
     ld [wActN], a
     ld [wThChg], a
     ld [wRnd], a
+    ld [wRed], a
+    ld [wRedOn], a
+    ld [wGod], a
+    ld a, 100
+    ld [wHealth], a
     xor a
     ld [wTimeT], a
     ld [wTimeS], a
@@ -938,11 +952,8 @@ VBlankISR:
     ld hl, $9C00 + 2 * 32 + 5
     ld a, 4
     call .copy
-    ld l, LOW(4 * 32 + 3)
-    ld a, 5
-    call .copy
-    ld l, LOW(4 * 32 + 12)
-    ld a, 5
+    ld l, LOW(4 * 32 + 8)
+    ld a, 4
     call .copy
     ld a, [wBack]
     and a
@@ -964,23 +975,11 @@ VBlankISR:
     sub b
     ld [wLat], a
 .turn:
-    ld a, [wWDma]               ; the sprites, if they changed and there is time left
-    and a
-    jr z, .nooam
-    ldh a, [rLY]
+    ldh a, [rLY]                ; sprites and the hurt palette, if there is time left
     sub 144
     cp 8
-    jr nc, .nooam
-    xor a
-    ld [wWDma], a
-    ldh a, [rSVBK]
-    ld c, a
-    ld a, WBANK
-    ldh [rSVBK], a
-    call hOamDma
-    ld a, c
-    ldh [rSVBK], a
-.nooam:
+    call c, VBlankLate
+
     call ReadPad
     ld b, a
     ld a, [wPadPrev]            ; Select (newly pressed) toggles timewarp
@@ -1086,6 +1085,49 @@ VBlankISR:
     pop af
     dec a
     jr nz, .copy
+    ret
+
+; In VBlank with at least 2 lines left: OAM DMA if the shadow changed, the red palette.
+VBlankLate:
+    ld a, [wWDma]
+    and a
+    jr z, .pal
+    xor a
+    ld [wWDma], a
+    ldh a, [rSVBK]
+    ld c, a
+    ld a, WBANK
+    ldh [rSVBK], a
+    call hOamDma
+    ld a, c
+    ldh [rSVBK], a
+.pal:
+    ld a, [wRed]
+    and a
+    jr z, .off
+    dec a
+    ld [wRed], a
+    ld a, [wRedOn]
+    and a
+    ret nz
+    inc a
+    ld hl, RedPal
+    jr .set
+.off:
+    ld a, [wRedOn]
+    and a
+    ret z
+    xor a
+    ld hl, Palettes
+.set:
+    ld [wRedOn], a
+    ld a, BCPSF_AUTOINC
+    ldh [rBCPS], a
+    ld b, 8
+.c: ld a, [hl+]
+    ldh [rBCPD], a
+    dec b
+    jr nz, .c
     ret
 
 ; ---------------------------------------------------------------- input and movement
@@ -2092,116 +2134,12 @@ LevelClock:
     and a                       ; not there: carry clear
     ret
 
-; Level done: let the last frame finish showing, then put the result in the HUD and stop.
+; Level done: the code is in ASSETBANK
 Complete:
-    ld a, [wPend]
-    and a
-    jr z, .shown
-    halt
-    jr Complete
-.shown:
-    xor a
-    ld [wTW], a                 ; no more timewarp scrolling
-    ld hl, wTimeS               ; minutes (at most 9) and seconds as digits
-    ld a, [hl+]
-    ld h, [hl]
-    ld l, a
-    ld c, 0
-.min:
-    ld a, l
-    sub 60
-    ld e, a
-    ld a, h
-    sbc 0
-    jr c, .sec
-    ld h, a
-    ld l, e
-    inc c
-    jr .min
-.sec:
-    ld a, c
-    cp 10
-    jr c, .m
-    ld a, 9
-    ld l, 59
-.m: add T_ZERO
-    ld [wHud], a                ; m, then the two digits of the seconds
-    ld a, l
-    ld c, -1
-.tens:
-    inc c
-    sub 10
-    jr nc, .tens
-    add 10 + T_ZERO
-    ld [wHud + 2], a
-    ld a, c
-    add T_ZERO
-    ld [wHud + 1], a
-    di
-    call WaitVBlank
-    ld a, [wItems]              ; items: two digits each, of NITEMS
-    call TwoDigits
-    ld [wHud + 3], a
-    ld a, b
-    ld [wHud + 4], a
-    ld a, NITEMS
-    call TwoDigits
-    ld [wHud + 5], a
-    ld a, b
-    ld [wHud + 6], a
-    di
-    call WaitVBlank
-    ld de, CompleteRows
-    ld hl, $9C00 + 2 * 32
-    call .row
-    ld hl, $9C00 + 3 * 32
-    call .row
-    ld hl, $9C00 + 4 * 32
-    call .row
-    xor a
-    ldh [rVBK], a
-    ld a, [wHud]
-    ld [$9C00 + 3 * 32 + 6], a
-    ld a, [wHud + 1]
-    ld [$9C00 + 3 * 32 + 8], a
-    ld a, [wHud + 2]
-    ld [$9C00 + 3 * 32 + 9], a
-    ld hl, wHud + 3
-    ld a, [hl+]
-    ld [$9C00 + 4 * 32 + 7], a
-    ld a, [hl+]
-    ld [$9C00 + 4 * 32 + 8], a
-    ld a, [hl+]
-    ld [$9C00 + 4 * 32 + 10], a
-    ld a, [hl]
-    ld [$9C00 + 4 * 32 + 11], a
-    ei
-.stop:
-    halt
-    jr .stop
-.row:                           ; 20 tiles (VRAM bank 0), then 20 attributes (bank 1)
-    push hl
-    xor a
-    ldh [rVBK], a
-    ld b, 20
-.ti: ld a, [de]
-    inc de
-    ld [hl+], a
-    dec b
-    jr nz, .ti
-    pop hl
-    ld a, 1
-    ldh [rVBK], a
-    ld b, 20
-.at: ld a, [de]
-    inc de
-    ld [hl+], a
-    dec b
-    jr nz, .at
-    ret
+    ld a, ASSETBANK
+    ld [rROMB0], a
+    jp CompleteFar
 
-CompleteRows:
-    INCBIN "complete.bin"
 
 ; A = 0..99 -> A = tens digit tile, B = ones digit tile
 TwoDigits:
@@ -2711,35 +2649,10 @@ UpdateHud:
     add T_ZERO
     ld [de], a
 .pos:
-    ld de, wHud + 4             ; the player's position (not the predicted view's)
-    ld a, [wPosX + 1]
+    ld de, wHud + 4             ; health: 3 digits, leading blanks, and %
+    ld a, [wHealth]
     ld l, a
-    ld a, [wPosX + 2]
-    ld h, a
-    call Signed4
-    ld a, [wPosY + 1]
-    ld l, a
-    ld a, [wPosY + 2]
-    ld h, a
-    ; fall through
-
-; HL = signed value (|HL| < 10000) -> sign and 4 digits at DE
-Signed4:
-    ld a, T_SPACE
-    bit 7, h
-    jr z, .pos
-    xor a
-    sub l
-    ld l, a
-    ld a, 0
-    sbc h
-    ld h, a
-    ld a, T_MINUS
-.pos:
-    ld [de], a
-    inc de
-    ld bc, -1000
-    call DecDigit
+    ld h, 0
     ld bc, -100
     call DecDigit
     ld bc, -10
@@ -2748,6 +2661,18 @@ Signed4:
     add T_ZERO
     ld [de], a
     inc de
+    ld a, T_PCT
+    ld [de], a
+    ld hl, wHud + 4
+    ld a, [hl]
+    cp T_ZERO
+    ret nz
+    ld [hl], T_SPACE
+    inc l
+    ld a, [hl]
+    cp T_ZERO
+    ret nz
+    ld [hl], T_SPACE
     ret
 
 ; [DE++] = digit tile of HL / -BC; HL = HL mod -BC
@@ -2770,6 +2695,70 @@ DecDigit:
     inc de
     ret
 
+WaitVBlank:
+    ldh a, [rLY]
+    cp 144
+    jr nz, WaitVBlank
+    ret
+
+DoubleSpeed:
+    ldh a, [rKEY1]
+    bit 7, a
+    ret nz
+    ld a, 1
+    ldh [rKEY1], a
+    xor a
+    ldh [rIE], a
+    ld a, $30
+    ldh [rP1], a
+    stop
+    ret
+
+INCLUDE "weapon.asm"
+INCLUDE "combat.asm"
+
+MACRO RGB
+    dw (\1 >> 3) | ((\2 >> 3) << 5) | ((\3 >> 3) << 10)
+ENDM
+RedPal:                         ; the view's palette while hurt
+    RGB 72, 8, 4
+    RGB 150, 40, 24
+    RGB 210, 92, 64
+    RGB 250, 176, 144
+Palettes:
+    RGB 16, 12, 8
+    RGB 92, 66, 42
+    RGB 168, 136, 96
+    RGB 236, 214, 172
+    RGB 12, 8, 8
+    RGB 12, 8, 8                ; the HUD's background (colour 1, so it hides sprites)
+    RGB 150, 40, 24
+    RGB 240, 196, 72
+
+
+SinTab:
+    INCBIN "sin.bin"
+
+INCLUDE "hram.asm"
+INCLUDE "tables.asm"
+INCLUDE "vertex.asm"
+INCLUDE "column.asm"
+INCLUDE "raster.asm"
+INCLUDE "render.asm"
+
+SECTION "map", ROMX[$4000], BANK[MAPBANK]
+    INCBIN "map.bin"
+SECTION "collision", ROMX[$4000], BANK[COLBANK]
+    INCBIN "col.bin"
+SECTION "assets", ROMX[$4000], BANK[ASSETBANK]
+Font:
+    INCBIN "font.bin"
+WeaponTiles:
+    INCBIN "weapon.bin"
+WeaponTilesEnd:
+INCLUDE "fogbudget.inc"
+
+; Start-up code, run with ASSETBANK mapped
 ; ---------------------------------------------------------------- setup helpers
 ; A = VRAM bank to clear
 ClearVRAM:
@@ -2923,64 +2912,121 @@ Labels:
     LABEL 2, 16, L_1
     LABEL 2, 17, L_M
     LABEL 2, 18, L_1
-    LABEL 4, 1, L_X
-    LABEL 4, 10, L_Y
+    LABEL 4, 1, L_H
+    LABEL 4, 2, L_E
+    LABEL 4, 3, L_A
+    LABEL 4, 4, L_L
+    LABEL 4, 5, L_T
+    LABEL 4, 6, L_H
     dw $FFFF
 
-WaitVBlank:
-    ldh a, [rLY]
-    cp 144
-    jr nz, WaitVBlank
-    ret
-
-DoubleSpeed:
-    ldh a, [rKEY1]
-    bit 7, a
-    ret nz
-    ld a, 1
-    ldh [rKEY1], a
+; Level done: let the last frame finish showing, then put the result in the HUD and stop.
+CompleteFar:
+    ld a, [wPend]
+    and a
+    jr z, .shown
+    halt
+    jr CompleteFar
+.shown:
     xor a
-    ldh [rIE], a
-    ld a, $30
-    ldh [rP1], a
-    stop
+    ld [wTW], a                 ; no more timewarp scrolling
+    ld hl, wTimeS               ; minutes (at most 9) and seconds as digits
+    ld a, [hl+]
+    ld h, [hl]
+    ld l, a
+    ld c, 0
+.min:
+    ld a, l
+    sub 60
+    ld e, a
+    ld a, h
+    sbc 0
+    jr c, .sec
+    ld h, a
+    ld l, e
+    inc c
+    jr .min
+.sec:
+    ld a, c
+    cp 10
+    jr c, .m
+    ld a, 9
+    ld l, 59
+.m: add T_ZERO
+    ld [wHud], a                ; m, then the two digits of the seconds
+    ld a, l
+    ld c, -1
+.tens:
+    inc c
+    sub 10
+    jr nc, .tens
+    add 10 + T_ZERO
+    ld [wHud + 2], a
+    ld a, c
+    add T_ZERO
+    ld [wHud + 1], a
+    di
+    call WaitVBlank
+    ld a, [wItems]              ; items: two digits each, of NITEMS
+    call TwoDigits
+    ld [wHud + 3], a
+    ld a, b
+    ld [wHud + 4], a
+    ld a, NITEMS
+    call TwoDigits
+    ld [wHud + 5], a
+    ld a, b
+    ld [wHud + 6], a
+    di
+    call WaitVBlank
+    ld de, CompleteRows
+    ld hl, $9C00 + 2 * 32
+    call .row
+    ld hl, $9C00 + 3 * 32
+    call .row
+    ld hl, $9C00 + 4 * 32
+    call .row
+    xor a
+    ldh [rVBK], a
+    ld a, [wHud]
+    ld [$9C00 + 3 * 32 + 6], a
+    ld a, [wHud + 1]
+    ld [$9C00 + 3 * 32 + 8], a
+    ld a, [wHud + 2]
+    ld [$9C00 + 3 * 32 + 9], a
+    ld hl, wHud + 3
+    ld a, [hl+]
+    ld [$9C00 + 4 * 32 + 7], a
+    ld a, [hl+]
+    ld [$9C00 + 4 * 32 + 8], a
+    ld a, [hl+]
+    ld [$9C00 + 4 * 32 + 10], a
+    ld a, [hl]
+    ld [$9C00 + 4 * 32 + 11], a
+    ei
+.stop:
+    halt
+    jr .stop
+.row:                           ; 20 tiles (VRAM bank 0), then 20 attributes (bank 1)
+    push hl
+    xor a
+    ldh [rVBK], a
+    ld b, 20
+.ti: ld a, [de]
+    inc de
+    ld [hl+], a
+    dec b
+    jr nz, .ti
+    pop hl
+    ld a, 1
+    ldh [rVBK], a
+    ld b, 20
+.at: ld a, [de]
+    inc de
+    ld [hl+], a
+    dec b
+    jr nz, .at
     ret
 
-INCLUDE "weapon.asm"
-INCLUDE "combat.asm"
-
-MACRO RGB
-    dw (\1 >> 3) | ((\2 >> 3) << 5) | ((\3 >> 3) << 10)
-ENDM
-Palettes:
-    RGB 16, 12, 8
-    RGB 92, 66, 42
-    RGB 168, 136, 96
-    RGB 236, 214, 172
-    RGB 12, 8, 8
-    RGB 12, 8, 8                ; the HUD's background (colour 1, so it hides sprites)
-    RGB 150, 40, 24
-    RGB 240, 196, 72
-
-
-SinTab:
-    INCBIN "sin.bin"
-
-INCLUDE "hram.asm"
-INCLUDE "tables.asm"
-INCLUDE "vertex.asm"
-INCLUDE "column.asm"
-INCLUDE "raster.asm"
-INCLUDE "render.asm"
-
-SECTION "map", ROMX[$4000], BANK[MAPBANK]
-    INCBIN "map.bin"
-SECTION "collision", ROMX[$4000], BANK[COLBANK]
-    INCBIN "col.bin"
-SECTION "assets", ROMX[$4000], BANK[ASSETBANK]
-Font:
-    INCBIN "font.bin"
-WeaponTiles:
-    INCBIN "weapon.bin"
-WeaponTilesEnd:
-INCLUDE "fogbudget.inc"
+CompleteRows:
+    INCBIN "complete.bin"

@@ -77,12 +77,14 @@ def tick():
 
 for _ in range(60):
     tick()
-i, frames, stuck, last = 0, 0, 0, None
+i, frames, stuck, last, best = 0, 0, 0, None, 1e9
 while i < len(path) and frames < 60 * 900:
+    m[0xB0D9] = 1                        # wGod: the monsters' shots do no harm
     x, y = pos()
     tx, ty = path[i]
     if math.hypot(tx - x, ty - y) < 12:
         i += 1
+        best = 1e9
         if SWEEP and i % SWEEP == 0:          # look all the way round
             hold("left")
             for _ in range(195):            # 360 degrees at 1.87 degrees per VBlank
@@ -94,14 +96,17 @@ while i < len(path) and frames < 60 * 900:
     hold("left" if diff > 4 else "right" if diff < -4 else "up")
     tick()
     frames += 1
-    if (x, y) == last and held == "up":
+    d = math.hypot(tx - x, ty - y)
+    if held == "up" and (x, y) == last or d > best - 1:   # no closer: blocked or sliding
         stuck += 1
         if stuck > 60 * 20:
             break
-        if stuck % 90 == 88 and i + 1 < len(path):
+        if stuck % 240 == 238 and i + 1 < len(path):   # held up at a corner: aim further on
             i += 1
-    elif held == "up":
+            best = 1e9
+    else:
         stuck = 0
+    best = min(best, d)
     last = (x, y)
     if m[0xB036] == 0 and m[0xB070] | m[0xB071] << 8:
         break
