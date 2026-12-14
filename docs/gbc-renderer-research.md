@@ -522,6 +522,18 @@ The per-piece code is now close to minimal. Big further gains need fewer pieces 
 
 A one-column range now costs 1,205 cycles instead of 2,012. On the 30 heaviest poses `RenderView` falls by 4.7 % (380.6 k → 362.6 k); on 200 random poses by 2.3 %. The output is unchanged: the model needs no change, and `rcheck.py` and `tcheck.py` still give 0 differing views.
 
+**Fewer round trips (round 6).** A profile of the `cyclecheck.py` views by label found no single large cost, but many loads and stores that only move values between registers, HRAM and WRAM. The cuts, all bit-exact, with their share of the total:
+
+* **Vertices.** `GetVertex` subtracts the player's position straight from the map bank (a vertex's x and y pages are 3 apart, so `INC H` keeps the carry) and enters `VertexAngle` after its own subtraction (`VertexAngleD`). The angle and log distance come back in DE and BC and go into the vertex cache from there, not through HRAM and a second cache read. About 70 cycles less per vertex: the total −1.1 %.
+* **Column loops.** The ceiling span is emitted as soon as yc is known, and yf stays in B for the wall (wall loop) or the floor (portal loop): 6–7 cycles a column. A second edge step in a column sets only L. Together −0.8 %.
+* **`MakeEdge`.** `hEi` holds the edge's address, `LOW(wSE + 6·edge)` (bit 1 still selects the rounding), and the step reuses the start's pointer, so `EdgePtr` is gone: −0.6 %.
+* **`DoPiece`.** A chained vertex a is recognised by comparing it with the last b's index in `hPVb` (a degenerate vertex clears it), so `wPrevV` and its two stores a piece are gone; the rest of the record is found from `hPPtr` (no `wRecF`): −0.4 %.
+* **`ProjectThing`.** The row table loop skips the 24-bit clamp test while the row stays in 0..255, and the row writers of the sprite's 4 colours come from `BlkTab` (56 bytes after `ShadeTab`), not through `CMapTab` and `BlkEnd` one colour at a time: −0.55 %.
+* **Sprite runs.** A run's bytes are the slot-page offsets `ThRun` reads, `P_ROWS + j0`, `P_ROWS + j1` and `P_BLK + 2c` (`mkthings.py`; `gbrender.py` decodes them): 7 cycles a run, `DrawThings` −3.4 %.
+* **Once a frame.** `ClearColumns`, `ThingsBegin` and `FillHoles` moved to `SHADEBANK`, after `BlkTab`. `ClearColumns` fills with `PUSH` from the top down, so an interrupt's pushes land only on bytes not written yet; `wClip`'s first 16 columns are stored plainly, so SP stays 32 bytes above cartridge RAM, as for `RasterFrameEI`. `ThingsBegin`'s loop is unrolled 8 times and `FillHoles` scans the columns through HL. About 1.9 k cycles less a frame, −0.9 %.
+
+On the `cyclecheck` views the total falls by 4.7 % (9.11 M → 8.69 M M-cycles: `RenderView` −5.9 %, `DrawThings` −3.4 %, `RasterFrame` unchanged), and by 4.8 % in 40 columns. ROM0 has 282 bytes free instead of 12. `rcheck.py` (300 views each: doors open, random doors, fog 512, and 40 columns without fog and at 384) and `tcheck.py` (300 views, 150 near things, 60 near in 40 columns, and `GBMOVE=1` 100 views and 100 near) give 0 differing views, and the old and new `ClearColumns` + `FillHoles` agree on 300 random clip and list states.
+
 **Game loop.** The renderer writes tiles to SRAM at `$A000`. Four VBlank-time GDMAs of 1280 bytes then copy them into the hidden VRAM bank, and LCDC bit 3 flips the BG map.
 The HUD lives in the window layer, so a flip never touches it. A 32 Hz timer drives movement, so speed does not depend on frame rate (every tick is moved, in steps of at most 3 ticks).
 
@@ -871,7 +883,7 @@ python3 tools/gbmodel/tcheck.py build/rtest.gbc build/rtest.sym build/tables bui
 GBMOVE=1 python3 tools/gbmodel/tcheck.py build/rtest.gbc build/rtest.sym build/tables build/maps/E1M1.cells build/map/things.bin x 100 near
 ```
 
-**Cycle-count check.** `tools/gbmodel/cyclecheck.py` catches slowdowns. It runs 50 fixed views through `RenderView`, `RasterFrame` and `DrawThings` on `build/rtest.gbc` (doors open, no fog): every 100th view of `build/s_doors.csv` and 10 views near things, made as in `tcheck.py`'s near mode. It compares the M-cycles with `docs/data/cycles-baseline.csv` (with `--half`, 40 columns, `cycles-baseline-half.csv`). It fails if the total rises by more than 1 % or any view by more than 5 %, and lists the worst views. The baseline stores the views, so the check needs only the build, and it takes about 5 s. CI cannot run it, because the tables come from the WAD. The baselines now hold 9.10 million M-cycles (`RenderView` 6.79 M, `RasterFrame` 1.67 M, `DrawThings` 0.63 M), and 7.57 million with `--half`. Adding the imps changed which views are near things, so the two halves of the baseline are not comparable across that change.
+**Cycle-count check.** `tools/gbmodel/cyclecheck.py` catches slowdowns. It runs 50 fixed views through `RenderView`, `RasterFrame` and `DrawThings` on `build/rtest.gbc` (doors open, no fog): every 100th view of `build/s_doors.csv` and 10 views near things, made as in `tcheck.py`'s near mode. It compares the M-cycles with `docs/data/cycles-baseline.csv` (with `--half`, 40 columns, `cycles-baseline-half.csv`). It fails if the total rises by more than 1 % or any view by more than 5 %, and lists the worst views. The baseline stores the views, so the check needs only the build, and it takes about 5 s. CI cannot run it, because the tables come from the WAD. The baselines now hold 8.69 million M-cycles (`RenderView` 6.41 M, `RasterFrame` 1.67 M, `DrawThings` 0.61 M), and 7.22 million with `--half` (round 6, §5.3). Adding the imps changed which views are near things, so the two halves of the baseline are not comparable across that change.
 
 ```
 python3 tools/gbmodel/cyclecheck.py            # and with --half
@@ -893,16 +905,16 @@ The map shows the current renderer. Each table gives the first survey (depth-fir
 
 | | median | p10 | p1 | worst |
 |---|---|---|---|---|
-| all poses (7936 → 7952) | 12.2 → 13.4 | 4.6 → 6.2 | 3.0 → 4.5 | 1.9 → 3.1 |
-| worst facing at each position | 5.0 → 6.5 | 3.2 → 4.7 | | |
+| all poses (7936 → 7960) | 12.2 → 13.9 | 4.6 → 6.4 | 3.0 → 4.7 | 1.9 → 3.2 |
+| worst facing at each position | 5.0 → 6.8 | 3.2 → 4.9 | | |
 | best facing at each position | 19.9 (capped) | | | |
 
 | Facing | E | NE | N | NW | W | SW | S | SE |
 |---|---|---|---|---|---|---|---|---|
-| median fps | 10.2 → 11.6 | 12.2 → 13.1 | 15.0 → 16.4 | 11.2 → 12.4 | 9.4 → 11.6 | 12.4 → 13.3 | 14.7 → 16.1 | 12.2 → 13.0 |
-| p10 fps | 4.4 → 6.3 | 4.9 → 6.9 | 6.5 → 7.4 | 4.5 → 5.8 | 3.9 → 5.6 | 4.2 → 5.8 | 6.1 → 7.3 | 4.7 → 6.0 |
+| median fps | 10.2 → 12.0 | 12.2 → 13.7 | 15.0 → 16.9 | 11.2 → 12.9 | 9.4 → 12.0 | 12.4 → 13.9 | 14.7 → 16.5 | 12.2 → 13.4 |
+| p10 fps | 4.4 → 6.5 | 4.9 → 7.2 | 6.5 → 7.7 | 4.5 → 6.0 | 3.9 → 5.8 | 4.2 → 6.0 | 6.1 → 7.4 | 4.7 → 6.2 |
 
-Round 5 (cheaper sprite drawing, `DrawThings` close up and run setup) leaves these figures within 0.1 fps: things are a small share of most poses. Its gain is in the things' own tail. Against an earlier survey of the same poses, `DrawThings` falls from 10.3 k to 8.9 k M-cycles on average and from 164 k to 110 k at worst.
+Round 6 (fewer round trips, §5.3) lifts the whole distribution by 3–5 %: median 13.4 → 13.9, p10 6.2 → 6.4, p1 4.5 → 4.7, the worst pose 3.1 → 3.2 fps. Round 5 (cheaper sprite drawing, `DrawThings` close up and run setup) leaves these figures within 0.1 fps: things are a small share of most poses. Its gain is in the things' own tail. Against an earlier survey of the same poses, `DrawThings` falls from 10.3 k to 8.9 k M-cycles on average and from 164 k to 110 k at worst.
 
 The four rounds help the heavy tail most: p1 rises by 50 % and the worst pose by 63 %, the median by 10 %. The best/worst facing ratio at a position falls from 3.6× to 2.7× (max 8.7× → 5.4×).
 
@@ -1147,9 +1159,9 @@ Closing the gap to the §5.2 targets now depends on the heavy-tail work: fog, dy
    * ~~Caching log|h| of the front floor and ceiling per cell visit.~~ Tried for the front floor (eager in `LoadSector`, and lazy on first use): `RenderView` got 0.1–0.2 % slower on 100 rcheck views (mean 131.6 k → 131.7 k M-cycles, output identical). The front-floor edge is rarely needed twice in one cell visit, so the cache only adds work; the ceiling would fare the same.
    * Reusing a range's setup for the next collinear piece on the same line would cover only 7.5 % of ranges (94 of 1 247 in near-bound views, 152 of 2 185 in random ones).
    * The rasteriser (30 k cycles a frame, 17 % of a median frame) already writes runs with `PUSH`.
-   * `GetVertex` and `VertexAngle` cost about 200 cycles per vertex, all table lookups.
+   * `GetVertex` and `VertexAngle` cost about 200 cycles per vertex, all table lookups. Round 6 (§5.3) took out about 70 cycles of moves between HRAM and the vertex cache.
    * Since monsters walk up to the player, sprites at 64–128 units are common. One zombie at 96 units costs 19 k cycles in `DrawThings` (`RenderView` 72 k): 99 runs at about 157 cycles each, of which about 100 are `ThRun`'s per-run setup (row lookups, clipping, the row writer's entry address) and the rest 10 cycles a row. Cutting that setup would save perhaps 5 % of a frame with monsters close.
-   * First cuts done: the `Mul6` table holds −6n so the writer's entry is an add, the run counter lives in D (clipping reads `rows[j1]` through HL), and the slot page sits in HRAM. That saves about 11 cycles a run: 19.1 k → 18.0 k at 96 units, 28.9 k → 27.2 k at 64 (−6 %), `DrawThings` −5.5 % on the `cyclecheck` views, bit-exact. Keeping the shade masks in B and C for a whole column needs more free registers; a per-colour entry table (about 16 cycles a run) needs 1 KiB that `SPRBANK` lacks.
+   * First cuts done: the `Mul6` table holds −6n so the writer's entry is an add, the run counter lives in D (clipping reads `rows[j1]` through HL), and the slot page sits in HRAM. That saves about 11 cycles a run: 19.1 k → 18.0 k at 96 units, 28.9 k → 27.2 k at 64 (−6 %), `DrawThings` −5.5 % on the `cyclecheck` views, bit-exact. Keeping the shade masks in B and C for a whole column needs more free registers; a per-colour entry table (about 16 cycles a run) needs 1 KiB that `SPRBANK` lacks. Round 6 (§5.3) stores a run's bytes as the slot-page offsets `ThRun` uses: 7 cycles a run, `DrawThings` −3.4 %.
    * ~~The one clear spike is `DrawThings` with a sprite close up: 140 of 7 952 poses spend over 60 k cycles on things, up to 164 k.~~ Done (§5.4, *Close up*): columns of a strip byte with the same texel column and window are drawn in one pass, and a run below the window ends the column. A zombie at 24–32 units costs 44–50 % less, the 12 worst poses 33 % less (126.6 k → 84.2 k mean), `DrawThings` −7.4 % on the `cyclecheck` views. Not done: sharing a run list across the strip boundary (the bytes differ, only the setup would be saved).
 4. **Timewarp for walking (experiment).** Deferred.
    * Vertical zoom about the horizon would change `SCY` at the scanlines where the source row steps (LYC interrupts). But the rasteriser runs with interrupts off while `SP` writes a strip, about 1.5 k cycles, which is 6–7 scanlines in double speed. So the `SCY` writes would land up to 7 lines late, and moving the zoom would make them jitter. The rasteriser would have to give way between strips first.
@@ -1158,7 +1170,7 @@ Closing the gap to the §5.2 targets now depends on the heavy-tail work: fog, dy
 5. ~~**Dynamic resolution.**~~ Done (§3.8): 40 columns as the governor's top level. The whole frame is 15–16 % cheaper. On the tour, frames of 8+ VBlanks fall from 3.1 % to 1.2 %. Interlaced columns and distance LOD were not tried.
 6. **Game:** (the weapon, shooting, monsters that wake, shoot back, walk, block and open doors, healing, nukage, the secrets count, sound effects, music, the moving floors, the imps, ammunition, armour, the shotgun, attack frames, dropped items, the imp's fireball and claw, exploding barrels and light effects are done, §5.4) CGB hues; procedural wall textures; a cycle-count regression check in CI (a local one exists: `cyclecheck.py`, §5.4). Known gaps: no fist, so a player with no bullets cannot fight (all 256 object tiles of both VRAM banks hold the pistol and the shotgun, so its frames would have to be streamed in when switching); fireballs go through monsters; drops are listed only in their own cell's chain (fireballs are relisted like movers, §5.4).
    * **E1M1's other specials.** ~~Two moving floors~~ Done (§5.4, *Moving floors*): the W1 fast floor (line 308) lowers the imp closet, sector 59, to −40, and the WR lift (line 195) moves sector 70 between 104 and −48, so sector 58 and the ledge (sector 62) can be reached. ~~Light effects~~ Done (§5.4, *Light effects*): a per-sector dim in RAM, +0.1 % cycles. The secrets counter is done (§5.4); with the lift, all 3 can be found.
-   * **Next, in order** (12 Dec 2026): fireballs that hit monsters (DOOM's infighting starts there); the fist, streaming its tiles in on a switch; drops listed across portals (they would need chain nodes of their own, as `wMovers` is full); then speed work with a survey.
+   * **Next, in order** (12 Dec 2026): fireballs that hit monsters (DOOM's infighting starts there); the fist, streaming its tiles in on a switch; drops listed across portals (they would need chain nodes of their own, as `wMovers` is full); ~~then speed work with a survey~~ (round 6 done, §5.3, §5.5; fireball hits, infighting, the fist, drops across portals and CI are in the sibling PRs); next, more speed rounds, and the CGB hues once chosen.
 7. ~~**`tcheck.py` with `GBMOVE=1` on random views.**~~ Fixed (§5.4, *Straddling a portal*): a mover met first in a chain was also clipped by the windows of the cells that still list it where it was placed.
 8. **Prune or merge cells.** Cells are cut from sector outlines (§5.7). What is left is real geometry, so pruning would have to drop cells that are actually seen. Low priority.
 9. **Low priority:** fair baselines for the optimisation log, and the view nudge at narrow corners (both in `optimization-log.md`).

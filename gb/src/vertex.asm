@@ -23,6 +23,9 @@ VertexAngle::
     ldh a, [hVY+1]
     sbc [hl]
     ld d, a                 ; DE = dy
+; in  BC = dx, DE = dy: as VertexAngle, and out also DE = theta, BC = log distance (0 if
+; degenerate)
+VertexAngleD::
     ld l, 0                 ; octant: bit0 dx<0, bit1 dy<0, bit2 |dy|>|dx|
     bit 7, b
     jr z, .dxpos

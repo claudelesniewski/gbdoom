@@ -102,11 +102,11 @@ DEF P_X0      EQU $A4
 DEF P_X1      EQU $A5
 DEF P_U0      EQU $A6
 DEF P_US      EQU $A8
-DEF P_CMAP    EQU $AA
 DEF P_FLIP    EQU $AE
 DEF P_MOV     EQU $AF           ; 1: a mover, projected from a chain (ThingsInCell skips it in lists)
 DEF P_ROWS    EQU $B0
 DEF P_BLK     EQU $F2           ; per sprite colour: its row writer (RowEnd of its colour)
+    ASSERT RUN_J == P_ROWS && RUN_C == P_BLK    ; the runs' offsets (mkthings.py)
 
 SECTION "things", ROM0
 
@@ -154,52 +154,6 @@ ThingsInit::
     jr nz, .c
     ld [wItems], a
     ld [wDrops], a
-    ret
-
-; Mark every thing as not projected yet, or not visible if it was picked up. Called by
-; RenderView.
-ThingsBegin:
-    ld hl, wThSlot
-    ld de, wThGone
-    ld b, NTHINGS
-.c: ld a, [de]
-    inc e
-    add $FE                     ; 0 -> $FE, 1 -> $FF
-    ld [hl+], a
-    dec b
-    jr nz, .c
-    xor a
-    ld [wNVis], a
-    ld a, [wDrops]              ; dropped items: $FD, drawn from the chains as movers are
-    and a
-    jr z, .nodrop
-    ld hl, wThSlot + FIRSTDROP
-    ld b, NTHINGS - FIRSTDROP
-.d: ld a, [hl]
-    cp $FE
-    jr nz, .dn
-    dec [hl]
-.dn:
-    inc l
-    dec b
-    jr nz, .d
-.nodrop:
-    ld a, [wNMov]               ; movers: $FD, skipped in the ROM lists
-    and a
-    ret z
-    ld b, a
-    ld de, wMovers
-.m: ld a, [de]
-    inc e
-    ld l, a
-    ld h, HIGH(wThSlot)
-    ld a, [hl]
-    inc a
-    jr z, .mg                   ; gone (a spent fireball): not drawn
-    ld [hl], $FD
-.mg:
-    dec b
-    jr nz, .m
     ret
 
 ; A = cell being entered, with window [hXL, hXR) in wClip. Keeps DE. Maps SPRBANK and others.
@@ -908,9 +862,10 @@ ProjectThing:
 .row:                           ; rows[j] = clamp(Y >> 8, 0, 255), Y += K2
     ld a, c
     and a
-    jr nz, .clamp
-    ld a, h
-.rs:
+    jr z, .fast
+    rla                         ; negative: 0, else 255
+    sbc a
+    cpl
     ld [de], a
     inc e
     ldh a, [hYC]
@@ -920,18 +875,28 @@ ProjectThing:
     adc h
     ld h, a
     jr nc, .nc
+.inc:
     inc c
 .nc:
     dec b
     jr nz, .row
     jr .rowsdone
-.clamp:
-    rla                         ; negative: 0, else 255
-    sbc a
-    cpl
-    jr .rs
+.fast:                          ; C = 0 until Y carries
+    ld a, h
+    ld [de], a
+    inc e
+    ldh a, [hYC]
+    add l
+    ld l, a
+    ldh a, [hYF]
+    adc h
+    ld h, a
+    jr c, .inc
+    dec b
+    jr nz, .fast
 .rowsdone:
-    ; colours: the shade a wall would have here, scaled onto the sprite's 4 colours
+    ; colours: the shade a wall would have here, scaled onto the sprite's 4 colours, as
+    ; the row writers of those colours (BlkTab)
     ld a, [wTLz]
     rla
     ld a, [wTLz + 1]
@@ -945,42 +910,18 @@ ProjectThing:
     ld a, [hl]
     add a
     add a
+    add a
+    add LOW(BlkTab)
     ld l, a
-    ld h, 0
-    ld de, CMapTab
-    add hl, de
+    ld h, HIGH(BlkTab)
     ld a, [wTPg]
     ld d, a
-    ld e, P_CMAP
-    REPT 4
+    ld e, P_BLK
+    REPT 8
     ld a, [hl+]
     ld [de], a
     inc e
     ENDR
-    ld e, P_CMAP                ; block ends: [P_BLK + 2c] = BlkEnd[cmap[c]]
-    ld c, P_BLK
-.cm:
-    ld a, [de]
-    inc e
-    push de
-    add a
-    add LOW(BlkEnd)
-    ld l, a
-    ld a, 0
-    adc HIGH(BlkEnd)
-    ld h, a
-    ld e, c
-    ld a, [hl+]
-    ld [de], a
-    inc e
-    ld a, [hl]
-    ld [de], a
-    inc e
-    ld c, e
-    pop de
-    ld a, e
-    cp P_CMAP + 4
-    jr nz, .cm
     ld a, [wTPg]
     sub HIGH(wThSlot) + 1
     ret
@@ -994,12 +935,6 @@ ProjectThing:
 
 RotTab:                         ; rotation 1-8 -> sprite offset (6-8 mirrored)
     db 0, 1, 2, 3, 4, 3, 2, 1
-CMapTab:                        ; [smax * 4 + c] = (c * smax + 3) / 6
-FOR S, 7
-FOR C, 4
-    db (C * S + 3) / 6
-ENDR
-ENDR
 
 ; Draw the visible things back to front into the strip buffer at page hStripHi
 ; (its WRAM bank mapped). Maps SPRBANK.
@@ -1191,17 +1126,13 @@ ThCol:
     cp 2                        ; byte may show the same runs
     call c, MergeCols
     pop hl
-ThRun:                         ; HL = run: first texel row, end texel row, colour
-    ld a, [hl+]
-    add P_ROWS
+ThRun:                         ; HL = run: P_ROWS + first texel row, P_ROWS + end texel
+    ld a, [hl+]                 ; row, P_BLK + 2 * colour (mkthings.py)
     ld e, a
     ld a, [hl+]
-    add P_ROWS
     ld c, a
     ld a, [hl+]
     push hl
-    add a
-    add P_BLK
     ld b, a
     ldh a, [hShadeF]            ; slot page
     ld h, a
@@ -1286,8 +1217,14 @@ FOR N, NROWS + 1
     dw (-6 * N) & $FFFF
 ENDR
 
-BlkEnd:
-    dw RowEnd0, RowEnd1, RowEnd2, RowEnd3
+SECTION "blktab", ROMX[$6000], BANK[SHADEBANK]    ; after ShadeTab
+    ASSERT SIZEOF("shadetab") <= $2000
+BlkTab:                         ; [8 smax + 2c] = the row writer of colour (c * smax + 3) / 6
+FOR S, 7
+FOR C, 4
+    dw RowEnd0 + (C * S + 3) / 6 * (RowEnd1 - RowEnd0)
+ENDR
+ENDR
 
 SECTION "sprites", ROMX[$4000], BANK[SPRBANK]
     INCBIN "things.bin"
@@ -1334,6 +1271,7 @@ RowEnd2:
     ROWBLK 3
 RowEnd3:
     jp ThRowDone
+    ASSERT RowEnd2 - RowEnd1 == RowEnd1 - RowEnd0 && RowEnd3 - RowEnd2 == RowEnd1 - RowEnd0
 
 ; C = column x of a magnified sprite (D, the runs, and HL's push are kept). The next
 ; columns of the same strip byte that sample the same texel column through the same clip
