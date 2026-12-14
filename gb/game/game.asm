@@ -168,6 +168,7 @@ DEF wWNext    EQU $B0B6         ; the weapon to raise
 DEF wWReq     EQU $B0B7         ; a switch asked for (Select 1, the shotgun picked up 2)
 DEF wPel      EQU $B0B8         ; Hitscan: pellets left
 DEF wHitW     EQU $B0B9         ; ... columns wide
+DEF wDropN    EQU $B0BA         ; Drop: the last spare thing slot used
 DEF wStill    EQU $B080         ; 1 at rest: the fog steps out each frame (RestCheck)
 DEF wSame     EQU $B081         ; 1 if this frame's render pose is the last one rendered
 DEF wFogMv    EQU $B082         ; the governor's fog level when the player came to rest
@@ -349,6 +350,7 @@ Start:
     ld [wWLo], a
     ld [wWSw], a
     ld [wWReq], a
+    ld [wDropN], a
     xor a
     ld [wTimeT], a
     ld [wTimeS], a

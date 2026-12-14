@@ -46,6 +46,9 @@ DEF wMovers   EQU $B1C7         ; from their cell's chain, not the ROM lists (32
 DEF NMOVMAX   EQU 32
 DEF wTCell    EQU $B1E7         ; ThingsInCell: the cell
 DEF wPicked   EQU $B1E8         ; Pickups: sprite + 1 of a thing picked up, else 0
+DEF wDrops    EQU $B1EC         ; nonzero once an item was dropped (things FIRSTDROP and up)
+DEF wPickE    EQU $B1ED         ; Pickups: T_EXTRA of the thing being tested (1: dropped)
+DEF wPickHalf EQU $B1EE         ; ... of the thing picked up (the game halves a dropped one's ammo)
 DEF wPickS    EQU $B1EA
 DEF wMovAcc   EQU $DA00         ; (THBANK) per thing: bit 7 a mover; ticks of walking owed
 DEF NVIS      EQU 14
@@ -149,6 +152,7 @@ ThingsInit::
     dec b
     jr nz, .c
     ld [wItems], a
+    ld [wDrops], a
     ret
 
 ; Mark every thing as not projected yet, or not visible if it was picked up. Called by
@@ -165,6 +169,20 @@ ThingsBegin:
     jr nz, .c
     xor a
     ld [wNVis], a
+    ld a, [wDrops]              ; dropped items: $FD, drawn from the chains as movers are
+    and a
+    jr z, .nodrop
+    ld hl, wThSlot + FIRSTDROP
+    ld b, NTHINGS - FIRSTDROP
+.d: ld a, [hl]
+    cp $FE
+    jr nz, .dn
+    dec [hl]
+.dn:
+    inc l
+    dec b
+    jr nz, .d
+.nodrop:
     ld a, [wNMov]               ; movers: $FD, skipped in the ROM lists
     and a
     ret z
@@ -228,8 +246,10 @@ ThingsInCell:
     ld [wTCnt], a
     jr nz, .next
 .done:
+    ld a, [wDrops]
+    ld b, a
     ld a, [wNMov]
-    and a
+    or b
     jr nz, .movers
     pop de
     ret
@@ -1378,18 +1398,49 @@ Pickups::
     ld h, [hl]
     ld l, a
     or h
-    ret z
+    jr z, .chain
     ld a, [hl+]
     ld c, a
 .next:
     ld a, [hl+]
     push hl
     push bc
+    call .one
+    pop bc
+    pop hl
+    dec c
+    jr nz, .next
+.chain:                         ; then the cell's chain of movers: dropped items
+    ld a, THBANK
+    ldh [rSVBK], a
+    ldh a, [hCell]
+    ld l, a
+    ld h, HIGH(wMovHead)
+.link:
+    ld a, [hl]                  ; the next node, $FF: the end
+    cp $FF
+    jr z, .end
+    ld l, a
+    ld h, HIGH(wMovNext)
+    cp $80
+    jr nc, .link                ; a node of a mover listed from another cell
+    push hl
+    call .one
+    pop hl
+    ld a, THBANK
+    ldh [rSVBK], a
+    jr .link
+.end:
+    ld a, 1
+    ldh [rSVBK], a
+    ret
+
+.one:                           ; thing A: picked up if near and wanted
     ld e, a
     ld d, HIGH(wThGone)
     ld a, [de]
     and a
-    jr nz, .skip
+    ret nz
     ld l, e
     ld h, 0
     add hl, hl
@@ -1405,7 +1456,7 @@ Pickups::
     ld a, [hl+]
     ld b, a
     call .near
-    jr nc, .skip
+    ret nc
     ld a, [hl+]
     ld c, a
     ld a, [hl+]
@@ -1414,36 +1465,37 @@ Pickups::
     ld hl, PICK_Y
     call .near2
     pop hl
-    jr nc, .skip
+    ret nc
     inc l
     inc l
     ld a, [hl]                  ; sprite -> kind
     ld [wPickS], a
+    ld a, l
+    add 11 - 6                  ; T_EXTRA
+    ld l, a
+    ld a, [hl]
+    ld [wPickE], a
+    ld a, [wPickS]
     SPRHL 7
     ld a, [hl]
     bit 0, a
-    jr z, .skip
+    ret z
     ld b, a
 IF DEF(PICKLEN)
     call .want
-    jr nc, .skip
+    ret nc
 ENDC
     ld a, 1
     ld [de], a                  ; gone
+    ld a, [wPickE]
+    ld [wPickHalf], a
     ld a, [wPickS]              ; for the game: the sprite + 1
     inc a
     ld [wPicked], a
     bit 1, b
-    jr z, .skip
+    ret z
     ld hl, wItems
     inc [hl]
-.skip:
-    pop bc
-    pop hl
-    dec c
-    jr nz, .next
-    ld a, 1
-    ldh [rSVBK], a
     ret
 .near:                          ; BC = coordinate; carry if |BC - [PICK_X]| <= 31. Keeps HL, DE.
     push hl
