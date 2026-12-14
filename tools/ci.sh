@@ -2,8 +2,10 @@
 # Build everything from wad/DOOM1.WAD on a fresh clone, then check the renderer: tcheck
 # compares the ROM's frames with the model pixel for pixel (walls, floors and things, also
 # with moved things and drops), relistcheck the game's Relist with mover_cells, and
-# cyclecheck the M-cycles of 50 fixed views with docs/data/cycles-baseline*.csv. Fails on
-# any differing view or a cycle regression. About a minute. Run from the repository root.
+# cyclecheck the M-cycles of 50 fixed views with docs/data/cycles-baseline*.csv, and the game
+# tests (tools/gbgame/*test.py, in PyBoy) play out combat, pickups, the lift and the lights.
+# Fails on any differing view, a cycle regression or a failed game test. About 2 minutes.
+# Run from the repository root.
 set -e
 python3 tools/mapcomp/build.py wad/DOOM1.WAD E1M1 build/maps > /dev/null
 sh tools/gbgame/build.sh > /dev/null
@@ -23,3 +25,15 @@ same env GBMOVE=1 GBDROP=1 python3 tools/gbmodel/tcheck.py $R x 100 near
 same python3 tools/gbgame/relistcheck.py build/game.gbc build/game.sym build/map/col.bin build/maps/E1M1.cells 200
 python3 tools/gbmodel/cyclecheck.py
 python3 tools/gbmodel/cyclecheck.py --half
+
+game() {                        # run a game test; fail unless it ends with "ALL PASS"
+    out=$("$@" 2>&1)
+    echo "$out" | grep -q "^ALL PASS" || { echo "$out"; echo "FAIL: $*"; exit 1; }
+    echo "ALL PASS: $(basename "$2")"
+}
+G="build/game.gbc build/game.sym build/maps/E1M1.cells"
+for t in ammo barrel drop fire fist imp infight shotgun; do
+    game python3 tools/gbgame/${t}test.py $G build/map/things.inc
+done
+game python3 tools/gbgame/lifttest.py $G
+game python3 tools/gbgame/lighttest.py build/game.gbc build/game.sym build/tables build/maps/E1M1.cells
