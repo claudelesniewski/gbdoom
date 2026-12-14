@@ -1195,7 +1195,22 @@ Closing the gap to the §5.2 targets now depends on the heavy-tail work: fog, dy
 6. ~~**Fog backdrop.**~~ Done (§3.7): a fogged portal shows a flat wall in the far room's colours, not black.
 7. ~~**Turning jump-back.**~~ Done (§3.6): the timewarp shift had the wrong scale for the centre of the view.
 
-**Open, in priority order** (re-prioritised 12 Dec 2026):
+**Open, in priority order** (re-prioritised 14 Dec 2026, after the whole stack was merged):
+
+Where things stand: E1M1 is playable from start to exit with the pistol, shotgun and fist, every E1M1 monster type, infighting, barrels, doors, both moving floors, light effects, secrets, sound and music. Over the survey's 7 960 poses, the median is 14.3 fps, p10 6.7, p1 4.9, the worst pose 3.4 (§5.5). Rounds 11–18 (small `RenderView` cuts) moved the median by only 0.15 fps in total, so they are done. On the autopilot's run (`LOOPPROF=1 autoplay.py`), a main-loop pass costs 145 k M-cycles: `RenderView` 72 k, the rasteriser 28 k, `DrawThings` 7.6 k, and game logic about 37 k (`UpdatePlayer` 11.7 k, `ThingThink` 9.4 k, `MoveSome` 8.1 k, the rest 7.4 k).
+
+1. **Turn the CI checks on.** `.github/workflows/check.yml` skips the build and every check until the repository secret `DOOM1_WAD_URL` is set. A few minutes, for the repository's owner.
+2. **Game logic: 37 k a pass, about 2.4 times the 15 k the survey charges.** It is now the largest lever outside the renderer: halving it gives about 12 % more fps in play. First, charge the measured cost in the survey, so its figures match play. Then, in order: run `ThingThink` and `MoveSome` for half the monsters each pass (DOOM thinks at 35 Hz; we render at about 14), skip collision for monsters far from the player and out of sight, and profile `UpdatePlayer` line by line.
+3. **Keep vertex angles while turning.** `VertexAngle` depends only on the player's position, not the view angle. While the player only turns, which is common, each vertex's θ and log distance could stay from the last frame: `VertexAngleD` and `GetVertex` are about 10 % of `RenderView`. Needs a cache keyed by position, cleared on any move, and a check that the timewarp shift still lines up.
+4. **A change of method for range setup.** `DoPiece` (23 %) and `MakeEdge` (10 %) lead `RenderView`, and the small cuts are used up (above). Ideas to measure first, in the model: reuse a piece's range setup across frames while turning (with 3), and cut range setup for pieces narrower than 2 columns to a flat fill.
+5. **CGB hues** (Phase 7): a palette per material and floor shade bands, once the hues are chosen. Costs nothing per frame; the attribute map is written once per cell layout.
+6. **Procedural wall textures:** stripes and panels from the wall u coordinate (§6, Phase 7). Measure the cost per column in the model first.
+7. **Check on real hardware.** Everything so far is measured in PyBoy. Run the ROM on a real GBC (flash cart), or at least in a cycle-accurate emulator (SameBoy), to confirm HDMA and GDMA timing, the LYC interrupts and the frame pacing.
+8. **Timewarp for walking** (experiment, deferred; notes in the earlier list below).
+9. **Low priority:** prune or merge cells (§5.7); fair baselines for the optimisation log and the view nudge at narrow corners (`optimization-log.md`).
+
+**Earlier list** (12 Dec 2026), kept for its measurements:
+
 
 1. ~~**Fog budget before rendering.**~~ Done (§5.3, *The fog budget table*): frames of 8+ VBlanks on the tour fall from 6.2 % to 3.1 %, and fog changes from 1.57 to 1.29 a second. What is left is mostly views where even the closest fog does not help.
 2. ~~**Near/far split.**~~ Measured and set aside. The idea: re-render only the near cells every frame, and reuse the far part from an older full render by reprojecting its per-column span lists.
