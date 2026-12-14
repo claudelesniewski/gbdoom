@@ -23,7 +23,8 @@ DEF wNMov     EQU $B1C6         ; movers: things that have left their place. The
 DEF wMovers   EQU $B1C7         ; from their cell's chain, not the ROM lists (32 at most)
 DEF NMOVMAX   EQU 32
 DEF wTCell    EQU $B1E7         ; ThingsInCell: the cell
-DEF wPicked   EQU $B1E8         ; Pickups: set when something is picked up
+DEF wPicked   EQU $B1E8         ; Pickups: sprite + 1 of a thing picked up, else 0
+DEF wPickS    EQU $B1EA
 DEF wMovAcc   EQU $DA00         ; (THBANK) per thing: bit 7 a mover; ticks of walking owed
 DEF NVIS      EQU 14
 DEF LZMIN     EQU 4 * 2048      ; nearer than 16 units: not drawn
@@ -218,6 +219,7 @@ Pickups::
     inc l
     inc l
     ld a, [hl]                  ; sprite -> kind
+    ld [wPickS], a
     add a
     add a
     add a
@@ -230,7 +232,9 @@ Pickups::
     ld b, a
     ld a, 1
     ld [de], a                  ; gone
-    ld [wPicked], a             ; (for the game's sound)
+    ld a, [wPickS]              ; for the game: the sprite + 1
+    inc a
+    ld [wPicked], a
     bit 1, b
     jr z, .skip
     ld hl, wItems

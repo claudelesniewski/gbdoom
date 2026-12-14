@@ -162,3 +162,34 @@ Damage:
 
 DmgTab:
     db 5, 10, 15, 10
+
+; Pickups took sprite wPicked - 1: health bonus +1% up to 200%, stimpack +10% and medikit +25%
+; up to 100%.
+PickEffect:
+    ld a, [wPicked]
+    dec a
+    ld b, a
+    xor a
+    ld [wPicked], a
+    ld a, b
+    ld bc, (1 << 8) | 200
+    cp SPR_BON1
+    jr z, .heal
+    ld bc, (10 << 8) | 100
+    cp SPR_STIM
+    jr z, .heal
+    ld b, 25
+    cp SPR_MEDI
+    ret nz
+.heal:                          ; B = points, C = most
+    ld a, [wHealth]
+    cp c
+    ret nc
+    add b
+    cp c
+    jr c, .h
+    ld a, c
+.h: ld [wHealth], a
+    ld a, 1
+    ld [wThChg], a
+    ret
