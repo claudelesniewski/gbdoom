@@ -131,12 +131,14 @@ footer a,.lede a{color:var(--ink)}
         <li><kbd>C</kbd> timewarp on or off (Select): compare turning</li>
         <li><kbd>V</kbd> fog on or off (Start): when frames get slow, far rooms are drawn as a flat backdrop in their own colours</li>
         <li><kbd>D</kbd> dither blend on or off: off shows the crisp pixels, with the checker pattern that makes the in-between shades</li>
-        <li>Monsters wake when they see you or hear a shot nearby, turn to face you and fire; the screen flashes red when you are hit. At 0% health the level starts again. Shoot them first: a zombieman takes 2 or 3 bullets, a shotgun guy 3 or 4</li>
+        <li><kbd>M</kbd> sound on or off (it starts with your first key press)</li>
+        <li>Monsters wake when they see you or hear a shot nearby, walk toward you and fire; they block your way; the screen flashes red when you are hit. At 0% health the level starts again. Shoot them first: a zombieman takes 2 or 3 bullets, a shotgun guy 3 or 4</li>
         <li>Doors open when you walk into them. The exit switch is in the far south-east, past three doors; touch it to finish. Health and armour bonuses count towards the items tally</li>
       </ul>
       <div class="row">
         <button class="btn" id="pause">Pause</button>
         <button class="btn" id="blend" aria-pressed="true">Blend dither: on</button>
+        <button class="btn" id="sound" aria-pressed="true">Sound: on</button>
         <button class="btn" id="reset">Restart</button>
       </div>
       <p class="msg" id="msg">Loading the emulator…</p>
@@ -145,7 +147,7 @@ footer a,.lede a{color:var(--ink)}
 </main>
 <header class="band intro">
   <h1>E1M1, rendered live on a Game Boy Color</h1>
-  <p class="lede">An untextured Doom renderer written in SM83 assembly. Every frame is computed by the handheld's 8&nbsp;MHz CPU, running here in a WebAssembly emulator. Items, decorations and the (still frozen) zombies are drawn as sprites, clipped against the walls. Walk over items to pick them up, walk into doors to open them, and find the exit switch to finish the level. Turning responds 60 times a second: between rendered frames the last one slides sideways, a trick called timewarp.</p>
+  <p class="lede">An untextured Doom renderer written in SM83 assembly. Every frame is computed by the handheld's 8&nbsp;MHz CPU, running here in a WebAssembly emulator. Items, decorations and the zombies are drawn as sprites, clipped against the walls. Walk over items to pick them up, walk into doors to open them, and find the exit switch to finish the level. Turning responds 60 times a second: between rendered frames the last one slides sideways, a trick called timewarp.</p>
 </header>
 <section class="band how">
   <h2>What the handheld is doing each frame</h2>
@@ -332,11 +334,39 @@ function frame(now) {
     if (prevL >= 0 && ((l ^ prevL) & 8)) flips.push(emuFrames);
     prevL = l;
   }
-  if (emuFrames % 600 === 0 && ex.clearAudioBuffer) ex.clearAudioBuffer();
+  playAudio();
   if (n) draw();
   if (now - statT > 250) { stats(now); statT = now; }
   if (n) guide();
 }
+// sound: the emulator writes 44.1 kHz stereo bytes (value + 1) into its audio buffer
+let actx = null, soundOn = true, playT = 0;
+function startAudio() {
+  if (actx || !soundOn) { if (actx && actx.state === 'suspended') actx.resume(); return; }
+  try { actx = new (window.AudioContext || window.webkitAudioContext)(); } catch (e) { actx = null; }
+}
+function playAudio() {
+  const n = ex.getNumberOfSamplesInAudioBuffer();
+  if (!n) return;
+  const loc = ex.AUDIO_BUFFER_LOCATION.valueOf();
+  if (actx && soundOn && actx.state === 'running') {
+    const b = getMem().subarray(loc, loc + 2 * n);
+    const buf = actx.createBuffer(2, n, 44100), L = buf.getChannelData(0), R = buf.getChannelData(1);
+    for (let i = 0; i < n; i++) { L[i] = (b[2 * i] - 1) / 127 - 1; R[i] = (b[2 * i + 1] - 1) / 127 - 1; }
+    const now = actx.currentTime;
+    if (playT < now + 0.02 || playT > now + 0.3) playT = now + 0.05;   // start, or resync after a stall
+    const src = actx.createBufferSource(); src.buffer = buf; src.connect(actx.destination); src.start(playT);
+    playT += n / 44100;
+  }
+  ex.clearAudioBuffer();
+}
+function setSound(on) {
+  soundOn = on; $('sound').textContent = 'Sound: ' + (on ? 'on' : 'off'); $('sound').setAttribute('aria-pressed', on);
+  if (on) startAudio(); else if (actx) actx.suspend();
+}
+addEventListener('keydown', startAudio); addEventListener('pointerdown', startAudio);
+window.soundState = () => ({ state: actx && actx.state, ahead: actx ? playT - actx.currentTime : 0, on: soundOn });
+addEventListener('keydown', e => { if (e.code === 'KeyM' && !e.repeat && !e.ctrlKey && !e.metaKey && !e.altKey) setSound(!soundOn); });
 // input
 const KEYMAP = {ArrowUp: 'up', ArrowDown: 'down', ArrowLeft: 'left', ArrowRight: 'right', KeyZ: 'a', KeyX: 'b', KeyC: 'select', KeyV: 'start', KeyW: 'up', KeyS: 'down'};
 addEventListener('keydown', e => { const k = KEYMAP[e.code]; if (!k) return; e.preventDefault(); keys[k] = 1; pushKeys(); });
@@ -354,6 +384,7 @@ for (const b of document.querySelectorAll('[data-k]')) {
   b.addEventListener('contextmenu', e => e.preventDefault());
 }
 $('blend').addEventListener('click', () => setBlend(!blend));
+$('sound').addEventListener('click', () => setSound(!soundOn));
 $('pause').addEventListener('click', () => {
   paused = !paused;
   $('pause').textContent = paused ? 'Resume' : 'Pause';

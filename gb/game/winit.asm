@@ -2,6 +2,12 @@
 
 ; Startup, with the LCD off and VRAM bank 0 and ASSETBANK mapped: tiles, palettes, HRAM routine.
 WeaponInit:
+    ld a, $80                   ; sound on (combat.asm, Sfx): full volume, both sides
+    ldh [$FF26], a
+    ld a, $77
+    ldh [$FF24], a
+    ld a, $FF
+    ldh [$FF25], a
     ld hl, WeaponTiles
     ld de, $8000
     ld bc, WeaponTilesEnd - WeaponTiles
