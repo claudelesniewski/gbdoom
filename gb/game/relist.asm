@@ -35,6 +35,9 @@ Relist:
 ; A = the id of a dropped item (THBANK mapped): as Relist, with the nodes $E0 + d + 10 k.
 DropRelist:
     ld b, a
+    xor a                       ; (no relist box test for drops)
+    ld [wRlIn], a
+    ld a, b
     add DROPNODE - FIRSTDROP
     ld c, a
     ld a, FIRSTMISS - FIRSTDROP
@@ -71,6 +74,9 @@ RelistNodes:
     ld c, a
     dec d
     jr nz, .un
+    ld a, [wRlIn]               ; inside its relist box (CallRelist): no other cell
+    and a
+    ret nz
     ld a, [wRlI]                ; its position and cell
     call ThingRec
     ld de, wNX

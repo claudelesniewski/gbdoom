@@ -658,12 +658,71 @@ AddMover:
     pop af
     ; fall through
 
-; A = mover index (THBANK mapped): Relist, in COLBANK (relist.asm).
+; A = mover index (THBANK mapped): Relist, in COLBANK (relist.asm). A mover inside its cell's
+; relist box (mkmap.py, relbox.bin) reaches no other cell: Relist only unlinks it (wRlIn).
+DEF wRlIn   EQU $DC80           ; (THBANK) nonzero: Relist's mover is inside its relist box
 CallRelist:
+    push af
+    add LOW(wMovers)
+    ld l, a
+    ld h, HIGH(wMovers)
+    ld a, [hl]
+    call ThingRec
+    ld a, [hl+]                 ; BC = x, DE = y
+    ld c, a
+    ld a, [hl+]
     ld b, a
+    ld a, [hl+]
+    ld e, a
+    ld a, [hl]
+    ld d, a
+    ld a, l
+    and $F0
+    or T_CELL
+    ld l, a
+    ld l, [hl]
+    ld a, BOXBANK
+    ld [rROMB0], a
+    ld h, HIGH(RelBox)          ; as TryAt's box test
+    ld a, c
+    sub [hl]
+    inc h
+    ld a, b
+    sbc [hl]
+    add a
+    jr c, .out
+    inc h
+    ld a, e
+    sub [hl]
+    inc h
+    ld a, d
+    sbc [hl]
+    add a
+    jr c, .out
+    inc h
+    ld a, [hl]
+    sub c
+    inc h
+    ld a, [hl]
+    sbc b
+    add a
+    jr c, .out
+    inc h
+    ld a, [hl]
+    sub e
+    inc h
+    ld a, [hl]
+    sbc d
+    add a
+    ld a, 1
+    jr nc, .set
+.out:
+    xor a
+.set:
+    ld [wRlIn], a
     ld a, COLBANK
     ld [rROMB0], a
-    ld a, b
+    pop af
     jp Relist
 
 ; A = mover index (THBANK mapped), from ASSETBANK code: Relist, then back to ASSETBANK.

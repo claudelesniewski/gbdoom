@@ -2138,6 +2138,9 @@ SECTION "collision", ROMX[$4000], BANK[COLBANK]
 SECTION "clear boxes", ROMX[$4000], BANK[BOXBANK]
 BoxTab:                         ; x0, y0, x1, y1 by cell: low bytes, then high bytes (mkmap.py)
     INCBIN "boxes.bin"
+RelBox:                         ; the same, the relist boxes (CallRelist, combat.asm)
+    INCBIN "relbox.bin"
+    ASSERT LOW(RelBox) == 0
 SECTION "collision code", ROMX[$7600], BANK[COLBANK]
 INCLUDE "relist.asm"
 INCLUDE "collide.asm"
