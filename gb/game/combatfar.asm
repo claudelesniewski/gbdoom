@@ -339,6 +339,7 @@ Drop:
     ld l, c
     ld [hl], a
     call Link                   ; C = node, E = cell
+    call DropList
     ld a, 1
     ld [wThChg], a
     ret
@@ -348,6 +349,24 @@ Drop:
 
 DmgTab:
     db 5, 10, 15, 10
+
+; The item C just dropped (THBANK mapped) is also listed in the chains of the other cells its
+; sprite reaches (DropRelist, relist.asm). Keeps wNX, wNY and wNCell.
+DropList:
+    ld hl, wNX
+    ld b, 5
+.sv:ld a, [hl+]
+    push af
+    dec b
+    jr nz, .sv
+    call DropRelistAsset
+    ld hl, wNCell
+    ld b, 5
+.rs:pop af
+    ld [hl-], a
+    dec b
+    jr nz, .rs
+    ret
 
 ; From Combat each frame: something picked up (Pickups): its sound and effect; then the floor.
 CombatFar:
@@ -484,6 +503,8 @@ DEF FLYZ    EQU 32              ; above the imp's floor
 DEF BALLR   EQU 22              ; hits the player this close (his radius 16 + the ball's 6)
 DEF FLYT    EQU 4               ; ticks per flight frame
 DEF BOOMT   EQU 5               ; ticks per bursting frame
+DEF wFlyOwn EQU $B099           ; per fireball slot: the id of the imp that threw it
+DEF BALLHIT EQU 26              ; a fireball hits a thing this near (6 + 20, on the larger axis)
 DEF wFlyP   EQU $B0BB           ; the player's x, y (for Cheb)
 DEF wFlyZf  EQU $B0A0           ; per fireball slot: the fraction of its height (8.8)
 
@@ -510,6 +531,16 @@ ImpAttack:
     jr c, .f
     ret                         ; all in flight
 .free:
+    push hl
+    call ThingId                ; the thrower, spared by its fireball (BallThing)
+    ld b, a
+    ld a, c
+    sub FIRSTMISS
+    add LOW(wFlyOwn)
+    ld l, a
+    ld h, HIGH(wFlyOwn)
+    ld [hl], b
+    pop hl
     ld [hl], TS_FLY
     inc l
     ld [hl], FLYT               ; T_TIMER
@@ -808,6 +839,70 @@ Fly:
     scf
     ret
 
+; Carry if a live monster or barrel other than the thrower is within BALLHIT of (wNX, wNY),
+; DOOM's fireball and thing radii added (6 + 20). It takes (rand % 8 + 1) * 3 (DamageN),
+; unless it is of the thrower's kind: as in DOOM, an imp's fireball spares imps. No
+; infighting: a monster hit still goes for the player. Keeps THBANK mapped.
+BallThing:
+    call ThingId
+    sub FIRSTMISS
+    add LOW(wFlyOwn)
+    ld l, a
+    ld h, HIGH(wFlyOwn)
+    ld b, [hl]
+    ld c, 0
+.t: ld a, c
+    cp b
+    jr z, .next                 ; the thrower
+    call ThingRec
+    ld a, l
+    or T_HP
+    ld l, a
+    ld a, [hl]
+    and a
+    jr z, .next                 ; not a monster or barrel, or dead
+    ld a, l
+    and $F0
+    ld l, a
+    ld de, wNX
+    call Far16
+    cp BALLHIT
+    jr c, .hit
+.next:
+    inc c
+    ld a, c
+    cp FIRSTMISS
+    jr c, .t
+    and a
+    ret
+.hit:
+    ld a, c
+    call ThingRec
+    ld a, l
+    or T_OWN
+    ld l, a
+    ld e, [hl]                  ; its kind
+    ld a, b
+    call ThingRec
+    ld a, l
+    or T_OWN
+    ld l, a
+    ld a, [hl]
+    cp e
+    jr z, .spare
+    call ImpDamage
+    push bc
+    ld b, e
+    ld a, c
+    call DamageN
+    ld a, THBANK
+    ldh [rSVBK], a
+    pop bc
+    call Provoke
+.spare:
+    scf
+    ret
+
 ; The fireball at wTB (THBANK mapped) flies FLYSTEP units. Carry: it burst (TS_BOOM), on
 ; a wall or the player.
 FlyStep:
@@ -853,6 +948,8 @@ FlyStep:
     call Cheb
     cp BALLR
     jp c, .hit
+    call BallThing              ; a monster or barrel in the way: it bursts where it is
+    jp c, Burst
     FLD 0
     ld a, [wNX]
     ld [hl+], a
@@ -1089,3 +1186,168 @@ Far16:
 .big:
     ld a, 255
     ret
+
+; Fire at the player, or at wTgtOn: zombiemen 1 bullet, shotgun guys 3 pellets (the ones with pain chance
+; 170), each 3-15 points; imps claw or throw a fireball (ImpAttack, combatfar.asm: Think's
+; CellLight has mapped ASSETBANK). DOOM spreads a monster's bullets by up to 22.5 degrees,
+; so the chance of a hit about halves each time the distance doubles (HitTab).
+AttackFar:
+    ld a, SFX_MSHOT
+    call Sfx
+    FLD T_LIGHT                 ; DOOM's firing frames are full bright
+    ld [hl], 31
+    FLD T_EXTRA                 ; ... and face the player: one sprite, extra + 2
+    ld a, [hl]
+    add 2
+    ld b, a
+    FLD T_SPR
+    ld [hl], b
+    FLD T_STATE
+    ld [hl], TS_FIRE
+    inc l
+    ld [hl], FIRET
+    FLD T_OWN
+    ld a, [hl]
+    cp SPR_TROO
+    jp z, ImpAttack
+    ldh a, [hVLdist + 1]        ; log2(d) * 8: index (L - 40) / 4, 0..12
+    sub 40
+    jr nc, .p
+    xor a
+.p: srl a
+    srl a
+    cp 12
+    jr c, .q
+    ld a, 12
+.q: add LOW(HitTab)
+    ld l, a
+    ld a, 0
+    adc HIGH(HitTab)
+    ld h, a
+    ld a, [hl]
+    ld [wThr], a
+    FLD T_PAIN
+    ld a, [hl]
+    ld c, 1
+    cp 200
+    jr z, .one
+    ld c, 3
+.one:
+    ld e, 0                     ; damage
+.bul:
+    call Rand
+    ld hl, wThr
+    cp [hl]
+    jr nc, .miss
+    call Rand
+    and 7
+    add LOW(BulletTab)
+    ld l, a
+    ld a, 0
+    adc HIGH(BulletTab)
+    ld h, a
+    ld a, e
+    add [hl]
+    ld e, a
+.miss:
+    dec c
+    jr nz, .bul
+    ld a, e
+    and a
+    ret z
+    ; fall through
+
+; The player takes E points, or the monster target of the one thinking (wTgtOn).
+PlayerHurt:
+    ld a, [wTgtOn]
+    and a
+    jr nz, HurtTgt
+    ld a, [wGod]
+    and a
+    jr nz, PlayerHurtArmour.flash
+PlayerHurtArmour:               ; (no god check) armour takes its share first, as in DOOM's
+    ld a, [wArmT]               ; P_DamageMobj: green 1/3 and blue 1/2 of the damage, floored,
+    and a                       ; while points are left
+    jr z, .health
+    ld c, 0
+    dec a
+    ld a, e
+    jr nz, .half
+.third:                         ; C = E / 3
+    sub 3
+    jr c, .saved
+    inc c
+    jr .third
+.half:
+    srl a
+    ld c, a
+.saved:
+    ld a, [wArmor]
+    sub c
+    jr z, .gone
+    jr nc, .keep
+.gone:
+    ld a, [wArmor]              ; not more than that: it all goes, and the class with it
+    ld c, a
+    xor a
+    ld [wArmT], a
+.keep:
+    ld [wArmor], a
+    ld a, e
+    sub c
+    ld e, a
+.health:
+    ld a, [wHealth]
+    sub e
+    jr nc, .h
+    xor a
+.h: ld [wHealth], a
+.flash:
+    ld a, SFX_HURT
+    call Sfx
+    ld a, 10
+    ld [wRed], a
+    ld a, 1
+    ld [wThChg], a              ; show the health even at rest
+    ret
+HurtTgt:
+    dec a
+    ld c, a
+    push bc
+    ld b, e
+    call DamageN
+    ld a, THBANK
+    ldh [rSVBK], a
+    call ThingId                ; the attacker, at wTB
+    pop bc
+    ld b, a
+    ; fall through
+
+; C = a thing just hurt by the monster B (THBANK mapped): a monster (not a barrel) wakes and
+; turns on B.
+Provoke:
+    ld a, c
+    call ThingRec
+    ld a, l
+    or T_PAIN
+    ld l, a
+    ld a, [hl]
+    and a
+    ret z
+    ld a, l
+    and $F0
+    ld l, a
+    call Wake
+    ld l, c
+    ld h, HIGH(wTgt)
+    ld a, b
+    inc a
+    ld [hl], a
+    ret
+
+HitTab:                         ; 256ths, by half octave of distance from 32 units
+    db 230, 230, 217, 175, 140, 105, 75, 52, 37, 26, 18, 13, 9
+
+BulletTab:                      ; (rand % 5 + 1) * 3, near enough
+    db 3, 6, 9, 12, 15, 6, 9, 12
+
