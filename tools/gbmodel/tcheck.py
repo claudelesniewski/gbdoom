@@ -3,7 +3,8 @@ DrawThings) and compare the 2bpp strips pixel for pixel with the model.
 usage: tcheck.py ROM SYM TABLES CELLS THINGS.BIN SAMPLES.csv N [near]
 "near": instead of the samples' views, look at each thing from 60-400 units away.
 Environment GBHALF=1: 40-column mode. GBMOVE=1: in each view, move some things near the
-viewer up to 128 units, so they are drawn from their new cells' chains of movers."""
+viewer up to 128 units, so they are drawn from their new cells' chains of movers.
+Each view also sets the moving floors (lifts) to random heights in their ranges."""
 import csv
 import math
 import os
@@ -14,7 +15,7 @@ import sys
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "gbasm"))
 from sm83 import SM83, load_sym                                    # noqa: E402
 from gbrender import Tables, World, Renderer, Things, colour_image  # noqa: E402
-from mkmap import door_slots                                        # noqa: E402
+from mkmap import movers, ram_init                                  # noqa: E402
 
 STRIPS = 0xD000
 
@@ -86,13 +87,23 @@ def sample_views(path, n):
 
 
 def setup_cpu(rom, sym, cells, W):
-    """The simulator with all doors open and ThingsInit done."""
+    """The simulator with all doors open, the moving floors where they start, and ThingsInit
+    done."""
     cpu = SM83(rom, sym)
-    for k, s in enumerate(door_slots(World(cells, doors=False))):   # doors open
-        cpu.wr16(0xCEA0 + 2 * k, W.sectors[s][1] & 0xFFFF)
+    for a, v in ram_init(W, World(cells, doors=False)).items():
+        cpu.wr16(a, v & 0xFFFF)
     cpu.call("ThingsInit")
     cpu.wram_bank = 1
     return cpu
+
+
+def random_floors(cpu, W, rng, mv):
+    """Every moving floor (mv: mkmap.movers) at a random height in its range, in the model and
+    in wDoorC."""
+    for s, slot1, kind, low, high, start in mv:
+        h = rng.choice((low, high, rng.randint(low, high), rng.randint(low, high)))
+        W.sectors[s][0] = h
+        cpu.wr16(0xCEA0 + 2 * slot1, h & 0xFFFF)
 
 
 def set_view(cpu, sym, x, y, ang, cell, half):
@@ -130,11 +141,12 @@ def main():
     cpu = setup_cpu(rom, sym, sys.argv[4], W)
     bad, cyc, nvis = 0, [], []
     orig = [t[:2] for t in R.things.things]
-    rng_m = random.Random(5)
+    rng_m, rng_f, mv = random.Random(5), random.Random(7), movers(W)
     for i, (x, y, ang) in enumerate(views):
         cell = W.locate(x, y)
         if cell < 0:
             continue
+        random_floors(cpu, W, rng_f, mv)
         set_view(cpu, sym, x, y, ang, cell, R.half)
         if os.environ.get("GBMOVE") == "1":
             move_things(cpu, sym, R.things, W, orig, rng_m, x, y)
