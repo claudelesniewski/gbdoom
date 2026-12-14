@@ -181,7 +181,11 @@ TryMove::
     jr z, .wnext
     ld a, [wAx]                 ; within RADIUS of the line
     and a
-    jr z, .blocked
+    jr nz, .axis
+    call AlongSlope             ; sloped: only alongside its segment too
+    jr nc, .wnext
+    jr .blocked
+.axis:
     call Alongside
     jr nc, .wnext
 .blocked:
@@ -273,6 +277,125 @@ Alongside:
     ret
 .no:
     and a
+    ret
+
+; Sloped wall wRec, (wNX, wNY) within RADIUS of its line (wEx, wEy from Cross): carry if the
+; point's projection on the line lies within the segment grown by RADIUS,
+; -T < (p - a).(b - a) < |b - a|^2 + T, T = RADIUS |b - a| (the record's).
+AlongSlope:
+    RECHL
+    ld de, 4
+    add hl, de
+    ld a, [hl+]
+    ld c, a
+    ld a, [hl+]
+    ld b, a                     ; BC = dx
+    push hl
+    ld a, [wEx]
+    ld e, a
+    ld a, [wEx + 1]
+    ld d, a
+    call MulC
+    ld a, l
+    ld [wP1], a
+    ld a, h
+    ld [wP1 + 1], a
+    ld a, e
+    ld [wP1 + 2], a
+    ld a, d
+    ld [wP1 + 3], a             ; dx ex
+    pop hl
+    ld a, [hl+]
+    ld c, a
+    ld a, [hl+]
+    ld b, a                     ; BC = dy
+    push hl
+    ld a, [wEy]
+    ld e, a
+    ld a, [wEy + 1]
+    ld d, a
+    call MulC
+    ld a, [wP1]
+    add l
+    ld [wP1], a
+    ld a, [wP1 + 1]
+    adc h
+    ld [wP1 + 1], a
+    ld a, [wP1 + 2]
+    adc e
+    ld [wP1 + 2], a
+    ld a, [wP1 + 3]
+    adc d
+    ld [wP1 + 3], a             ; wP1 = the dot product
+    pop hl                      ; HL = record + 8 (T)
+    ld a, [wP1]                 ; dot + T > 0?
+    add [hl]
+    ld c, a
+    inc hl
+    ld a, [wP1 + 1]
+    adc [hl]
+    ld b, a
+    ld a, [wP1 + 2]
+    adc 0
+    ld e, a
+    ld a, [wP1 + 3]
+    adc 0
+    bit 7, a
+    jr nz, .no
+    or e
+    or b
+    or c
+    jr z, .no
+    RECHL                       ; dot - dx^2 - dy^2 - T < 0?
+    ld de, 4
+    add hl, de
+    ld a, [hl+]
+    ld c, a
+    ld a, [hl+]
+    ld b, a
+    push hl
+    ld e, c
+    ld d, b
+    call MulC
+    call .sub
+    pop hl
+    ld a, [hl+]
+    ld c, a
+    ld a, [hl+]
+    ld b, a
+    push hl
+    ld e, c
+    ld d, b
+    call MulC
+    call .sub
+    pop hl
+    ld a, [wP1]
+    sub [hl]
+    inc hl
+    ld a, [wP1 + 1]
+    sbc [hl]
+    ld a, [wP1 + 2]
+    sbc 0
+    ld a, [wP1 + 3]
+    sbc 0
+    rla                         ; carry: negative
+    ret
+.no:
+    and a
+    ret
+.sub:                           ; wP1 -= DE:HL
+    ld a, [wP1]
+    sub l
+    ld [wP1], a
+    ld a, [wP1 + 1]
+    sbc h
+    ld [wP1 + 1], a
+    ld a, [wP1 + 2]
+    sbc e
+    ld [wP1 + 2], a
+    ld a, [wP1 + 3]
+    sbc d
+    ld [wP1 + 3], a
     ret
 
 ; Record wRec: carry set if the point's coordinate along the line's major axis lies within the
