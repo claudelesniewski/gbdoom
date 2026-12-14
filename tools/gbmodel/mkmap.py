@@ -2,7 +2,8 @@
 
 Layout (bank-relative addresses, bank mapped at $4000):
   $4000 VXL  $4300 VXH  $4600 VYL  $4900 VYH    vertex coordinates, 768 entries max
-  $4C00 sectors, 8 bytes: floor(2) ceil(2) ceiling shade, floor shade, sky, door slot + 1
+  $4C00 sectors, 8 bytes: floor(2) ceil(2) ceiling shade, floor shade, light slot, door slot + 1
+        (light slot k > 0: a light effect; the shades and a dim of the light rows are in wLight)
         (doors: the renderer reads the current ceiling from wDoorC instead; moving floors take
         the slot pair 4 + 2k, 5 + 2k: slot + 1 = 5 + 2k, the ceiling at wDoorC + 2 * (4 + 2k)
         and the current floor at wDoorC + 2 * (slot + 1))
@@ -63,6 +64,72 @@ TRIGGERS = ((308, (2912, -4160), (3104, -4160), 0, False),
             (195, (2752, -3048), (3048, -2880), 1, True))
 
 
+# Sector light effects (E1M1's specials; linuxdoom p_lights.c): the kind 0 blinks at random
+# (special 1, P_SpawnLightFlash), 1 glows (special 8, P_SpawnGlowingLight), 2 strobes slowly in
+# sync (special 12, P_SpawnStrobeFlash(SLOWDARK, 1)). Sectors with the same kind and lights share
+# a light slot (k + 1). The renderer dims every light row of a slot's sectors by
+# max >> 3 - light >> 3, the current light, never below row 0.
+LIGHTS = ((40, 0), (44, 1), (45, 1), (72, 2))
+WLIGHT = 0xCEC0
+
+
+def light_slots(W):
+    """[(kind, max light, min light, [sectors])] in slot order (slot k + 1)."""
+    out = []
+    for s, kind in LIGHTS:
+        mx = W.sectors[s][2]
+        mn = min([mx] + [W.sectors[n][2] for n in neighbours(W, s)])
+        if kind == 2 and mn == mx:
+            mn = 0
+        for o in out:
+            if o[:3] == (kind, mx, mn):
+                o[3].append(s)
+                break
+        else:
+            out.append((kind, mx, mn, [s]))
+    return out
+
+
+def light_rows(T, W, slot):
+    """32 x (ceiling shade, floor shade, dim) of a light slot, by the current light >> 3."""
+    kind, mx, mn, secs = slot
+    F = W.sectors[secs[0]]
+    assert all(W.sectors[s][2:5] == F[2:5] for s in secs) and not F[3]
+    rows = [min(max(F[2] + p.axis, 0), 255) >> 3 for s in secs for sec, ps in W.cells if sec == s for p in ps]
+    rc, rf = F[2] >> 3, min(F[2] + (48 if F[4] == 1 else 0), 255) >> 3
+    lo = min(rows + [rc, rf])
+    out = []
+    for r in range(32):
+        d = min(max((mx >> 3) - r, 0), lo)
+        out.append((T.shadetab[(rc - d) * 256 + (LOG_CEIL_Z >> 7)],
+                    T.shadetab[(rf - d) * 256 + (LOG_FLOOR_Z >> 7)], d))
+    return out
+
+
+def light_init(T, W, levels=None):
+    """({address: byte} of wLight, {sector: dim}) with each light slot at levels[k] (default:
+    its max light)."""
+    ram, dim = {}, {}
+    for k, slot in enumerate(light_slots(W)):
+        lv = slot[1] if levels is None else levels[k]
+        sc, sf, d = light_rows(T, W, slot)[lv >> 3]
+        ram.update({WLIGHT + 3 * k: sc, WLIGHT + 3 * k + 1: sf, WLIGHT + 3 * k + 2: d})
+        dim.update({s: d for s in slot[3]})
+    return ram, dim
+
+
+def set_lights(cpu, T, W, rng=None):
+    """Write wLight in the simulator: every light slot at its max light, or with rng at a random
+    light in its range. -> {sector: dim} for the model (Renderer.ldim)."""
+    levels = None
+    if rng:
+        levels = [rng.choice((mn, mx, rng.randint(mn, mx))) for _, mx, mn, _ in light_slots(W)]
+    ram, dim = light_init(T, W, levels)
+    for a, v in ram.items():
+        cpu.wr(a, v)
+    return dim
+
+
 def neighbours(W, s):
     return {p.back for cs, ps in W.cells if cs == s for p in ps if p.kind == 1 and p.back != s}
 
@@ -103,11 +170,13 @@ def build(T, W, doors=()):
     slot1 = {s: doors.index(s) + 1 for s in doors}
     slot1.update({m[0]: m[1] for m in movers(W)})
     assert len(doors) <= 4 and not set(doors) & {m[0] for m in movers(W)}
+    lslot = {s: k + 1 for k, sl in enumerate(light_slots(W)) for s in sl[3]}
+    assert len(lslot) == len(LIGHTS)
     for s, (fl, ce, light, sky, fmat, cmat) in enumerate(W.sectors):
         sc = 5 if sky else T.shade(light, LOG_CEIL_Z >> 7)
         sf = T.shade(light + (48 if fmat == 1 else 0), LOG_FLOOR_Z >> 7)
         rom[SECT - 0x4000 + 8 * s:SECT - 0x4000 + 8 * s + 8] = struct.pack(
-            "<hhBBBB", fl, ce, sc, sf, 1 if sky else 0, slot1.get(s, 0))
+            "<hhBBBB", fl, ce, sc, sf, lslot.get(s, 0), slot1.get(s, 0))
     ptr = PIECES
     assert len(W.cells) * 4 <= PIECES - CELLS
     for c, (sec, ps) in enumerate(W.cells):
@@ -282,6 +351,17 @@ if __name__ == "__main__":
             f.write(f"    dw {ax}, {ay}, {bx - ax}, {by - ay}   ; line {line}\n    db {k}, {int(rep)}, 0, 0\n"
                     f"    dw {min(ax, bx) - RADIUS} ^ $8000, {max(ax, bx) + RADIUS} ^ $8000, "
                     f"{min(ay, by) - RADIUS} ^ $8000, {max(ay, by) + RADIUS} ^ $8000\n")
+        f.write("ENDM\n")
+        ls = light_slots(W)
+        f.write(f"DEF NLIGHTS EQU {len(ls)}\n")
+        f.write("MACRO LIGHTTAB                 ; per light slot: kind, max light, min light, 0\n")
+        for kind, mx, mn, secs in ls:
+            f.write(f"    db {kind}, {mx}, {mn}, 0   ; sectors {secs}\n")
+        f.write("ENDM\n")
+        f.write("MACRO LIGHTROWS                ; per light slot, by light >> 3: ceiling shade, floor shade, dim\n")
+        for sl in ls:
+            for r in light_rows(T, W, sl):
+                f.write(f"    db {r[0]}, {r[1]}, {r[2]}\n")
         f.write("ENDM\n")
         sx, sy, sa = START                       # E1M1 player 1 start
         f.write(f"DEF START_X EQU {sx}\nDEF START_Y EQU {sy}\nDEF START_ANG EQU {sa}\n"

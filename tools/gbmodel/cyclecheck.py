@@ -41,7 +41,7 @@ def measure(b, views, half):
     sym = load_sym(os.path.join(b, "rtest.sym"))
     cells = os.path.join(b, "maps", "E1M1.cells")
     W = World(cells)
-    cpu = setup_cpu(rom, sym, cells, W)
+    cpu = setup_cpu(rom, sym, cells, W, Tables(os.path.join(b, "tables")))
     rows = []
     for name, x, y, ang in views:
         cell = W.locate(x, y)

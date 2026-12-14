@@ -84,7 +84,7 @@ hFH:        ds 2        ; floor - eye
 hCH:        ds 2        ; ceiling - eye
 hSC:        ds 1        ; ceiling and floor shades
 hSF:        ds 1
-hSky:       ds 1
+hLDim:      ds 1        ; the front sector's light dim, in shade rows (sector light effects)
 hPc:                    ; copy of the current piece record
 hPVa:       ds 2
 hPVb:       ds 2
@@ -374,8 +374,10 @@ LoadSector:
     ldh [hSC], a
     ld a, [hl+]
     ldh [hSF], a
-    ld a, [hl+]
-    ldh [hSky], a
+    ld a, [hl+]                 ; light slot: 0 none, else its shades and dim are in RAM
+    and a
+    call nz, LightSlot
+    ldh [hLDim], a
     ld a, [hl]                  ; door slot + 1: the ceiling moves, read it from RAM
     and a
     call nz, DoorCeil
@@ -394,6 +396,37 @@ LoadSector:
     ld a, [hl]
     sbc b
     ldh [hFH + 1], a
+    ret
+
+; A = light slot (1..) -> hSC, hSF from wLight; A = the dim. Keeps BC, DE, HL.
+LightSlot:
+    push hl
+    call SlotAddr
+    ld a, [hl+]
+    ldh [hSC], a
+    ld a, [hl+]
+    ldh [hSF], a
+    ld a, [hl]
+    pop hl
+    ret
+
+; A = light slot -> hShadeC, hShadeF from wLight
+FogSlot:
+    call SlotAddr
+    ld a, [hl+]
+    ldh [hShadeC], a
+    ld a, [hl]
+    ldh [hShadeF], a
+    ret
+
+; A = light slot (1..) -> HL = its wLight entry (ceiling shade, floor shade, dim)
+SlotAddr:
+    ld l, a
+    add a
+    add l
+    add LOW(wLight) - 3
+    ld l, a
+    ld h, HIGH(wLight)
     ret
 
 ; A = door slot + 1 -> DE = the door's current ceiling. Keeps BC. For a moving floor
@@ -1476,6 +1509,8 @@ DoPiece:
     ld a, [hl+]
     ldh [hPFlags], a
     ld a, [hl]
+    ld hl, hLDim                ; dimmed by a light effect (never below row 0: mkmap)
+    sub [hl]
     ldh [hPLight], a
     ldh a, [hPFlags]
     and 3
@@ -1870,8 +1905,11 @@ DoPiece:
     inc l
     ld a, [hl+]
     ldh [hShadeC], a
-    ld a, [hl]
+    ld a, [hl+]
     ldh [hShadeF], a
+    ld a, [hl]                  ; a light effect: its shades are in RAM
+    and a
+    call nz, FogSlot
     ld a, [wBackC]
     ld e, a
     ld a, [wBackC + 1]

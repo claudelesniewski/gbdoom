@@ -84,7 +84,8 @@ DoorsFar:
     cp NDOORS
     jr nz, .door
     call Triggers
-    jp Movers
+    call Movers
+    jp Lights
 
 ; A = door slot + 1, 0 for none: that door opens if closed or closing.
 BumpDoorFar:
@@ -726,3 +727,204 @@ DynTab:
     DYNTAB
 TrigTab:
     TRIGTAB
+
+; ---------------------------------------------------------------- light effects
+; E1M1's blinking, glowing and strobing sectors (linuxdoom p_lights.c), one step per tick. Each
+; light slot (mkmap.LIGHTS) has a light, ticks to its next change and a glow direction; wLight
+; holds the ceiling and floor shades and the dim of the light rows that the renderer reads,
+; from LightRows by light >> 3.
+DEF wLt          EQU $B090      ; per light slot: light, ticks to the next change, glow rising
+DEF GLOWSPEED    EQU 8
+DEF STROBEBRIGHT EQU 5
+DEF SLOWDARK     EQU 35
+ASSERT NLIGHTS <= 3
+
+LightTab:                       ; per slot: kind (0 blink, 1 glow, 2 strobe), max, min, 0
+    LIGHTTAB
+LightRows:                      ; per slot, 32 x (ceiling shade, floor shade, dim)
+    LIGHTROWS
+
+; Every slot at its max light; a blink waits (rand & 64) + 1 ticks, a strobe 1 (in sync).
+InitLights:
+    ld de, LightTab
+    ld hl, wLt
+    ld b, NLIGHTS
+.s: inc de
+    ld a, [de]
+    ld [hl+], a
+    dec de
+    ld a, [de]
+    and a
+    ld a, 1
+    jr nz, .t
+    call Rand
+    and 64
+    inc a
+.t: ld [hl+], a
+    xor a
+    ld [hl+], a
+    ld a, e
+    add 4
+    ld e, a
+    adc d
+    sub e
+    ld d, a
+    dec b
+    jr nz, .s
+    jr LightShades
+
+; Every slot steps wDoorDt ticks; then wLight, and wThChg if it changed.
+Lights:
+    ld a, [wDoorDt]
+    and a
+    ret z
+    ld c, a
+.tick:
+    push bc
+    ld de, LightTab
+    ld hl, wLt
+    ld b, NLIGHTS
+.slot:
+    push bc
+    call LightStep
+    pop bc
+    dec b
+    jr nz, .slot
+    pop bc
+    dec c
+    jr nz, .tick
+    ; fall through
+
+LightShades:
+    ld bc, LightRows
+    ld hl, wLt
+    ld de, wLight
+    ld a, NLIGHTS
+.k: push af
+    ld a, [hl+]                 ; light >> 3, times 3
+    inc hl
+    inc hl
+    push hl
+    rrca
+    rrca
+    rrca
+    and 31
+    ld l, a
+    add a
+    add l
+    add c
+    ld l, a
+    adc b
+    sub l
+    ld h, a
+    push bc
+    ld b, 3
+.c: ld a, [de]
+    cp [hl]
+    jr z, .same
+    ld a, [hl]
+    ld [de], a
+    ld a, 1
+    ld [wThChg], a
+.same:
+    inc hl
+    inc de
+    dec b
+    jr nz, .c
+    pop bc
+    ld a, c
+    add 96
+    ld c, a
+    adc b
+    sub c
+    ld b, a
+    pop hl
+    pop af
+    dec a
+    jr nz, .k
+    ret
+
+; One tick of one slot: HL = its wLt record, DE = its LightTab record; both move to the next.
+; A blink or a strobe toggles between max and min when its ticks run out; a glow moves by
+; GLOWSPEED and turns (staying put that tick) where it would reach min or max.
+LightStep:
+    ld a, [de]                  ; kind
+    inc de                      ; DE: max, then min
+    cp 1
+    jr z, .glow
+    ld b, a
+    inc hl
+    dec [hl]
+    dec hl
+    jr nz, .next
+    ld a, [de]
+    cp [hl]
+    jr z, .tomin
+    ld [hl], a                  ; to max: a blink (rand & 64) + 1 ticks, a strobe STROBEBRIGHT
+    ld a, b
+    and a
+    ld a, STROBEBRIGHT - 1
+    jr nz, .time
+    call Rand
+    and 64
+    jr .time
+.tomin:                         ; to min: a blink (rand & 7) + 1 ticks, a strobe SLOWDARK
+    inc de
+    ld a, [de]
+    dec de
+    ld [hl], a
+    ld a, b
+    and a
+    ld a, SLOWDARK - 1
+    jr nz, .time
+    call Rand
+    and 7
+.time:
+    inc a
+    inc hl
+    ld [hl-], a
+.next:
+    inc de
+    inc de
+    inc de
+    inc hl
+    inc hl
+    inc hl
+    ret
+.glow:
+    inc hl
+    inc hl
+    ld a, [hl-]
+    dec hl
+    and a
+    ld a, [hl]
+    jr nz, .up
+    sub GLOWSPEED
+    jr c, .turn
+    ld b, a
+    inc de
+    ld a, [de]
+    dec de
+    cp b
+    ld a, b
+    jr c, .store                ; still above min
+.turn:
+    inc hl
+    inc hl
+    ld a, [hl]
+    xor 1
+    ld [hl-], a
+    dec hl
+    jr .next
+.up:
+    add GLOWSPEED
+    jr c, .turn
+    ld b, a
+    ld a, [de]
+    ld c, a
+    ld a, b
+    cp c
+    jr nc, .turn                ; reached max
+.store:
+    ld [hl], a
+    jr .next
