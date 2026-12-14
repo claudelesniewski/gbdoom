@@ -546,10 +546,11 @@ ProjectThing:
     ld d, a
     inc de
     SATADD
-    call Exp24
+    EXP24 .x24v
     ld a, c
     and a
     jp nz, .invisible
+.x24v:
     ld a, d
     cp HIGH(XOFFMAX)
     jp nc, .invisible

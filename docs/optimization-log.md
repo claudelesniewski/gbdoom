@@ -123,6 +123,13 @@ A one-column range costs 1,205 cycles instead of 2,012, and `RenderView` falls b
 | 5. Sprite drawing (run setup, close up) | 4.5 | 5.4 | 6.2 | 8.3 | 13.4 | 64% | 45% |
 | 6. Fewer round trips | 4.7 | 5.6 | 6.4 | 8.6 | 13.9 | 66% | 47% |
 
+**7. Vertex and exponent calls** (`vertex.asm`, `render.asm`, `things.asm`). `VertexAngleD` returns in registers only, its `LDIST` and `ATAN` lookups share one bank-half computation, and `Exp24` is inlined in `MakeEdge` and `ProjectThing`'s x offset, its common path jumping past the caller's range test (§5.3). Bit-exact. `cyclecheck` total 8.69 M → 8.59 M M-cycles (−1.1 %; −1.3 % in 40 columns). On the standable poses against round 6: p1 4.7 → 4.8 fps, p5 5.6 → 5.7, p10 6.4 → 6.5, median 13.9 → 14.0, ≥ 10 fps 66 % → 67 %. The worst pose stays at 3.2 fps.
+
+| Round | p1 | p5 | p10 | p25 | median | ≥ 10 fps | ≥ 15 fps |
+|---|---|---|---|---|---|---|---|
+| 6. Fewer round trips | 4.7 | 5.6 | 6.4 | 8.6 | 13.9 | 66% | 47% |
+| 7. Vertex and exponent calls | 4.8 | 5.7 | 6.5 | 8.7 | 14.0 | 67% | 47% |
+
 **Not in the CDF** (they change no surveyed cost):
 
 * **Latency prediction for walking** (5e792b4). Each frame is rendered from where the player will be when it is shown. This costs about 2.5 k cycles a frame in the game loop.
