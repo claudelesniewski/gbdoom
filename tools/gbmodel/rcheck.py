@@ -1,7 +1,9 @@
 """Run RenderView of build/rtest.gbc in the simulator and compare its span lists with the model.
 usage: rcheck.py ROM SYM TABLES CELLS SAMPLES.csv N [FOG [DOORS]]
 FOG: fog distance in map units (0: off). DOORS "random": each view sets every door to a random
-height between closed and open, else doors are open."""
+height between closed and open, every moving floor to a random height in its range and every
+light effect to a random light, else doors are open, the floors where they start and the lights
+at their max. Environment GBHALF=1: 40-column mode."""
 import csv
 import random
 import os
@@ -11,7 +13,7 @@ import sys
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "gbasm"))
 from sm83 import SM83, load_sym          # noqa: E402
 from gbrender import Tables, World, Renderer, NE, NCOLS   # noqa: E402
-from mkmap import door_slots                              # noqa: E402
+from mkmap import door_slots, movers, ram_init, set_lights           # noqa: E402
 
 LP0, WPTR, WCLIP = 0xC1, 0xCE00, 0xC000
 
@@ -32,8 +34,11 @@ def main():
     rand_doors = len(sys.argv) > 8 and sys.argv[8] == "random"
     doors = door_slots(World(sys.argv[4], doors=False))
     door_open = [W.sectors[s][1] for s in doors]
+    mv = movers(W)
+    ram = ram_init(W, World(sys.argv[4], doors=False))
     rng = random.Random(1)
     R.fog = fog
+    R.half = os.environ.get("GBHALF") == "1"
     rows = list(csv.DictReader(open(sys.argv[5])))[:int(sys.argv[6])]
     cpu = SM83(rom, sym)
     cyc, bad = [], 0
@@ -50,12 +55,21 @@ def main():
         cpu.wr16(sym["hViewAngle"], ang)
         cpu.wr(sym["hCell"], cell)
         cpu.wr16(sym["hFog"], fog ^ 0x8000)
+        cpu.wr(sym["hHalf"], int(R.half))
         for k, s in enumerate(doors):
             h = door_open[k]
             if rand_doors:
                 h = rng.choice((W.sectors[s][0], W.sectors[s][0] + 1, rng.randint(W.sectors[s][0], h), h))
             W.sectors[s][1] = h
             cpu.wr16(0xCEA0 + 2 * k, h & 0xFFFF)
+        for s, slot1, kind, low, high, start in mv:
+            h = start
+            if rand_doors:
+                h = rng.choice((low, high, rng.randint(low, high), rng.randint(low, high)))
+            W.sectors[s][0] = h
+            cpu.wr16(0xCEA0 + 2 * (slot1 - 1), ram[0xCEA0 + 2 * (slot1 - 1)] & 0xFFFF)
+            cpu.wr16(0xCEA0 + 2 * slot1, h & 0xFFFF)
+        R.ldim = set_lights(cpu, T, W, rng if rand_doors else None)
         f = R.render(x, y, ang, cell)
         try:
             c = cpu.call("RenderView", max_cycles=3_000_000)

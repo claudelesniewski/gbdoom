@@ -2,8 +2,11 @@
 
 Layout (bank-relative addresses, bank mapped at $4000):
   $4000 VXL  $4300 VXH  $4600 VYL  $4900 VYH    vertex coordinates, 768 entries max
-  $4C00 sectors, 8 bytes: floor(2) ceil(2) ceiling shade, floor shade, sky, door slot + 1
-        (doors: the renderer reads the current ceiling from wDoorC instead)
+  $4C00 sectors, 8 bytes: floor(2) ceil(2) ceiling shade, floor shade, light slot, door slot + 1
+        (light slot k > 0: a light effect; the shades and a dim of the light rows are in wLight)
+        (doors: the renderer reads the current ceiling from wDoorC instead; moving floors take
+        the slot pair 4 + 2k, 5 + 2k: slot + 1 = 5 + 2k, the ceiling at wDoorC + 2 * (4 + 2k)
+        and the current floor at wDoorC + 2 * (slot + 1))
   $4F00 cells, 4 bytes: sector, piece count, piece pointer (2)
   $5300 pieces, 10 bytes: va(2) vb(2) phi(2) nbr rev flags lightrow
         rev (portals): index of the same segment reversed in cell nbr, where the renderer
@@ -16,7 +19,8 @@ Collision bank (col.bin), for player movement:
   $4000 cells, 4 bytes: piece count, door slot + 1 of the cell's sector (0: none), record pointer (2)
   $4400 records, 12 bytes: ax(2) ay(2) dx(2) dy(2) T(2) nbr flags
         blocking lines (walls, steps over STEP, gaps under HEIGHT): T = RADIUS * |b - a|,
-        flags 0. Passable portals (crossing one moves the player into cell nbr):
+        flags 0, nbr $FF for a wall, else the cell beyond (read only by the game's Relist).
+        Passable portals (crossing one moves the player into cell nbr):
         T = NEAR * |b - a|, flags bit 0 set, bits 1-2 the unit step that moves a point
         away from the line into the cell (0 +x, 1 -x, 2 +y, 3 -y): the view is rendered
         from at least NEAR units inside the cell, as projection breaks down on the line.
@@ -26,6 +30,13 @@ Collision bank (col.bin), for player movement:
         flags bit 6: a door portal, passable only while the door is open (blocking like a
         wall otherwise); bit 7: the door is the neighbour cell's sector, else this cell's.
         Door lines are all axis-aligned, so T is not needed for the wall test.
+        Lines next to a moving floor (movers) are dynamic: passable only while the floor is in
+        a range [lo, hi] (DYNTAB, one pass byte each in wDynPass, set by the game). A cell
+        holding any has $C0 + base for its door slot + 1; record i of n has pass byte
+        base + n - 1 - i (TryMove's count left). Flags bit 6 as for a door (bit 7 clear). An
+        axis-aligned one is one portal record; a sloped one is a portal record (skipped by the
+        wall test) and an extra wall record with bit 6 (T = RADIUS * |b - a|, no wall while
+        the line is open).
 usage: mkmap.py TABLES CELLS OUTDIR
 """
 import math
@@ -43,6 +54,111 @@ def door_slots(Wc):
     return [s for s, sec in enumerate(Wc.sectors) if sec[1] <= sec[0]]
 
 
+# Moving floors (E1M1's specials; linuxdoom p_floor.c, p_plats.c). The kind 0 lowers once to the
+# highest neighbouring floor + 8 (special 36, turboLower); kind 1 is a platform that lowers to the
+# lowest neighbouring floor (or its own), waits 3 s and returns (special 88, downWaitUpStay). Both
+# move 4 units per tic. Triggers: walk-over lines (WAD line, its ends), the mover they start, and
+# whether they work again (WR) or once (W1).
+MOVERS = ((59, 0), (70, 1))
+TRIGGERS = ((308, (2912, -4160), (3104, -4160), 0, False),
+            (195, (2752, -3048), (3048, -2880), 1, True))
+
+
+# Sector light effects (E1M1's specials; linuxdoom p_lights.c): the kind 0 blinks at random
+# (special 1, P_SpawnLightFlash), 1 glows (special 8, P_SpawnGlowingLight), 2 strobes slowly in
+# sync (special 12, P_SpawnStrobeFlash(SLOWDARK, 1)). Sectors with the same kind and lights share
+# a light slot (k + 1). The renderer dims every light row of a slot's sectors by
+# max >> 3 - light >> 3, the current light, never below row 0.
+LIGHTS = ((40, 0), (44, 1), (45, 1), (72, 2))
+WLIGHT = 0xCEC0
+
+
+def light_slots(W):
+    """[(kind, max light, min light, [sectors])] in slot order (slot k + 1)."""
+    out = []
+    for s, kind in LIGHTS:
+        mx = W.sectors[s][2]
+        mn = min([mx] + [W.sectors[n][2] for n in neighbours(W, s)])
+        if kind == 2 and mn == mx:
+            mn = 0
+        for o in out:
+            if o[:3] == (kind, mx, mn):
+                o[3].append(s)
+                break
+        else:
+            out.append((kind, mx, mn, [s]))
+    return out
+
+
+def light_rows(T, W, slot):
+    """32 x (ceiling shade, floor shade, dim) of a light slot, by the current light >> 3."""
+    kind, mx, mn, secs = slot
+    F = W.sectors[secs[0]]
+    assert all(W.sectors[s][2:5] == F[2:5] for s in secs) and not F[3]
+    rows = [min(max(F[2] + p.axis, 0), 255) >> 3 for s in secs for sec, ps in W.cells if sec == s for p in ps]
+    rc, rf = F[2] >> 3, min(F[2] + (48 if F[4] == 1 else 0), 255) >> 3
+    lo = min(rows + [rc, rf])
+    out = []
+    for r in range(32):
+        d = min(max((mx >> 3) - r, 0), lo)
+        out.append((T.shadetab[(rc - d) * 256 + (LOG_CEIL_Z >> 7)],
+                    T.shadetab[(rf - d) * 256 + (LOG_FLOOR_Z >> 7)], d))
+    return out
+
+
+def light_init(T, W, levels=None):
+    """({address: byte} of wLight, {sector: dim}) with each light slot at levels[k] (default:
+    its max light)."""
+    ram, dim = {}, {}
+    for k, slot in enumerate(light_slots(W)):
+        lv = slot[1] if levels is None else levels[k]
+        sc, sf, d = light_rows(T, W, slot)[lv >> 3]
+        ram.update({WLIGHT + 3 * k: sc, WLIGHT + 3 * k + 1: sf, WLIGHT + 3 * k + 2: d})
+        dim.update({s: d for s in slot[3]})
+    return ram, dim
+
+
+def set_lights(cpu, T, W, rng=None):
+    """Write wLight in the simulator: every light slot at its max light, or with rng at a random
+    light in its range. -> {sector: dim} for the model (Renderer.ldim)."""
+    levels = None
+    if rng:
+        levels = [rng.choice((mn, mx, rng.randint(mn, mx))) for _, mx, mn, _ in light_slots(W)]
+    ram, dim = light_init(T, W, levels)
+    for a, v in ram.items():
+        cpu.wr(a, v)
+    return dim
+
+
+def neighbours(W, s):
+    return {p.back for cs, ps in W.cells if cs == s for p in ps if p.kind == 1 and p.back != s}
+
+
+def movers(W):
+    """Per mover: (sector, slot + 1, kind, low, high, start)."""
+    out = []
+    for k, (s, kind) in enumerate(MOVERS):
+        f = W.sectors[s][0]
+        nf = [W.sectors[b][0] for b in neighbours(W, s)]
+        if kind == 0:
+            low = max(nf)
+            low = low + 8 if low != f else low
+            out.append((s, 5 + 2 * k, kind, low, f, f))
+        else:
+            out.append((s, 5 + 2 * k, kind, min(min(nf), f), f, f))
+    return out
+
+
+def ram_init(W, Wc):
+    """{address: 16-bit value} of wDoorC as the game starts with doors open: the door ceilings,
+    the moving floors' ceilings and floors."""
+    ram = {0xCEA0 + 2 * k: W.sectors[s][1] for k, s in enumerate(door_slots(Wc))}
+    for s, slot1, kind, low, high, start in movers(W):
+        ram[0xCEA0 + 2 * (slot1 - 1)] = W.sectors[s][1]
+        ram[0xCEA0 + 2 * slot1] = start
+    return ram
+
+
 def build(T, W, doors=()):
     rom = bytearray(0x4000)
     assert all(c > f for f, c, *_ in W.sectors), "the map is built with doors open"
@@ -51,11 +167,16 @@ def build(T, W, doors=()):
         for base, v in ((0x0000, x), (0x0600, y)):
             rom[base + i] = v & 0xFF
             rom[base + 0x300 + i] = (v >> 8) & 0xFF
+    slot1 = {s: doors.index(s) + 1 for s in doors}
+    slot1.update({m[0]: m[1] for m in movers(W)})
+    assert len(doors) <= 4 and not set(doors) & {m[0] for m in movers(W)}
+    lslot = {s: k + 1 for k, sl in enumerate(light_slots(W)) for s in sl[3]}
+    assert len(lslot) == len(LIGHTS)
     for s, (fl, ce, light, sky, fmat, cmat) in enumerate(W.sectors):
         sc = 5 if sky else T.shade(light, LOG_CEIL_Z >> 7)
         sf = T.shade(light + (48 if fmat == 1 else 0), LOG_FLOOR_Z >> 7)
         rom[SECT - 0x4000 + 8 * s:SECT - 0x4000 + 8 * s + 8] = struct.pack(
-            "<hhBBBB", fl, ce, sc, sf, 1 if sky else 0, doors.index(s) + 1 if s in doors else 0)
+            "<hhBBBB", fl, ce, sc, sf, lslot.get(s, 0), slot1.get(s, 0))
     ptr = PIECES
     assert len(W.cells) * 4 <= PIECES - CELLS
     for c, (sec, ps) in enumerate(W.cells):
@@ -110,22 +231,53 @@ def toward(W, sec, ps, p, k):
     return n
 
 
+def pass_range(W, sec, p):
+    """For a portal between a moving floor and another sector: None if passability does not
+    depend on the floor's height, else the (lo, hi) range of heights where it is passable
+    (empty: never)."""
+    mv = {m[0]: m for m in movers(W)}
+    if p.kind != 1 or p.back == sec or not ({sec, p.back} & set(mv)):
+        return None
+    assert not {sec, p.back} <= set(mv)
+    s, _, _, low, high, _ = mv[sec if sec in mv else p.back]
+    ok = []
+    for m in range(low, high + 1):
+        F, B = list(W.sectors[sec]), list(W.sectors[p.back])
+        (F if sec == s else B)[0] = m
+        ok.append(B[0] - F[0] <= STEP and min(B[1], F[1]) - max(B[0], F[0]) >= HEIGHT)
+    if all(ok):
+        return None
+    hs = [low + i for i, v in enumerate(ok) if v]
+    if not hs:
+        return (1, 0)
+    assert hs == list(range(hs[0], hs[-1] + 1)), "the passable heights must form one range"
+    return (hs[0], hs[-1])
+
+
 def build_col(W, doors=()):
+    """The collision bank, and the dynamic lines: (pass byte, mover, lo, hi) each."""
     rom = bytearray(0x4000)
     ptr = 0x4400
     assert len(W.cells) * 4 <= 0x400
+    mk = {m[0]: k for k, m in enumerate(movers(W))}
+    dyn, base = [], 0
     for c, (sec, ps) in enumerate(W.cells):
         # pieces that rounded to zero length bound nothing (and would read as axis-aligned lines)
         ps = [p for p in ps if (W.vx[p.va], W.vy[p.va]) != (W.vx[p.vb], W.vy[p.vb])]
-        rom[4 * c:4 * c + 4] = struct.pack("<BBH", len(ps), doors.index(sec) + 1 if sec in doors else 0, ptr)
+        recs, dranges = [], []
         F = W.sectors[sec]
         for p in ps:
             ax, ay, bx, by = W.vx[p.va], W.vy[p.va], W.vx[p.vb], W.vy[p.vb]
             L = math.hypot(bx - ax, by - ay)
-            T, nbr, flags = min(round(RADIUS * L), 0xFFFF), 0, 0
+            T, nbr, flags = min(round(RADIUS * L), 0xFFFF), 0xFF, 0
+            rng = pass_range(W, sec, p)
+            dr = None
             if p.kind == 1:
+                nbr = p.nbr if p.nbr >= 0 else 0xFF   # (also for portals that block: Relist)
                 B = W.sectors[p.back]
-                if p.back == sec or (B[0] - F[0] <= STEP and min(B[1], F[1]) - max(B[0], F[0]) >= HEIGHT):
+                if rng is not None and rng[0] <= rng[1]:
+                    dr = (mk[sec if sec in mk else p.back], *rng)
+                if dr or (rng is None and (p.back == sec or (B[0] - F[0] <= STEP and min(B[1], F[1]) - max(B[0], F[0]) >= HEIGHT))):
                     dx, dy = bx - ax, by - ay            # inward normal is (dy, -dx)
                     push = (0 if dy > 0 else 1) if abs(dy) >= abs(dx) else (2 if dx < 0 else 3)
                     if dx and dy:
@@ -136,15 +288,33 @@ def build_col(W, doors=()):
                     T, nbr, flags = round(NEAR * L), p.nbr, 1 | push << 1
                     if sec in doors or p.back in doors:
                         assert ax == bx or ay == by, "door lines must be axis-aligned"
+                        assert not dr
                         flags |= 0x40 | (0x80 if p.back in doors else 0)
+                    if dr:
+                        flags |= 0x40
             if ax == bx:                         # inward distance = +-(x - ax): bit 5 when +
                 flags |= 0x08 | (0x20 if by > ay else 0)
             elif ay == by:
                 flags |= 0x10 | (0x20 if bx < ax else 0)
-            rom[ptr - 0x4000:ptr - 0x4000 + 12] = struct.pack("<hhhhHBB", ax, ay, bx - ax, by - ay, T, nbr, flags)
+            recs.append(struct.pack("<hhhhHBB", ax, ay, bx - ax, by - ay, T, nbr, flags))
+            dranges.append(dr)
+            if dr and ax != bx and ay != by:     # sloped: its wall is a second record
+                recs.append(struct.pack("<hhhhHBB", ax, ay, bx - ax, by - ay,
+                                        min(round(RADIUS * L), 0xFFFF), p.nbr, 0x40))
+                dranges.append(dr)
+        slot = doors.index(sec) + 1 if sec in doors else 0
+        if any(dranges):
+            assert not slot and base + len(recs) <= 0x40
+            slot = 0xC0 + base
+            n = len(recs)
+            dyn += [(base + n - 1 - i, *d) for i, d in enumerate(dranges) if d]
+            base += n
+        rom[4 * c:4 * c + 4] = struct.pack("<BBH", len(recs), slot, ptr)
+        for r in recs:
+            rom[ptr - 0x4000:ptr - 0x4000 + 12] = r
             ptr += 12
-    assert ptr <= 0x8000, hex(ptr)
-    return bytes(rom)
+    assert ptr <= 0x7600, hex(ptr)                # the game's code from $7600 (Relist, TryMove)
+    return bytes(rom), dyn
 
 
 if __name__ == "__main__":
@@ -154,13 +324,44 @@ if __name__ == "__main__":
     rom, end = build(T, W, doors)
     os.makedirs(sys.argv[3], exist_ok=True)
     open(os.path.join(sys.argv[3], "map.bin"), "wb").write(rom)
-    open(os.path.join(sys.argv[3], "col.bin"), "wb").write(build_col(W, doors))
+    col, dyn = build_col(W, doors)
+    open(os.path.join(sys.argv[3], "col.bin"), "wb").write(col)
     with open(os.path.join(sys.argv[3], "map.inc"), "w") as f:
         f.write(f"DEF NVERTS EQU {len(W.vx)}\nDEF NCELLS EQU {len(W.cells)}\nDEF NSECTORS EQU {len(W.sectors)}\n")
         f.write(f"DEF NDOORS EQU {len(doors)}\n")
         f.write("MACRO DOORTAB                  ; per door: closed ceiling (= floor), open ceiling\n")
         for s in doors:
             f.write(f"    dw {Wc.sectors[s][1]}, {W.sectors[s][1]}   ; sector {s}\n")
+        f.write("ENDM\n")
+        mv = movers(W)
+        f.write(f"DEF NMOVERS EQU {len(mv)}\n")
+        f.write("MACRO MOVERTAB                 ; per mover: ceiling, start floor, low, high (^ $8000), kind, 0\n")
+        for s, slot1, kind, low, high, start in mv:
+            f.write(f"    dw {W.sectors[s][1]}, {start}, {low} ^ $8000, {high} ^ $8000\n    db {kind}, 0   ; sector {s}\n")
+        f.write("ENDM\n")
+        f.write(f"DEF NDYN EQU {len(dyn)}\n")
+        f.write("MACRO DYNTAB                   ; per dynamic line: pass byte ($C0 + i), mover, lo, hi (^ $8000)\n")
+        for i, k, lo, hi in dyn:
+            f.write(f"    db $C0 + {i}, {k}\n    dw {lo} ^ $8000, {hi} ^ $8000\n")
+        f.write("ENDM\n")
+        f.write(f"DEF NTRIG EQU {len(TRIGGERS)}\n")
+        f.write("MACRO TRIGTAB                  ; per trigger: ax ay dx dy, mover, repeat, 0, 0 (flags for\n"
+                "                               ; Cross), bounding box + RADIUS: x0 x1 y0 y1 (^ $8000)\n")
+        for line, (ax, ay), (bx, by), k, rep in TRIGGERS:
+            f.write(f"    dw {ax}, {ay}, {bx - ax}, {by - ay}   ; line {line}\n    db {k}, {int(rep)}, 0, 0\n"
+                    f"    dw {min(ax, bx) - RADIUS} ^ $8000, {max(ax, bx) + RADIUS} ^ $8000, "
+                    f"{min(ay, by) - RADIUS} ^ $8000, {max(ay, by) + RADIUS} ^ $8000\n")
+        f.write("ENDM\n")
+        ls = light_slots(W)
+        f.write(f"DEF NLIGHTS EQU {len(ls)}\n")
+        f.write("MACRO LIGHTTAB                 ; per light slot: kind, max light, min light, 0\n")
+        for kind, mx, mn, secs in ls:
+            f.write(f"    db {kind}, {mx}, {mn}, 0   ; sectors {secs}\n")
+        f.write("ENDM\n")
+        f.write("MACRO LIGHTROWS                ; per light slot, by light >> 3: ceiling shade, floor shade, dim\n")
+        for sl in ls:
+            for r in light_rows(T, W, sl):
+                f.write(f"    db {r[0]}, {r[1]}, {r[2]}\n")
         f.write("ENDM\n")
         sx, sy, sa = START                       # E1M1 player 1 start
         f.write(f"DEF START_X EQU {sx}\nDEF START_Y EQU {sy}\nDEF START_ANG EQU {sa}\n"

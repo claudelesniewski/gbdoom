@@ -14,9 +14,44 @@ INCLUDE "things.inc"
 DEF SPRBANK   EQU 51
 DEF SCELLTAB  EQU $4000         ; per cell: pointer to its thing list
 DEF STHINGS   EQU $4400         ; things, 16 bytes: x y floor sprite lightrow facing cell
-DEF SSPRITES  EQU $4C00         ; sprites, 8 bytes: tw th lo to(2) ctab(2) kind
+DEF SSPRITES  EQU $4C00         ; sprites (64), 8 bytes: tw th lo to(2) ctab(2) kind
+DEF SPR2BANK  EQU 53            ; sprites of kind bit 3: their runs (MIRROR of SPRBANK)
+
+; A = sprite (0-63): HL = its entry in SSPRITES + \1 (0-7). Uses A.
+MACRO SPRHL
+    rlca
+    rlca
+    rlca
+    ld l, a
+    and 7
+    add HIGH(SSPRITES)
+    ld h, a
+    ld a, l
+    and $F8
+IF \1
+    or \1
+ENDC
+    ld l, a
+ENDM
 DEF THBANK    EQU 4             ; WRAMX bank of the things' RAM copy, where they can move
 DEF wThings   EQU $D000
+DEF wMovHead  EQU $D800         ; (THBANK) per cell: first node of its chain of movers, $FF none
+DEF wMovNext  EQU $D900         ; (THBANK) per node: the next node in the same chain. A node is
+                                ; a thing id (the mover in its own cell's chain), or $80 + m
+                                ; + 32 k (k = 0..2): mover wMovers[m] in its k-th other cell,
+                                ; or $E0 + d + 10 k: the dropped item FIRSTDROP + d in its k-th
+DEF wXCell    EQU $DA80         ; (THBANK) per node $80..$FD: its cell + 1, 0 not linked
+DEF wTNode    EQU $B1EB         ; ThingsInCell: the chain node
+DEF wNMov     EQU $B1C6         ; movers: things that have left their place. They are drawn
+DEF wMovers   EQU $B1C7         ; from their cell's chain, not the ROM lists (32 at most)
+DEF NMOVMAX   EQU 32
+DEF wTCell    EQU $B1E7         ; ThingsInCell: the cell
+DEF wPicked   EQU $B1E8         ; Pickups: sprite + 1 of a thing picked up, else 0
+DEF wDrops    EQU $B1EC         ; nonzero once an item was dropped (things FIRSTDROP and up)
+DEF wPickE    EQU $B1ED         ; Pickups: T_EXTRA of the thing being tested (1: dropped)
+DEF wPickHalf EQU $B1EE         ; ... of the thing picked up (the game halves a dropped one's ammo)
+DEF wPickS    EQU $B1EA
+DEF wMovAcc   EQU $DA00         ; (THBANK) per thing: bit 7 a mover; ticks of walking owed
 DEF NVIS      EQU 14
 DEF LZMIN     EQU 4 * 2048      ; nearer than 16 units: not drawn
 DEF XOFFMAX   EQU 96 * 256      ; centre more than 96 columns off the screen centre: not drawn
@@ -24,13 +59,14 @@ DEF XBIAS     EQU 64            ; sprite columns are 8.8, biased by 64 columns
 
 DEF wThGone   EQU $A000         ; per thing: 1 once picked up (cartridge RAM below BUF_A)
 DEF wItems    EQU $A080         ; bonuses picked up
+DEF wSecFound EQU $A081         ; (game) secret sectors entered: CellInfo's bits 5-7
+DEF wSecrets  EQU $A082         ; (game) ... how many
 DEF wThSlot   EQU $B100         ; per thing: slot, $FF not visible, $FE not projected yet
 DEF wNVis     EQU $B180
 DEF wOrder    EQU $B181         ; draw order (NVIS bytes)
 DEF wTFace    EQU $B1C2
 DEF wTKind    EQU $B1C3
 DEF wTFlip    EQU $B1C4
-DEF wDFlip    EQU $B1C5
 DEF wTI       EQU $B190         ; ProjectThing temporaries
 DEF wTFl      EQU $B191
 DEF wTSpr     EQU $B193
@@ -57,7 +93,10 @@ DEF wDX1      EQU $B1B2
 DEF wDU       EQU $B1B3
 DEF wDUS      EQU $B1B5
 DEF wDTw      EQU $B1B7
-DEF wDCtab    EQU $B1B8
+DEF wDFm      EQU $B1B8         ; column = (texel column ^ wDFm) + wDFk: $FF, tw when mirrored
+DEF wDFk      EQU $B1B9         ; (wDTw, wDFm, wDFk, wDCtab in this order: ThCol steps through them)
+DEF wDCtab    EQU $B1BA
+DEF wTEnd     EQU $B1BC         ; ProjectThing: P_ROWS + wTTh, the last row's offset
 
 DEF P_ID      EQU $A0           ; slot page fields
 DEF P_SPR     EQU $A1
@@ -66,10 +105,11 @@ DEF P_X0      EQU $A4
 DEF P_X1      EQU $A5
 DEF P_U0      EQU $A6
 DEF P_US      EQU $A8
-DEF P_CMAP    EQU $AA
 DEF P_FLIP    EQU $AE
+DEF P_MOV     EQU $AF           ; 1: a mover, projected from a chain (ThingsInCell skips it in lists)
 DEF P_ROWS    EQU $B0
 DEF P_BLK     EQU $F2           ; per sprite colour: its row writer (RowEnd of its colour)
+    ASSERT RUN_J == P_ROWS && RUN_C == P_BLK    ; the runs' offsets (mkthings.py)
 
 SECTION "things", ROM0
 
@@ -92,148 +132,37 @@ ThingsInit::
     ld a, b
     or c
     jr nz, .cp
+    ld hl, wMovHead             ; no movers
+    ld b, 0
+    ld a, $FF
+.mh:
+    ld [hl+], a
+    dec b
+    jr nz, .mh
+    ld hl, wMovAcc
+    xor a
+.ma:
+    ld [hl+], a
+    dec b
+    jr nz, .ma
     pop af
     ldh [rSVBK], a
+    xor a
+    ld [wNMov], a
+    ld [wPicked], a
     ld hl, wThGone
     ld b, NTHINGS
-    xor a
 .c: ld [hl+], a
     dec b
     jr nz, .c
     ld [wItems], a
-    ret
-
-; Mark every thing as not projected yet, or not visible if it was picked up. Called by
-; RenderView.
-ThingsBegin:
-    ld hl, wThSlot
-    ld de, wThGone
-    ld b, NTHINGS
-.c: ld a, [de]
-    inc e
-    add $FE                     ; 0 -> $FE, 1 -> $FF
-    ld [hl+], a
-    dec b
-    jr nz, .c
-    xor a
-    ld [wNVis], a
-    ret
-
-; Pick up the things listed for the player's cell that the player touches (centres
-; within 31 units on both axes) and that can be picked up. Counts bonuses in wItems.
-; The game passes the player's real position (its render position may be a predicted one).
-IF DEF(wPosX)
-DEF PICK_X EQU wPosX + 1
-DEF PICK_Y EQU wPosY + 1
-ELSE
-DEF PICK_X EQU hPX
-DEF PICK_Y EQU hPY
-ENDC
-Pickups::
-    ldh a, [hCell]
-    ld l, a
-    ld h, 0
-    add hl, hl
-    ld a, SPRBANK
-    ld [rROMB0], a
-    ld a, h
-    add HIGH(SCELLTAB)
-    ld h, a
-    ld a, [hl+]
-    ld h, [hl]
-    ld l, a
-    or h
-    ret z
-    ld a, [hl+]
-    ld c, a
-.next:
-    ld a, [hl+]
-    push hl
-    push bc
-    ld e, a
-    ld d, HIGH(wThGone)
-    ld a, [de]
-    and a
-    jr nz, .skip
-    ld l, e
-    ld h, 0
-    add hl, hl
-    add hl, hl
-    add hl, hl
-    add hl, hl
-    ld bc, wThings
-    add hl, bc
-    ld a, THBANK
-    ldh [rSVBK], a
-    ld a, [hl+]                 ; |x - px| <= 31
-    ld c, a
-    ld a, [hl+]
-    ld b, a
-    call .near
-    jr nc, .skip
-    ld a, [hl+]
-    ld c, a
-    ld a, [hl+]
-    ld b, a
-    push hl
-    ld hl, PICK_Y
-    call .near2
-    pop hl
-    jr nc, .skip
-    inc l
-    inc l
-    ld a, [hl]                  ; sprite -> kind
-    add a
-    add a
-    add a
-    add 7
-    ld l, a
-    ld h, HIGH(SSPRITES)
-    ld a, [hl]
-    bit 0, a
-    jr z, .skip
-    ld b, a
-    ld a, 1
-    ld [de], a                  ; gone
-    bit 1, b
-    jr z, .skip
-    ld hl, wItems
-    inc [hl]
-.skip:
-    pop bc
-    pop hl
-    dec c
-    jr nz, .next
-    ld a, 1
-    ldh [rSVBK], a
-    ret
-.near:                          ; BC = coordinate; carry if |BC - [PICK_X]| <= 31. Keeps HL, DE.
-    push hl
-    ld hl, PICK_X
-    call .near2
-    pop hl
-    ret
-.near2:                         ; ... against [HL]
-    ld a, c
-    sub [hl]
-    ld c, a
-    inc l
-    ld a, b
-    sbc [hl]
-    ld b, a
-    ld a, c
-    add 31
-    ld c, a
-    ld a, b
-    adc 0
-    ret nz                      ; carry clear
-    ld a, c
-    cp 63
+    ld [wDrops], a
     ret
 
 ; A = cell being entered, with window [hXL, hXR) in wClip. Keeps DE. Maps SPRBANK and others.
 ThingsInCell:
     push de
+    ld [wTCell], a
     ld l, a
     ld h, 0
     add hl, hl
@@ -267,8 +196,17 @@ ThingsInCell:
     ld [rROMB0], a
     ld a, b
 .have:
-    cp $FF
-    call nz, MergeClip
+    cp NVIS                     ; (not $FF: not visible, nor $FD: a mover)
+    jr nc, .skip
+    ld b, a                     ; nor a mover already met in a chain: it is still listed
+    add HIGH(wThSlot) + 1       ; where it was placed, but drawn only where it is
+    ld h, a
+    ld l, P_MOV
+    ld a, [hl]
+    and a
+    ld a, b
+    call z, MergeClip
+.skip:
     ld hl, wTPtr
     ld a, [hl+]
     ld h, [hl]
@@ -279,10 +217,67 @@ ThingsInCell:
     ld [wTCnt], a
     jr nz, .next
 .done:
+    ld a, [wDrops]
+    ld b, a
+    ld a, [wNMov]
+    or b
+    jr nz, .movers
+    pop de
+    ret
+.movers:                        ; then the cell's chain of movers
+    ld a, [wTCell]
+    ld l, a
+    ld h, HIGH(wMovHead)
+.chain:
+    ldh a, [rSVBK]
+    ld b, a
+    ld a, THBANK
+    ldh [rSVBK], a
+    ld c, [hl]
+    ld a, b
+    ldh [rSVBK], a
+    ld a, c
+    cp $FF
+    jr z, .cdone
+    ld [wTNode], a
+    bit 7, a
+    jr z, .own
+    cp $E0
+    jr nc, .drop
+    and $1F                     ; a node in another cell: the mover's id
+    add LOW(wMovers)
+    ld l, a
+    ld h, HIGH(wMovers)
+    ld a, [hl]
+    jr .own
+.drop:                          ; $E0 + d + 10 k: the dropped item FIRSTDROP + d
+    sub 10
+    cp $E0
+    jr nc, .drop
+    add LOW(FIRSTDROP - $E0 + 10)
+.own:
+    ld [wTI], a
+    ld e, a
+    ld d, HIGH(wThSlot)
+    ld a, [de]
+    cp $FD
+    jr nz, .mhave
+    ld a, SPRBANK
+    ld [rROMB0], a
+    call ProjectThing
+.mhave:
+    cp NVIS
+    call c, MergeClip
+    ld a, [wTNode]
+    ld l, a
+    ld h, HIGH(wMovNext)
+    jr .chain
+.cdone:
     pop de
     ret
 
-; A = slot: merge wClip over [max(x0, hXL), min(x1, hXR)) into the slot's window.
+; A = slot: merge wClip over [max(x0, hXL), min(x1, hXR)) into the slot's window. In 40-column
+; mode a column's window is its even column's.
 MergeClip:
     add HIGH(wThSlot) + 1
     ld d, a
@@ -312,6 +307,9 @@ MergeClip:
     add a
     ld l, a
     ld h, HIGH(wClip)
+    ldh a, [hHalf]
+    and a
+    jr nz, .half
 .col:
     ld e, l
     ld a, [hl+]                 ; t
@@ -344,6 +342,44 @@ MergeClip:
     ld a, l
     cp c
     jr nz, .col
+    ret
+
+.half:                          ; 40-column mode: odd columns take the even column's window
+    ld e, l
+    ld a, l
+    and $FC
+    ld l, a
+    ld a, [hl+]                 ; t
+    ld b, a
+    ld a, [hl]                  ; b
+    cp b
+    jr c, .hskip                ; closed
+    ld a, [de]
+    cp b
+    jr c, .hkt
+    ld a, b
+    ld [de], a
+.hkt:
+    inc e
+    ld a, [de]
+    cp [hl]
+    jr nc, .hkb
+    ld a, [hl]
+    ld [de], a
+.hkb:
+    inc e
+    ld l, e
+    ld a, l
+    cp c
+    jr nz, .half
+    ret
+.hskip:
+    inc e
+    inc e
+    ld l, e
+    ld a, l
+    cp c
+    jr nz, .half
     ret
 
 ; A = small positive value -> DE = log2(A) * 2048
@@ -406,12 +442,7 @@ ProjectThing:
     ld a, b
     ldh [rSVBK], a
     ld a, [wTSpr]
-    add a
-    add a
-    add a
-    add 7
-    ld l, a
-    ld h, HIGH(SSPRITES)
+    SPRHL 7
     ld a, [hl]
     ld [wTKind], a
     call VertexAngle
@@ -448,11 +479,7 @@ ProjectThing:
     ld a, SPRBANK
     ld [rROMB0], a
     ld a, [wTSpr]
-    add a
-    add a
-    add a
-    ld l, a
-    ld h, HIGH(SSPRITES)
+    SPRHL 0
     ld a, [hl+]
     ld [wTTw], a
     ld a, [hl+]
@@ -530,10 +557,11 @@ ProjectThing:
     ld d, a
     inc de
     SATADD
-    call Exp24
+    EXP24 .x24v
     ld a, c
     and a
     jp nz, .invisible
+.x24v:
     ld a, d
     cp HIGH(XOFFMAX)
     jp nc, .invisible
@@ -627,7 +655,10 @@ ProjectThing:
     ld a, [wTI]
     ld l, a
     ld h, HIGH(wThSlot)
+    ld a, [hl]                  ; $FD: a mover, met in a chain; $FE: met in a list
     ld [hl], b
+    and 1
+    push af
     ld a, b
     add HIGH(wThSlot) + 1
     ld [wTPg], a
@@ -647,7 +678,9 @@ ProjectThing:
     ld [hl], a
     ld l, P_FLIP
     ld a, [wTFlip]
-    ld [hl], a
+    ld [hl+], a
+    pop af
+    ld [hl], a                  ; P_MOV
     ; clip windows of [x0, x1) closed
     ld a, [wTX0]
     add a
@@ -836,14 +869,17 @@ ProjectThing:
     ld d, a
     ld e, P_ROWS
     ld a, [wTTh]
-    inc a
+    add P_ROWS
+    ld [wTEnd], a
+    sub P_ROWS - 1
     ld b, a
 .row:                           ; rows[j] = clamp(Y >> 8, 0, 255), Y += K2
     ld a, c
     and a
-    jr nz, .clamp
-    ld a, h
-.rs:
+    jr z, .tofast
+    rla                         ; negative: 0, else 255
+    sbc a
+    cpl
     ld [de], a
     inc e
     ldh a, [hYC]
@@ -853,18 +889,44 @@ ProjectThing:
     adc h
     ld h, a
     jr nc, .nc
+.inc:
     inc c
 .nc:
     dec b
     jr nz, .row
     jr .rowsdone
-.clamp:
-    rla                         ; negative: 0, else 255
-    sbc a
-    cpl
-    jr .rs
+.tofast:                        ; C = 0: until Y carries, rows[j] = Y >> 8, 4 rows a pass with
+    ldh a, [hYC]                ; K2 in BC. Up to 3 rows past the last are written; P_BLK
+    ld c, a                     ; (after the rows) is written after them
+    ldh a, [hYF]
+    ld b, a
+.fast:
+    REPT 4
+    ld a, h
+    ld [de], a
+    inc e
+    add hl, bc
+    jr c, .fill
+    ENDR
+    ld a, [wTEnd]
+    cp e
+    jr nc, .fast
+    jr .rowsdone
+.fill:                          ; Y carried: every row left is 255
+    ld a, [wTEnd]
+    sub e
+    jr c, .rowsdone
+    inc a
+    ld b, a
+    ld a, $FF
+.fillrow:
+    ld [de], a
+    inc e
+    dec b
+    jr nz, .fillrow
 .rowsdone:
-    ; colours: the shade a wall would have here, scaled onto the sprite's 4 colours
+    ; colours: the shade a wall would have here, scaled onto the sprite's 4 colours, as
+    ; the row writers of those colours (BlkTab)
     ld a, [wTLz]
     rla
     ld a, [wTLz + 1]
@@ -878,42 +940,18 @@ ProjectThing:
     ld a, [hl]
     add a
     add a
+    add a
+    add LOW(BlkTab)
     ld l, a
-    ld h, 0
-    ld de, CMapTab
-    add hl, de
+    ld h, HIGH(BlkTab)
     ld a, [wTPg]
     ld d, a
-    ld e, P_CMAP
-    REPT 4
+    ld e, P_BLK
+    REPT 8
     ld a, [hl+]
     ld [de], a
     inc e
     ENDR
-    ld e, P_CMAP                ; block ends: [P_BLK + 2c] = BlkEnd[cmap[c]]
-    ld c, P_BLK
-.cm:
-    ld a, [de]
-    inc e
-    push de
-    add a
-    add LOW(BlkEnd)
-    ld l, a
-    ld a, 0
-    adc HIGH(BlkEnd)
-    ld h, a
-    ld e, c
-    ld a, [hl+]
-    ld [de], a
-    inc e
-    ld a, [hl]
-    ld [de], a
-    inc e
-    ld c, e
-    pop de
-    ld a, e
-    cp P_CMAP + 4
-    jr nz, .cm
     ld a, [wTPg]
     sub HIGH(wThSlot) + 1
     ret
@@ -927,12 +965,6 @@ ProjectThing:
 
 RotTab:                         ; rotation 1-8 -> sprite offset (6-8 mirrored)
     db 0, 1, 2, 3, 4, 3, 2, 1
-CMapTab:                        ; [smax * 4 + c] = (c * smax + 3) / 6
-FOR S, 7
-FOR C, 4
-    db (C * S + 3) / 6
-ENDR
-ENDR
 
 ; Draw the visible things back to front into the strip buffer at page hStripHi
 ; (its WRAM bank mapped). Maps SPRBANK.
@@ -1012,17 +1044,17 @@ DrawThings::
 ; A = slot: draw it, clipped by its window.
 DrawSlot:
     add HIGH(wThSlot) + 1
-    ld [wDPg], a
+    ldh [hShadeF], a            ; slot page (hShadeF is free during DrawThings)
     ld h, a
     ld l, P_SPR
-    ld a, [hl]
-    add a
-    add a
-    add a
-    ld e, a
+    ld e, [hl]
     ld l, P_FLIP
     ld a, [hl]
-    ld [wDFlip], a
+    and a
+    jr z, .nflip
+    ld a, $FF
+.nflip:
+    ld [wDFm], a
     ld l, P_X0
     ld a, [hl+]
     ld [wDX], a
@@ -1036,25 +1068,36 @@ DrawSlot:
     ld [wDUS], a
     ld a, [hl]
     ld [wDUS + 1], a
-    ld l, e
-    ld h, HIGH(SSPRITES)
+    ld a, e
+    SPRHL 0
     ld a, [hl]
     ld [wDTw], a
+    ld b, a
+    ld a, [wDFm]
+    and b
+    ld [wDFk], a
     ld a, l
     add 5
     ld l, a
     ld a, [hl+]
     ld [wDCtab], a
-    ld a, [hl]
+    ld a, [hl+]
     ld [wDCtab + 1], a
+    bit 3, [hl]                 ; kind: the bank of its runs (the code and tables there are the
+    ld a, SPRBANK               ; same: MIRROR)
+    jr z, .bank
+    ld a, SPR2BANK
+.bank:
+    ld [rROMB0], a
 ThCol:
     ld a, [wDX]
     ld hl, wDX1
+ThColX:                         ; (from ThNextCol: A = wDX, HL = wDX1)
     cp [hl]
     ret nc
     add a
     ld l, a
-    ld a, [wDPg]
+    ldh a, [hShadeF]            ; slot page
     ld h, a
     ld a, [hl+]                 ; t
     ldh [hYC], a
@@ -1071,29 +1114,26 @@ ThCol:
     ld hl, wDTw
     cp [hl]
     jp nc, ThNextCol
-    ld b, a
-    ld a, [wDFlip]
-    and a
-    ld a, b
-    jr z, .nf
-    cpl                         ; mirrored: tw - 1 - column
+    inc l
+    xor [hl]                    ; mirrored: (column ^ $FF) + tw = tw - 1 - column
+    inc l
     add [hl]
-.nf:
+    inc l                       ; wDCtab (INC keeps the carry)
     add a
-    ld l, a
-    ld a, [wDCtab]
-    add l
-    ld l, a
-    ld a, [wDCtab + 1]
+    add [hl]
+    ld c, a
+    inc l
+    ld a, [hl]
     adc 0
     ld h, a
+    ld l, c
     ld a, [hl+]
     ld h, [hl]
     ld l, a
     ld a, [hl+]                 ; runs
     and a
     jp z, ThNextCol
-    ldh [hShadeF], a
+    ld d, a                     ; D = runs left in this column
     push hl
     ld a, [wDX]                 ; strip base - 2 * YBIAS, and the column's bits
     ld c, a
@@ -1109,48 +1149,43 @@ ThCol:
     ldh [hTmp + 1], a
     ld a, c
     and 3
-    add LOW(MaskTab)
+    add LOW(MaskTab)            ; (H: the same page as StripOff)
     ld l, a
-    ld a, 0
-    adc HIGH(MaskTab)
-    ld h, a
     ld a, [hl]
     ldh [hShadeC], a
     cpl
     ldh [hShadeW], a
+    ld a, [wDUS + 1]            ; magnified (step under a texel): the next columns of the
+    cp 2                        ; byte may show the same runs
+    call c, MergeCols
     pop hl
-ThRun:                          ; HL = run: first texel row, end texel row, colour
-    ld a, [hl+]
-    add P_ROWS
+ThRun:                         ; HL = run: P_ROWS + first texel row, P_ROWS + end texel
+    ld a, [hl+]                 ; row, P_BLK + 2 * colour (mkthings.py)
     ld e, a
     ld a, [hl+]
-    add P_ROWS
     ld c, a
     ld a, [hl+]
     push hl
-    add a
-    add P_BLK
     ld b, a
-    ld a, [wDPg]
+    ldh a, [hShadeF]            ; slot page
     ld h, a
     ld l, e
     ld e, [hl]                  ; rows[j0]
-    ld l, c
-    ld d, [hl]                  ; rows[j1]
     ldh a, [hYC]                ; r0 = max(rows[j0], t)
     cp e
     jr nc, .r0t
     ld a, e
 .r0t:
     ld e, a
+    ld l, c
     ldh a, [hYF]                ; r1 = min(rows[j1], b + 1)
-    cp d
+    cp [hl]
     jr c, .r1b
-    ld a, d
+    ld a, [hl]
 .r1b:
     sub e
-    jr z, ThRowDone
-    jr c, ThRowDone
+    jr z, .none
+    jr c, .none
     add a                       ; 2 * rows -> Mul6 index (same page as StripOff)
     add LOW(Mul6)
     ld c, a
@@ -1159,16 +1194,12 @@ ThRun:                          ; HL = run: first texel row, end texel row, colo
     ld h, [hl]
     ld l, a                     ; HL = end of the row writer
     ld b, HIGH(Mul6)
-    ld a, [bc]
-    inc c
-    ld d, a
-    ld a, l
-    sub d
+    ld a, [bc]                  ; HL += -6 * rows (INC C keeps the carry)
+    add l
     ld l, a
+    inc c
     ld a, [bc]
-    ld d, a
-    ld a, h
-    sbc d
+    adc h
     ld h, a
     push hl                     ; entry point, taken by the RET below
     ld l, e
@@ -1184,15 +1215,18 @@ ThRun:                          ; HL = run: first texel row, end texel row, colo
     ldh a, [hShadeW]
     ld c, a
     ret                         ; into the row writer (SPRBANK), which returns to ThRowDone
+.none:                          ; no rows. A run that starts below the window: so do the rest
+    ldh a, [hYF]
+    dec a
+    cp e
+    jr nc, ThRowDone
+    pop hl
+    jr ThNextCol
 ThRowDone:
     pop hl
-    ldh a, [hShadeF]
-    dec a
-    ldh [hShadeF], a
+    dec d
     jp nz, ThRun
 ThNextCol:
-    ld hl, wDX
-    inc [hl]
     ld a, [wDUS]
     ld hl, wDU
     add [hl]
@@ -1200,25 +1234,43 @@ ThNextCol:
     ld a, [wDUS + 1]
     adc [hl]
     ld [hl], a
-    jp ThCol
+    ld hl, wDX
+    inc [hl]
+    ld a, [hl+]                 ; HL = wDX1
+    jp ThColX
 
-MaskTab:
-    db $3F, $CF, $F3, $FC
 SECTION "stripoff", ROM0, ALIGN[8]
 StripOff:                       ; strip q -> q * 192 - 2 * YBIAS
 FOR Q, 20
     dw (Q * 192 - 2 * YBIAS) & $FFFF
 ENDR
-Mul6:                           ; [2n] = 6n: bytes of row writer code for n rows
+Mul6:                           ; [2n] = -6n: minus the bytes of row writer code for n rows
 FOR N, NROWS + 1
-    dw 6 * N
+    dw (-6 * N) & $FFFF
 ENDR
+MaskTab:                        ; the column's 2 bits in a byte, cleared (ThCol reads it with H
+    db $3F, $CF, $F3, $FC       ; still on StripOff's page)
+    ASSERT HIGH(MaskTab + 3) == HIGH(StripOff)
 
-BlkEnd:
-    dw RowEnd0, RowEnd1, RowEnd2, RowEnd3
+SECTION "blktab", ROMX[$6000], BANK[SHADEBANK]    ; after ShadeTab
+    ASSERT SIZEOF("shadetab") <= $2000
+BlkTab:                         ; [8 smax + 2c] = the row writer of colour (c * smax + 3) / 6
+FOR S, 7
+FOR C, 4
+    dw RowEnd0 + (C * S + 3) / 6 * (RowEnd1 - RowEnd0)
+ENDR
+ENDR
 
 SECTION "sprites", ROMX[$4000], BANK[SPRBANK]
     INCBIN "things.bin"
+SprDataEnd:
+
+; The second sprite bank: a copy of this one (code and tables at the same addresses), but
+; for the runs of the sprites of kind bit 3 (mkthings.py), which must end before ours.
+SECTION "sprites2", ROMX[$4E00], BANK[SPR2BANK]
+    INCBIN "things2.bin"
+    ASSERT $4E00 + SIZEOF("sprites2") <= SprDataEnd, "second sprite bank too full"
+    MIRROR SPRBANK, SPR2BANK
 
 ; Unrolled row writers per colour, entered at RowEnd<c> - 6 * rows with HL = first byte,
 ; B = mask of the column's bits, C = its bits. Each bitplane is either cleared (AND) or
@@ -1254,3 +1306,249 @@ RowEnd2:
     ROWBLK 3
 RowEnd3:
     jp ThRowDone
+    ASSERT RowEnd2 - RowEnd1 == RowEnd1 - RowEnd0 && RowEnd3 - RowEnd2 == RowEnd1 - RowEnd0
+
+; C = column x of a magnified sprite (D, the runs, and HL's push are kept). The next
+; columns of the same strip byte that sample the same texel column through the same clip
+; window get the same pixels, so they join this column's pass: their bits are added to
+; hShadeW / hShadeC, and wDX, wDU move to the last column joined.
+MergeCols:
+    ld e, c
+.next:
+    ld a, e
+    inc a
+    and 3
+    ret z                       ; the next column is in the next strip
+    ld a, [wDX1]
+    dec a
+    cp e
+    ret z                       ; the sprite's last column
+    ld hl, wDU                  ; BC = u of column E + 1
+    ld a, [wDUS]
+    add [hl]
+    ld b, a
+    inc l
+    ld a, [wDUS + 1]
+    adc [hl]
+    ld c, a
+    xor [hl]
+    and $FE
+    ret nz                      ; another texel column (or sign)
+    ldh a, [hShadeF]            ; slot page: the clip windows of E and E + 1
+    ld h, a
+    ld a, e
+    add a
+    ld l, a
+    ld a, [hl+]
+    inc l
+    cp [hl]
+    ret nz                      ; another top
+    dec l
+    ld a, [hl+]
+    inc l
+    cp [hl]
+    ret nz                      ; another bottom
+    ld hl, wDU
+    ld a, b
+    ld [hl+], a
+    ld [hl], c
+    inc e
+    ld a, e
+    ld [wDX], a
+    ldh a, [hShadeW]            ; bits of a run of columns ending at E - 1: add E's
+    ld b, a
+    srl a
+    srl a
+    or b
+    ldh [hShadeW], a
+    cpl
+    ldh [hShadeC], a
+    jr .next
+
+SECTION "pickups", ROMX, BANK[SPR2BANK]   ; after the second bank's runs, where the first
+                                ; bank has runs of its own (not the mirrored code)
+; Pick up the things listed for the player's cell that the player touches (centres
+; within 31 units on both axes) and that can be picked up. Counts bonuses in wItems.
+; The game passes the player's real position (its render position may be a predicted one).
+; In SPR2BANK, whose tables are SPRBANK's: the caller maps it.
+IF DEF(wPosX)
+DEF PICK_X EQU wPosX + 1
+DEF PICK_Y EQU wPosY + 1
+ELSE
+DEF PICK_X EQU hPX
+DEF PICK_Y EQU hPY
+ENDC
+Pickups::
+    ldh a, [hCell]
+    ld l, a
+    ld h, 0
+    add hl, hl
+    ld a, h
+    add HIGH(SCELLTAB)
+    ld h, a
+    ld a, [hl+]
+    ld h, [hl]
+    ld l, a
+    or h
+    jr z, .chain
+    ld a, [hl+]
+    ld c, a
+.next:
+    ld a, [hl+]
+    push hl
+    push bc
+    call .one
+    pop bc
+    pop hl
+    dec c
+    jr nz, .next
+.chain:                         ; then the cell's chain of movers: dropped items
+    ld a, THBANK
+    ldh [rSVBK], a
+    ldh a, [hCell]
+    ld l, a
+    ld h, HIGH(wMovHead)
+.link:
+    ld a, [hl]                  ; the next node, $FF: the end
+    cp $FF
+    jr z, .end
+    ld l, a
+    ld h, HIGH(wMovNext)
+    cp $80
+    jr nc, .link                ; a node of a mover listed from another cell
+    push hl
+    call .one
+    pop hl
+    ld a, THBANK
+    ldh [rSVBK], a
+    jr .link
+.end:
+    ld a, 1
+    ldh [rSVBK], a
+    ret
+
+.one:                           ; thing A: picked up if near and wanted
+    ld e, a
+    ld d, HIGH(wThGone)
+    ld a, [de]
+    and a
+    ret nz
+    ld l, e
+    ld h, 0
+    add hl, hl
+    add hl, hl
+    add hl, hl
+    add hl, hl
+    ld bc, wThings
+    add hl, bc
+    ld a, THBANK
+    ldh [rSVBK], a
+    ld a, [hl+]                 ; |x - px| <= 31
+    ld c, a
+    ld a, [hl+]
+    ld b, a
+    call .near
+    ret nc
+    ld a, [hl+]
+    ld c, a
+    ld a, [hl+]
+    ld b, a
+    push hl
+    ld hl, PICK_Y
+    call .near2
+    pop hl
+    ret nc
+    inc l
+    inc l
+    ld a, [hl]                  ; sprite -> kind
+    ld [wPickS], a
+    ld a, l
+    add 11 - 6                  ; T_EXTRA
+    ld l, a
+    ld a, [hl]
+    ld [wPickE], a
+    ld a, [wPickS]
+    SPRHL 7
+    ld a, [hl]
+    bit 0, a
+    ret z
+    ld b, a
+IF DEF(PICKLEN)
+    call .want
+    ret nc
+ENDC
+    ld a, 1
+    ld [de], a                  ; gone
+    ld a, [wPickE]
+    ld [wPickHalf], a
+    ld a, [wPickS]              ; for the game: the sprite + 1
+    inc a
+    ld [wPicked], a
+    bit 1, b
+    ret z
+    ld hl, wItems
+    inc [hl]
+    ret
+.near:                          ; BC = coordinate; carry if |BC - [PICK_X]| <= 31. Keeps HL, DE.
+    push hl
+    ld hl, PICK_X
+    call .near2
+    pop hl
+    ret
+.near2:                         ; ... against [HL]
+    ld a, c
+    sub [hl]
+    ld c, a
+    inc l
+    ld a, b
+    sbc [hl]
+    ld b, a
+    ld a, c
+    add 31
+    ld c, a
+    ld a, b
+    adc 0
+    ret nz                      ; carry clear
+    ld a, c
+    cp 63
+    ret
+IF DEF(PICKLEN)
+.want:                          ; carry if the player can use sprite [wPickS] (game: PickTab)
+    ld a, [wPickS]
+    ld c, a
+    ld hl, PickTab
+.w: ld a, [hl+]
+    cp $FF
+    scf
+    ret z                       ; not listed: taken
+    cp c
+    jr z, .need
+    ld a, l
+    add PICKLEN - 1
+    ld l, a
+    jr nc, .w
+    inc h
+    jr .w
+.need:
+    push de
+    ld e, [hl]
+    ld d, HIGH(wHealth)
+    inc hl
+    inc hl
+    inc hl
+    bit 6, [hl]                 ; a weapon the player does not have: taken
+    jr z, .n
+    ld a, [wHave]
+    and a
+    jr nz, .n
+    pop de
+    scf
+    ret
+.n: inc hl
+    ld a, [de]
+    cp [hl]
+    pop de
+    ret
+ENDC
+PickupsEnd:
+    ASSERT PickupsEnd <= SprDataEnd, "Pickups would overwrite the mirrored code"

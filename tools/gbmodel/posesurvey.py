@@ -3,7 +3,8 @@ cycle-counting simulator (RenderView + RasterFrame + DrawThings, doors open, thi
 and write one CSV row per pose. Only positions where the player can stand are surveyed: the
 cell is tall enough, and the game's collision test (TryMove, with col.bin from the THINGS.BIN
 folder, doors open) accepts the point.
-usage: posesurvey.py ROM SYM TABLES CELLS THINGS.BIN OUT.csv [STEP] [FOG] [WORKERS]"""
+usage: posesurvey.py ROM SYM TABLES CELLS THINGS.BIN OUT.csv [STEP] [FOG] [WORKERS]
+Environment GBHALF=1: 40-column mode."""
 import csv
 import multiprocessing as mp
 import os
@@ -13,7 +14,7 @@ import sys
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "gbasm"))
 from sm83 import SM83, load_sym          # noqa: E402
 from gbrender import Tables, World       # noqa: E402
-from mkmap import door_slots             # noqa: E402
+from mkmap import ram_init, set_lights               # noqa: E402
 
 ANGLES = 8
 RADIUS = 16                                   # the player's collision radius (game.asm)
@@ -64,8 +65,9 @@ def init(args):
     T, W = Tables(tables), World(cells)
     sym = load_sym(symf)
     cpu = SM83(open(rom, "rb").read(), sym)
-    for k, s in enumerate(door_slots(World(cells, doors=False))):
-        cpu.wr16(0xCEA0 + 2 * k, W.sectors[s][1] & 0xFFFF)
+    for a, v in ram_init(W, World(cells, doors=False)).items():
+        cpu.wr16(a, v & 0xFFFF)
+    set_lights(cpu, T, W)
     cpu.call("ThingsInit")
     G.update(cpu=cpu, sym=sym, W=W, fog=(T.log[fog] if fog else 0x7FFF))
 
@@ -82,6 +84,7 @@ def measure(pose):
     cpu.wr16(sym["hViewAngle"], ang)
     cpu.wr(sym["hCell"], cell)
     cpu.wr16(sym["hFog"], G["fog"] ^ 0x8000)
+    cpu.wr(sym["hHalf"], int(os.environ.get("GBHALF") == "1"))
     rv = cpu.call("RenderView", max_cycles=4_000_000)
     ra = cpu.call("RasterFrame", max_cycles=4_000_000)
     cpu.wr(sym["hStripHi"], 0xD0)

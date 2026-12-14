@@ -14,6 +14,7 @@ Conventions
 """
 import math
 import os
+import struct
 
 YBIAS, NROWS, NCOLS, NE = 64, 96, 80, 13
 EYE = 41
@@ -224,11 +225,13 @@ class Frame:
         else:
             b.append([row, sh])
 
-    def image(self):
+    def image(self, half=False):
+        """Shades per render column. half: 40-column mode, odd columns repeat the even ones."""
         img = [[None] * NCOLS for _ in range(NROWS)]
         for x in range(NCOLS):
             end = YBIAS + NROWS
-            for row, sh in self.bot[x] + self.top[x][::-1]:
+            xs = x & ~1 if half else x
+            for row, sh in self.bot[xs] + self.top[xs][::-1]:
                 for r in range(max(row, YBIAS), end):
                     img[r - YBIAS][x] = sh
                 end = min(end, row)
@@ -246,7 +249,8 @@ class Renderer:
 
     # ---- column loops (mirror of DrawWall / DrawPortal*)
     def draw_wall(self, f, x1, x2, top, bot, sc, sw, sf):
-        for i, x in enumerate(range(x1, x2)):
+        for x in range(x1, x2, self.stride):
+            i = x - x1
             t, b = f.clip[x]
             if b < t:
                 continue
@@ -262,7 +266,8 @@ class Renderer:
 
     def draw_portal(self, f, x1, x2, top, bot, btop, bbot, sc, sw, sf):
         first = last = None
-        for i, x in enumerate(range(x1, x2)):
+        for x in range(x1, x2, self.stride):
+            i = x - x1
             t, b = f.clip[x]
             if b < t:
                 continue
@@ -301,6 +306,25 @@ class Renderer:
         st = min(self.T.exp24(satadd(BA2, lh)), SCAP) if s2 else 0
         return ((48 + YBIAS) * 256 - sh * s1 * v + rnd, sh * s2 * st)
 
+    half = False                     # 40-column mode: even columns only, each shown 4 pixels wide
+
+    @property
+    def stride(self):
+        return 2 if self.half else 1
+
+    def col(self, sx):
+        """First column whose centre is right of 8.8 screen x sx (ScreenCol); in 40-column mode,
+        the first even one."""
+        c = (sx + 127) >> 8
+        return (c + 1) & ~1 if self.half else c
+
+    ldim = {}                        # {sector: dim}: light effects lower the sector's shade rows
+
+    def shade(self, sec, light, bucket):
+        """T.shade with sector sec's light rows dimmed by its light effect (never below 0)."""
+        row = (min(max(light, 0), 255) >> 3) - self.ldim.get(sec, 0)
+        return self.T.shadetab[max(row, 0) * 256 + bucket]
+
     fog = 0x7FFF                     # log2(distance) * 2048 beyond which portals are not entered
     things = None                    # a Things set: sprites are projected and clipped during traversal
 
@@ -331,7 +355,7 @@ class Renderer:
                 self.cell_(f, e[2], e[3], e[4], e[5], e[6])
         else:
             self.cell_(f, cell, 0, NCOLS, 0)
-        for x in range(NCOLS):                       # holes (should not happen): fill black
+        for x in range(0, NCOLS, self.stride):       # holes (should not happen): fill black
             t, b = f.clip[x]
             if t <= b:
                 self.stats["holes"] += 1
@@ -355,9 +379,9 @@ class Renderer:
         K = (0x8000 + L80 - self.fog) & 0xFFFF       # biased log of rows per unit at the fog depth
         top = self.edge(S[1] - self.eye, K, 1, 0, 0, True)
         bot = self.edge(S[0] - self.eye, K, 1, 0, 0, False)
-        sc = 5 if S[3] else T.shade(S[2], LOG_CEIL_Z >> 7)
-        sf = T.shade(S[2] + (48 if S[4] == 1 else 0), LOG_FLOOR_Z >> 7)
-        sw = T.shade(F[2] + p.axis, (max(self.fog, 0) >> 7) & 0xFF)
+        sc = 5 if S[3] else self.shade(p.back, S[2], LOG_CEIL_Z >> 7)
+        sf = self.shade(p.back, S[2] + (48 if S[4] == 1 else 0), LOG_FLOOR_Z >> 7)
+        sw = self.shade(sec_i, F[2] + p.axis, (max(self.fog, 0) >> 7) & 0xFF)
         self.stats["fog_walls"] = self.stats.get("fog_walls", 0) + 1
         self.draw_wall(f, c1, c2, top, bot, sc, sw, sf)
 
@@ -423,8 +447,8 @@ class Renderer:
         lo, hi = max(r, -8192), min(e, 8192)
         if lo >= hi:
             return False
-        c1 = max((self.T.screen_x(hi) + 127) >> 8, xl)
-        c2 = min((self.T.screen_x(lo) + 127) >> 8, xr)
+        c1 = max(self.col(self.T.screen_x(hi)), xl)
+        c2 = min(self.col(self.T.screen_x(lo)), xr)
         return c1 < c2
 
     def vert(self, v):
@@ -484,8 +508,8 @@ class Renderer:
             lo, hi = max(r, -8192), min(e, 8192)
             if lo >= hi:
                 continue
-            c1 = (T.screen_x(hi) + 127) >> 8
-            c2 = (T.screen_x(lo) + 127) >> 8
+            c1 = self.col(T.screen_x(hi))
+            c2 = self.col(T.screen_x(lo))
             if entry >= 0 and c2 >= xr:
                 stopped = True                       # the rest is right of the window or behind
                 st["arc_stops"] += 1
@@ -528,9 +552,9 @@ class Renderer:
                 bucket = 0 if Bz < 0x8000 else (Bz - 0x8000) >> 7
             else:
                 bucket = 255
-            sw = T.shade(F[2] + p.axis, bucket)
-            sc = 5 if F[3] else T.shade(F[2], LOG_CEIL_Z >> 7)
-            sf = T.shade(F[2] + (48 if F[4] == 1 else 0), LOG_FLOOR_Z >> 7)
+            sw = self.shade(sec_i, F[2] + p.axis, bucket)
+            sc = 5 if F[3] else self.shade(sec_i, F[2], LOG_CEIL_Z >> 7)
+            sf = self.shade(sec_i, F[2] + (48 if F[4] == 1 else 0), LOG_FLOOR_Z >> 7)
             top = self.edge(fceil - self.eye, BA1, s1, BA2, s2, True)
             bot = self.edge(F[0] - self.eye, BA1, s1, BA2, s2, False)
             if Bs is None:
@@ -552,13 +576,43 @@ class Renderer:
                 continue                             # fog: the far side is not entered
             if first is not None and (self.queued or depth + 1 < MAXDEPTH):
                 st["recursions"] += 1
-                self.enter(f, p.nbr, first, last + 1, depth + 1, min(A[1], B[1]), p.rev)
+                self.enter(f, p.nbr, first, last + self.stride, depth + 1, min(A[1], B[1]), p.rev)
 
 
 LZMIN = 4 * 2048                     # things nearer than 16 units are not drawn
 XOFFMAX = 96 * 256                   # ... nor those centred more than 96 columns off-centre
 XBIAS = 64                           # sprite columns are biased by 64 (unsigned 8.8)
 NVIS = 14                            # at most this many things per frame
+RUN_J, RUN_C = 0xB0, 0xF2            # a run's bytes: j0 + RUN_J, j1 + RUN_J, 2 colour + RUN_C
+                                     # (things.asm's slot page offsets P_ROWS, P_BLK)
+MOVR = 24                            # a mover's footprint: its sprite's half width, about
+NXCELL = 3                           # ... listed in at most this many cells besides its own
+
+
+def mover_cells(col, c, x, y):
+    """The cells besides its own, c, whose chains also list a mover at (x, y), so that its
+    clip window is the union of theirs, as a fixed thing's is (Relist in gb/game/combat.asm).
+    From the collision bank (col.bin): the neighbours across the lines of c (portals,
+    passable or not; walls have nbr $FF) that pass within about MOVR of the point. A line
+    counts if the point is strictly inside its segment's bounding box grown by MOVR, and, for
+    a sloped line, if cross(b - a, p - a) + MOVR |b - a| > 0, where MOVR |b - a| comes from
+    the record's T: 8 T for a passable portal (T = 3 |b - a|), else T + T / 2 (T = 16 |b - a|).
+    At most NXCELL, in record order, each cell once."""
+    n, _, ptr = struct.unpack_from("<BBH", col, 4 * c)
+    out = []
+    for i in range(n):
+        ax, ay, dx, dy, T, nbr, f = struct.unpack_from("<hhhhHBB", col, ptr - 0x4000 + 12 * i)
+        if nbr == 0xFF or nbr in out:
+            continue
+        if any(not -MOVR < t < d + MOVR for t, d in ((x - ax if dx >= 0 else ax - x, abs(dx)),
+                                                     (y - ay if dy >= 0 else ay - y, abs(dy)))):
+            continue
+        if not f & 0x18 and dx * (y - ay) - dy * (x - ax) + (8 * T if f & 1 else T + (T >> 1)) <= 0:
+            continue
+        out.append(nbr)
+        if len(out) == NXCELL:
+            break
+    return out
 
 
 class Things:
@@ -580,20 +634,28 @@ class Things:
             p = u16(0x4000 + 2 * c)
             if p:
                 self.lists[c] = list(rom[p - 0x4000 + 1:p - 0x4000 + 1 + rom[p - 0x4000]])
+        p2 = os.path.join(os.path.dirname(path), "things2.bin")   # the second sprite bank's data
+        d2 = open(p2, "rb").read() if os.path.exists(p2) else b""
+        rom2 = rom[:0xE00] + d2 + rom[0xE00 + len(d2):]           # (from $4E00; see mkthings.py)
         self.sprites = []
-        for s in range(32):
+        for s in range(64):
             a = 0x4C00 + 8 * s - 0x4000
             tw, th, lo = rom[a], rom[a + 1], rom[a + 2]
             if not tw:
                 break
             to, ctab = s16(u16(0x4C00 + 8 * s + 3)), u16(0x4C00 + 8 * s + 5)
+            b = rom2 if rom[a + 7] & 8 else rom
             cols = []
             for k in range(tw):
-                p = u16(ctab + 2 * k) - 0x4000
-                cols.append([tuple(rom[p + 1 + 3 * i:p + 4 + 3 * i]) for i in range(rom[p])])
+                p = (b[ctab - 0x4000 + 2 * k] | b[ctab - 0x4000 + 2 * k + 1] << 8) - 0x4000
+                cols.append([(b[p + 1 + 3 * i] - RUN_J, b[p + 2 + 3 * i] - RUN_J,
+                              (b[p + 3 + 3 * i] - RUN_C) // 2) for i in range(b[p])])
             self.sprites.append((tw, th, lo, to, cols, rom[a + 7]))
 
     gone = frozenset()                   # things picked up: never drawn
+    moved = frozenset()                  # movers: drawn from their cells' chains, not the lists
+    chains = {}                          # cell -> movers listed in it, in chain order: those
+                                         # in it, and those within reach (mover_cells)
 
     def begin(self, R):
         self.R = R
@@ -601,7 +663,7 @@ class Things:
         self.vis = []                    # slots: dict of projection results and clip windows
 
     def visit(self, f, c, xl, xr):
-        for i in self.lists.get(c, ()):
+        for i in [i for i in self.lists.get(c, ()) if i not in self.moved] + self.chains.get(c, []):
             if i not in self.slot:
                 self.slot[i] = self.project(i)
             k = self.slot[i]
@@ -609,7 +671,7 @@ class Things:
                 continue
             v = self.vis[k]
             for x in range(max(v["x0"], xl), min(v["x1"], xr)):
-                t, b = f.clip[x]
+                t, b = f.clip[x & ~1 if self.R.half else x]
                 if b >= t:
                     v["clip"][x] = [min(v["clip"][x][0], t), max(v["clip"][x][1], b)]
 

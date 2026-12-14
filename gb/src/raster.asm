@@ -18,11 +18,21 @@ PatTab:
 
 SECTION "raster", ROM0
 
-; Prepare the iterator of strip column \1 and load its first span. The bottom list is
+; Prepare the iterator of strip column \1 and load its first span (in 40-column mode, an odd
+; column reads the even column's lists). The bottom list is
 ; read first (pages LP0 .. bottom ptr - 1), then the top list (top ptr .. LP0+NE-1).
 MACRO COL_SETUP
+IF \1 % 2
+    ldh a, [hHalf]          ; 40-column mode: odd columns repeat the even ones
+    add a
+    ld b, a
     ldh a, [hX2]
     add 2 * \1
+    sub b
+ELSE
+    ldh a, [hX2]
+    add 2 * \1
+ENDC
     ldh [hL + \1], a
     ld l, a
     ld h, HIGH(wPtr)

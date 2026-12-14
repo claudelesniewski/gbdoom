@@ -190,6 +190,11 @@ almost exactly a horizontal shift — which the `SCX` register does for free. So
 was rendered. Render a small guard band (8–16 px per side) so newly revealed edge columns are
 valid. Turning — the motion the eye judges most harshly — would then respond at 60 Hz.
 
+*As built:* there is no guard band; the revealed edge is black. Each frame is rendered at the angle the turn will have reached when it is shown, so a steady turn needs only the shift built up while the frame is on screen. Two details matter:
+
+* **The shift's scale.** A view column turns by 130 BAM per pixel at the centre (focal length 80 px) and 261 at the edges. A single `SCX` value cannot match both. It was 102.4 BAM per pixel, the average over the screen, which made the centre move 27 % too far between frames and jump back by that much at each new frame: 3–5 px in heavy views. It is now 124, the best fit over the middle half of the view. With the angles logged per VBlank in PyBoy, the centre's error is now at most 0.8 px, against 5 px before. The edges still jump by up to about 40 % of the shift, which no uniform scroll can avoid.
+* **Release.** The frames already rendered when the button is let go overshoot by the predicted lead, which was up to about 20 px of shift back. Coasting the turn on to the predicted angle, as walking does (§5.3), removed that shift but made aiming overshoot by up to 12 VBlanks of turn (about 22°) in heavy views, so it was dropped: the frames in flight are shifted back instead, which the centre-true scale now does to within a pixel.
+
 ### ★ 3.7 Fog culling (DOOM's light diminishing, weaponised)
 With 4–7 shades, distant walls are black anyway. Stop portal recursion beyond the distance where
 everything quantises to black. That caps the worst case in large open areas and looks like DOOM.
@@ -200,6 +205,30 @@ It reuses `MakeEdge` with a zero step and `DrawWallS`. The model has the same ru
 ### ★ 3.8 Dynamic resolution
 If the previous frame was slow, drop from 80 to 40 effective columns (4-px columns). Column and
 raster cost halve; geometry cost does not change. It is a cheap safety valve for heavy scenes.
+
+*As built* (`hHalf`, `Renderer.half`): the 80-column buffers stay, and only the even columns are rendered.
+* `SCREENCOL` (`ScreenCol` before round 8) rounds a piece's ends to the first even column, so every window and range starts and ends on an even column.
+* The column loops step two columns (`hStr2`). `MakeEdge` doubles each edge's step, so edge row k of a range is exactly the 80-column row at column 2k.
+* A portal's window for the cell behind ends two columns after its last open column.
+* The rasteriser's odd columns read the even columns' span lists, so each render column is 4 pixels wide. Things are still drawn 2 pixels wide, clipped by the even column's window (`MergeClip`).
+* Bit-exact with the model: `rcheck.py` and `tcheck.py` give 0 differing views in both modes (with `GBHALF=1`), also with fog and random doors.
+
+Measured on the simulator, 40 columns against 80:
+
+| views | `RenderView` | raster | things | whole frame |
+|---|---|---|---|---|
+| 208 random, fog off | 128 k → 103 k (−19 %) | 28.6 k → 26.7 k | unchanged | 169 k → 142 k (−16 %) |
+| 60 near-bound (over 230 k at fog 384), at fog 384 | 258 k → 212 k (−18 %) | 39.1 k → 35.2 k | unchanged | 337 k → 286 k (−15 %) |
+
+Range setup is unchanged, which is why the saving is under the column work's share. The 80-column mode pays little for the stride and the rounding: the full pose survey's median is 13.3 fps against 13.4 before the change.
+
+The pose survey in 40-column mode (`GBHALF=1`, fog off, 7952 poses) gives the ceiling of this valve:
+
+| mode | p1 | p10 | median | ≥ 10 fps | `RenderView` median |
+|---|---|---|---|---|---|
+| 80 columns | 4.5 | 6.2 | 13.3 | 64 % | 101 k |
+| 40 columns | 5.3 | 7.2 | 15.6 | 73 % | 81 k |
+The game uses it as the governor's top level, level 6: fog at 384 units and 40 columns (§5.3). At rest the fog refines back to 80 columns first, then out to off.
 
 ### 3.9 Offline map optimisation
 Merge collinear segs, drop two-sided lines with identical properties on both sides (trigger lines),
@@ -493,6 +522,34 @@ The per-piece code is now close to minimal. Big further gains need fewer pieces 
 
 A one-column range now costs 1,205 cycles instead of 2,012. On the 30 heaviest poses `RenderView` falls by 4.7 % (380.6 k → 362.6 k); on 200 random poses by 2.3 %. The output is unchanged: the model needs no change, and `rcheck.py` and `tcheck.py` still give 0 differing views.
 
+**Fewer round trips (round 6).** A profile of the `cyclecheck.py` views by label found no single large cost, but many loads and stores that only move values between registers, HRAM and WRAM. The cuts, all bit-exact, with their share of the total:
+
+* **Vertices.** `GetVertex` subtracts the player's position straight from the map bank (a vertex's x and y pages are 3 apart, so `INC H` keeps the carry) and enters `VertexAngle` after its own subtraction (`VertexAngleD`). The angle and log distance come back in DE and BC and go into the vertex cache from there, not through HRAM and a second cache read. About 70 cycles less per vertex: the total −1.1 %.
+* **Column loops.** The ceiling span is emitted as soon as yc is known, and yf stays in B for the wall (wall loop) or the floor (portal loop): 6–7 cycles a column. A second edge step in a column sets only L. Together −0.8 %.
+* **`MakeEdge`.** `hEi` holds the edge's address, `LOW(wSE + 6·edge)` (bit 1 still selects the rounding), and the step reuses the start's pointer, so `EdgePtr` is gone: −0.6 %.
+* **`DoPiece`.** A chained vertex a is recognised by comparing it with the last b's index in `hPVb` (a degenerate vertex clears it), so `wPrevV` and its two stores a piece are gone; the rest of the record is found from `hPPtr` (no `wRecF`): −0.4 %.
+* **`ProjectThing`.** The row table loop skips the 24-bit clamp test while the row stays in 0..255, and the row writers of the sprite's 4 colours come from `BlkTab` (56 bytes after `ShadeTab`), not through `CMapTab` and `BlkEnd` one colour at a time: −0.55 %.
+* **Sprite runs.** A run's bytes are the slot-page offsets `ThRun` reads, `P_ROWS + j0`, `P_ROWS + j1` and `P_BLK + 2c` (`mkthings.py`; `gbrender.py` decodes them): 7 cycles a run, `DrawThings` −3.4 %.
+* **Once a frame.** `ClearColumns`, `ThingsBegin` and `FillHoles` moved to `SHADEBANK`, after `BlkTab`. `ClearColumns` fills with `PUSH` from the top down, so an interrupt's pushes land only on bytes not written yet; `wClip`'s first 16 columns are stored plainly, so SP stays 32 bytes above cartridge RAM, as for `RasterFrameEI`. `ThingsBegin`'s loop is unrolled 8 times and `FillHoles` scans the columns through HL. About 1.9 k cycles less a frame, −0.9 %.
+
+On the `cyclecheck` views the total falls by 4.7 % (9.11 M → 8.69 M M-cycles: `RenderView` −5.9 %, `DrawThings` −3.4 %, `RasterFrame` unchanged), and by 4.8 % in 40 columns. ROM0 has 282 bytes free instead of 12. `rcheck.py` (300 views each: doors open, random doors, fog 512, and 40 columns without fog and at 384) and `tcheck.py` (300 views, 150 near things, 60 near in 40 columns, and `GBMOVE=1` 100 views and 100 near) give 0 differing views, and the old and new `ClearColumns` + `FillHoles` agree on 300 random clip and list states.
+
+**Vertex and exponent calls (round 7).** A second profile by label puts `DoPiece` first (15 %), then the raster, `MakeEdge` and the column loops; `VertexAngleD` is 4.9 % and `Exp24` 2.4 %. Two bit-exact cuts:
+
+* **`VertexAngleD`** no longer stores the angle and log distance in HRAM: only `VertexAngle` (things and monsters) does, after calling it. The `LDIST` and `ATAN` lookups share one bank-half computation instead of saving the index on the stack. −0.5 %.
+* **`Exp24` inline** (macro `EXP24`) in `MakeEdge`'s start and step and in `ProjectThing`'s x offset. Its common path (C = 0) jumps straight past the caller's range test. The one-column case of `MakeEdge` moved after the routine so the branches stay in range. Inlining the other four calls in `ProjectThing` would cost about 160 bytes that ROM0 lacks. −0.6 %.
+
+On the `cyclecheck` views the total falls by 1.1 % (8.69 M → 8.59 M M-cycles: `RenderView` −1.5 %), and by 1.3 % in 40 columns. `rcheck.py` (300 views with random doors, and 300 in 40 columns) and `tcheck.py` (300 views and 150 near things) give 0 differing views.
+
+**Screen columns from a table (round 8).** On the 40 heaviest poses of the survey (450–630 k M-cycles each) `DoPiece` is 21 % of the cost, and its two `ScreenCol` calls a piece cost about 40 cycles each: a 2-bank `TAN88` lookup, the rounding, and the 40-column test. `gen.py` now writes the rounded column itself, `(TAN88 + 127) >> 8`, as a one-byte table in bank 54, and the first even column for 40-column mode in bank 55. The macro `SCREENCOL` picks the bank as 54 + `hHalf` and reads the table through DE or HL in place, so `DoPiece` loses the calls, the `PUSH`/`POP` around the first one and `ScreenCol` itself. About 17 cycles each. Bit-exact: `cyclecheck` 8.59 M → 8.50 M M-cycles (−1.0 %; −1.2 % in 40 columns), `rcheck.py` and `tcheck.py` 0 differing views in both modes.
+
+**Small vertex cuts (round 9).** On the heavy poses about 36 pieces a view end left of the window and 16 lie outside the view. Both are known only after both vertices are projected. An earlier reject on vertex b alone would not be exact (a piece whose a wraps past 180° covers the right edge), and they average only 0.6 per cell, so they stay. Two exact cuts instead:
+
+* **`VertexAngleD`.** When the larger of |dx|, |dy| is below `$4000` (nearly always in E1M1), both log lookups use `LOOKUP16` on the tables' first banks instead of `LOOKUP64`: about 14 cycles a vertex.
+* **`DoPiece`.** Vertex b stays in BC (then HL) from the record to `GetVertex`, so `hPVb` is no longer read back, and the chained test compares the bytes directly: about 5 cycles a piece.
+
+`cyclecheck` 8.50 M → 8.48 M M-cycles (−0.26 %; −0.30 % in 40 columns), and −0.35 % on the 40 heaviest poses. `rcheck.py` and `tcheck.py` (also `GBMOVE=1`) give 0 differing views. ROM0 keeps 48 bytes free in the game, for the fist's code. Inlining `GetVertex`'s cached case for vertex b was tried (after moving `Start`'s state setup to `ASSETBANK` for room) and gains nothing: b is rarely cached there, since a cell's next vertex is usually new.
+
 **Game loop.** The renderer writes tiles to SRAM at `$A000`. Four VBlank-time GDMAs of 1280 bytes then copy them into the hidden VRAM bank, and LCDC bit 3 flips the BG map.
 The HUD lives in the window layer, so a flip never touches it. A 32 Hz timer drives movement, so speed does not depend on frame rate (every tick is moved, in steps of at most 3 ticks).
 
@@ -523,7 +580,7 @@ Door portal lines carry a collision flag:
 * After about 4 s open, it closes. If the player would be caught under it once it is too low to pass, it reopens.
 
 Touching the exit switch (linedef 330) stops the game and shows the time in the HUD.
-`tools/gbgame/autoplay.py` plays the real ROM in PyBoy. It plans a breadth-first path of cells and walks from portal midpoint to portal midpoint, setting the angle directly. It goes from the start to the exit switch, through three doors, in **25 s** of level time. This meets the Phase 5 exit criterion, without the lift, which the route does not need.
+`tools/gbgame/autoplay.py` plays the real ROM in PyBoy. It plans a breadth-first path of cells and walks from portal midpoint to portal midpoint, setting the angle directly. It goes from the start to the exit switch, through three doors, in **25 s** of level time. This meets the Phase 5 exit criterion. The route does not need the lift (moving floors, §5.4).
 
 **NudgeView.** When the eye is exactly on a portal line, the portal is culled edge-on and the view breaks.
 Measured against the reference, that leaves 4187 wrong cells per view on the line, 174 at 1 unit away, 34 at 2 and 7 at 3.
@@ -531,7 +588,7 @@ The render position is therefore pushed at least 3 units inside the cell. The co
 
 **Timewarp turning (§3.6).** The VBlank interrupt reads the pad and turns the *live* angle every VBlank. It then scrolls the shown frame by SCX = (shown − live) / 102.4 px, so the view pans at 60 Hz, whatever the render rate.
 On its own, this hit its ±24 px clamp during a steady turn. The time from snapshot to display is about 7 VBlanks.
-So each frame is now rendered at a predicted angle: the live angle plus the current turn rate times the last measured latency. With that, steady turns stay close to centred. Select toggles timewarp, to compare.
+So each frame is now rendered at a predicted angle: the live angle plus the current turn rate times the last measured latency. With that, steady turns stay close to centred. A + Select toggles timewarp, to compare (Select alone before the shotgun, §5.4).
 
 **Movement prediction.** Walking is predicted the same way. After the real move, `Predict` adds the move held now, continued from the last 32 Hz tick to the expected display time: the tick fraction at the snapshot (read from `TIMA`) plus the expected snapshot-to-display time. That is about 34 units when walking with the usual latency of 7 VBlanks, capped at 54, the longest real step. If the real move slid along a wall, only that axis is predicted.
 The predicted point is checked with `TryMove`, like a real move, which also finds its cell. `hCell` holds that cell only while `RenderView` runs.
@@ -572,13 +629,37 @@ At these distances, DOOM's light diminishing has already taken far walls to one 
 | 1024 | 13.0 | 5.6 | 2.9 | 62 % |
 | 768 | 13.2 | 6.1 | 3.0 | 64 % |
 
-The game sets the distance with a governor. It steps between off, 1536, 1024, 768, 512 and 384 units by how many VBlanks the snapshot and the traversal took. Start turns the governor off.
+The game sets the distance with a governor. The levels are off, 1536, 1024, 768, 512 and 384 units. Start turns the governor off.
 
-* **Moving.** A frame of 6 or more VBlanks brings the fog in one step at once. The fog steps out only after 3 frames in a row of 3 or fewer VBlanks.
+* **Moving.** Before each render, `FogPick` takes the level for the view cell and octant from a table, `FogBudget`, and adds the governor's correction (0 to 3 levels). After the render, a frame of 6 or more VBlanks of snapshot and traversal raises the correction by one level at once. It falls by one only after 3 frames in a row of 3 or fewer VBlanks.
+  The correction moves only while it changes the level, so it carries over from one view cell to the next. Before the table, the governor alone set the level, so a heavy view was rendered slowly once before the fog came in.
 * **At rest.** No direction is held, the view is not predicted, and the render pose (position, angle, cell) is the one last rendered. Each frame then steps the fog one step out, up to off, and never back in (`RestCheck`).
   Once the fog is off, nothing is rendered until the pose changes or a door moves or changes state. The main loop still runs once per interrupt, so it notices a key press within a VBlank.
   Moving again restores at once the level the governor had when the player stopped, so the first moving frame is as fast as before.
   A static view with a direction held (pushing against a wall) is not rendered again either, and its level does not change.
+
+**The fog budget table.** `tools/gbmodel/fogtable.py` measures `RenderView` in the simulator. It renders up to 8 standable points per cell, at 16 facings and every level: 20 768 points and facings, about 40 minutes on 4 cores. Level 6 is fog at 384 units in 40-column mode (§3.8).
+An octant takes its centre facing and both edge facings. Each sample needs the lowest level whose cost is within the budget (now 170 k cycles), or within 5 % of the least any level gives, because in some views the cost is in the near walls and fog cannot help. The table holds the 90th percentile of those needs.
+Cells with no standable point take the highest level of their neighbours. The table is 4 bytes a cell (nibbles), 760 bytes in ROM0, committed as `gb/game/fogbudget.inc`. Rerun it after a renderer change:
+
+```
+python3 tools/gbmodel/fogtable.py measure build/rtest.gbc build/rtest.sym build/tables build/maps/E1M1.cells build/map/things.bin build/fogcost.csv
+python3 tools/gbmodel/fogtable.py table build/maps/E1M1.cells build/fogcost.csv 170000 gb/game/fogbudget.inc
+```
+
+Even in views costing over 200 k cycles, fog at 384 units still leaves a median 58 % of the cost (range 40–95 %), because most of the cost is near.
+`tools/gbgame/tour.py` plays the autoplay route with button turning, and looks all the way round every 5 waypoints (about 80 s, 1100–1300 frames). It is deterministic for a given ROM. Results:
+
+| | frames of 8+ VBlanks | frames of 6+ | VBlanks per frame | fog changes per s |
+|---|---|---|---|---|
+| governor only | 6.2 % | 17.4 % | 4.17 | 1.57 |
+| table (budget 200 k, 90th percentile) + correction 0..3 | 3.1 % | 15.8 % | 3.95 | 1.29 |
+| other tunings tried (budget 140–200 k, median to 90th percentile, correction from −2) | 3.6–5.7 % | 14.6–17.8 % | 3.96–4.08 | 1.29–1.77 |
+| with level 6 (40 columns), budget 170 k | **1.2 %** | **12.9 %** | 3.93 | 1.30 |
+| with level 6, budgets 150–230 k | 2.0–4.7 % | 12.5–17.1 % | 3.88–4.11 | 1.30–1.60 |
+
+Without level 6, of the 37 frames still at 8+ VBlanks, 19 were at the closest fog (384 units), 7 at 512 and 11 at lighter levels: views where fog no longer helps, not late fog.
+With level 6 at a 170 k budget, 12 are left, and 184 of the tour's 1042 frames are in 40 columns. The closest fog is used more while moving; at rest the fog still steps out to off. The budget trades the two: at 200 k, 2.4 % of frames take 8+ VBlanks and 7 % are in 40 columns.
 
 The governor used to step out after a single frame of 3 or fewer VBlanks, and the view then flickered while standing still (the web demo's "wall that goes back and forth").
 One fog step changes the cost by about 1.5×, so the 4–5 VBlank dead band was too narrow. The same work also counts one VBlank more or less, depending on where the snapshot falls against VBlank.
@@ -644,6 +725,15 @@ The union can be wrong only where a sprite straddles cells that are also separat
 
 **Drawing.** A run's colour sets or clears each bitplane bit of its 2-pixel column, never a mix. So each colour has its own unrolled row writer of 6 bytes per row, entered by a computed jump, and a row costs 10 cycles.
 
+**Close up.** A strip byte holds 4 columns of 2 pixels. When a sprite is magnified (step under one texel a column, nearer than about 80 units), `MergeCols` (in `SPRBANK`) joins the following columns of the same byte that sample the same texel column through the same clip window to the first one: their bits are added to the masks, and all of them are drawn in one pass over the runs. A run that starts below the column's window ends the column, since the runs are sorted and the rest are below too. Both are bit-exact with the model, which is unchanged.
+
+| zombie (thing 63), facing 270° | 24 units | 32 | 48 | 64 | 96 | 128 |
+|---|---|---|---|---|---|---|
+| `DrawThings` before | 67.2 k | 52.0 k | 34.4 k | 27.2 k | 18.0 k | 13.8 k |
+| after | 33.3 k | 29.4 k | 24.5 k | 24.3 k | 18.1 k | 14.0 k |
+
+The 12 poses of the survey with the most expensive things fall from 126.6 k to 84.2 k mean (max 154.3 k → 110.4 k), 60 random views 16–64 units from a thing from 31.3 k to 24.4 k. In those heavy poses the row writers are now only a fifth of the cost: most of it is the per-run setup of many small, distant things. Unmagnified sprites pay about 9 cycles a column for the test (+0.9 % at 96 and 128 units).
+
 **Correctness.** The model's `Things` class is the spec. `tools/gbmodel/tcheck.py` compares the ROM's final 2bpp strips with it, pixel for pixel: 300 random views and 150 views close to things, all identical.
 
 **Cost** (double-speed M-cycles):
@@ -660,11 +750,164 @@ The scripted walk drops from 15.8 to 15.3 fps, and the autopilot still finishes 
 
 **Pickups.** Things in the player's cell whose centre is within 31 units on both axes disappear if they are pickups. Health and armour bonuses count towards DOOM's items tally, shown on the complete screen ("ITEMS nn/38").
 
+**The weapon.** The pistol is drawn with 8×16 OAM sprites over the view, so it costs the renderer nothing.
+* `tools/gbgame/mkweapon.py` cuts DOOM's PISG A–C and the flash PISF A into objects, placed as DOOM places a player sprite and scaled to the 160×96 view: 11–12 objects a frame (82 tiles in all). Each object takes the better of two 3-colour palettes, gunmetal or skin; the flash has its own.
+* VRAM: the view's tiles moved to the $8800 addressing (same indices, the GDMA copy split at tile 128), which leaves $8000–$87FF of bank 0 to sprites. The HUD's tiles now have the BG-priority attribute and draw their background in colour 1, so the HUD hides the weapon's lower part.
+* The VBlank handler copies an OAM shadow (WRAMX bank 6) with OAM DMA, when it changed and there are at least 2 lines of VBlank left. It then steps the weapon and writes the shadow for the next VBlank.
+* Firing (A without Left or Right) follows DOOM's pistol states in VBlanks: A 7, B 10 with the flash for 12, C 7, B 8, then again while A is held. While ready, the weapon bobs as in `A_WeaponReady`: x = amp·cos p, y = amp·|sin p|, a cycle in 64 tics, up to 8 pixels while walking, from a table at full amplitude. The bob freezes while firing.
+* Cost, measured on the simulator: about 400 M-cycles a VBlank while walking (1.2 % of the CPU), 90 at rest. The renderer's code paths are unchanged. The autopilot still finishes the level and `movecheck.py` passes.
+
+![The weapon: walking, then firing](img/gbc-weapon.png)
+
+**Shooting** (`gb/game/combat.asm`). The shot is resolved with the renderer's own data rather than a ray cast through the map:
+* When the pistol fires, the next turn of the main loop looks through the last render's visible things, front to back. It takes the first monster whose clip window is open in one of the 4 columns about the screen centre (the centre is corrected by the timewarp scroll). A thing's window is the union of the windows of the cells it was seen through, so a wall in front closes it.
+* Damage is DOOM's: 5, 10 or 15. A monster in pain (DOOM's pain chance) or dying shows its hit frame (H) for 5 or 18 ticks; then it is back to normal or a corpse (L). Zombiemen have 20 health, shotgun guys 30.
+* `mkthings.py` adds the two frames to the sprite bank (32 sprites, the table's limit) and the health, pain chance and extra sprite to each monster's record. A changed sprite forces a render at rest.
+* `tcheck.py` still gives 0 differing views (300 random, 150 near things). A test in PyBoy kills a shotgun guy in 5 shots from 256 units, and misses at 8° off.
+
+![Firing at a shotgun guy until it falls](img/gbc-shoot.png)
+
+**Monsters fight back.** A monster wakes when it is seen in a render, or when the pistol fires within 1024 units of it (DOOM wakes them by sound through open sectors). An awake monster:
+* turns to face the player each frame (`VertexAngle` from the player, plus 180°), so it is drawn from the front;
+* fires every 1.5–3.5 s if it was visible in the last render. Seeing it is taken as its line of sight, so a monster behind the player does not fire. Zombiemen fire 1 bullet, shotgun guys 3 pellets, each 3–15 points. DOOM spreads a monster's bullets by up to 22.5°, so the chance of a hit halves with each doubling of distance: 55 % at 128 units, 30 % at 256, 8 % at 1024.
+
+A hit turns the view's palette red for 10 VBlanks. The HUD's second row now shows health (the X and Y readout is gone; the web page still shows the position). At 0 % the screen goes red and the level restarts.
+* There are no attack frames: the sprite bank is full. Instead, a monster that fires is drawn at full brightness for 8 ticks (DOOM's firing frames are full bright) and stands still meanwhile (`TS_FIRE`). Its light row is set to 31, which doubles its brightest shade up close; when any of its timers runs out it takes its cell's light again (`CellLight`).
+* Costs, from the simulator: `ThingThink` is about 510 cycles per awake monster per frame, 12.8 k with all 25 awake.
+* `autoplay.py` and `tour.py` set `wGod`. `tour.py` completes at 3.92 VBlanks a frame, with 1.9 % of frames at 8+.
+* Start-up code and the level-end screen moved to the assets bank to make room in ROM0.
+
+![A shotgun guy fires: the red flash, then the health readout](img/gbc-hurt.png)
+
+**Monsters walk.** An awake monster walks toward the player at 2.25 units a tick (DOOM's zombies: 8 units every 4 tics) and stops 96 units away.
+* **Drawing.** A thing that starts to walk becomes a *mover*. `ThingsBegin` marks movers so that the ROM's cell lists skip them, and `ThingsInCell` then walks the cell's chain of movers in RAM (`wMovHead` per cell, `wMovNext` per thing, WRAMX bank 4). The model's `Things` class does the same, and `tcheck.py` with `GBMOVE=1` moves up to 8 things near each view by up to 128 units: 100 views, 0 differ.
+* **Straddling a portal.** A fixed thing is listed in every cell its sprite's disc touches, so it is clipped by the union of those cells' windows. A mover is now listed the same way, in its own cell's chain and in up to 3 more. `Relist` (`gb/game/relist.asm`, in the collision bank after the records, which must now end by $7600) finds them each time the mover steps: the portals of its cell, passable or not, whose segment passes within 24 units of its centre (about a monster sprite's half width; the test is the segment's bounding box grown by 24 and, for a sloped line, the record's `T` scaled to give 24 units of distance). The extra listings are chain nodes $80 + m + 32k (mover m, k = 0–2), so `wMovNext` stays one page; `wXCell` holds each node's cell, and `ThingsInCell` maps a node back to its thing through `wMovers`. The model's `mover_cells` is the spec, read from the same `col.bin`; `tcheck.py` with `GBMOVE=1` lists its moved things that way, and `tools/gbgame/relistcheck.py` runs the ROM's `Relist` at 400 random places against `mover_cells` (0 differ; 1.5 k M-cycles on average, 3.8 k at most, so about 3 k a frame with two movers stepping). Before, a zombie walking through a doorway vanished while its centre was still behind the door frame:
+* **A mover in its old cell's list.** A mover stays in the ROM's lists of the cells where it was placed. `ThingsBegin` marks it `$FD`, so a list skips it until a chain has projected it; but after that, its slot was valid, and a list met later merged that cell's window into its clip, which the model does not do. Where the two cells overlap on screen, a mover that had walked away could show through its old room's window (one texel in 60 random `GBMOVE=1` views of `tcheck.py`). `ProjectThing` now notes in the slot page (`P_MOV`) whether it was met in a chain, and the lists skip such slots. `tcheck.py` with `GBMOVE=1`: 300 random views and 100 near views, 0 differ; `cyclecheck` +0.08 % (baselines saved again).
+
+  ![A zombie in a doorway, clipped by its own cell's window (left) and by the union of the windows of the cells it reaches (right); model render](img/gbc-straddle.png)
+
+  To make room, `Pickups` moved from ROM0 to the sprite bank (ROM0 about 120 bytes smaller). Up to 32 things can be movers.
+* **Steps.** Each frame, `Think` adds the ticks since the last frame to what each awake monster is owed (up to 10 ticks). `MoveSome` then pays at most 2 monsters, round robin, with the player's `TryMove` started from the monster's cell: the whole step, else each axis alone, else a step to the left or right at random (so a monster held up at a corner works its way round). A monster that changes cell moves to the new cell's chain and takes its floor height and light from a per-cell table (`cellinfo.bin`, from `mkthings.py`). With many monsters awake, each walks slower than full speed.
+* **Cost.** About 2.6 k cycles per step, 5.2 k a frame (simulator), before the solid test below. On the tour, 4.18 VBlanks a frame instead of 3.92, mostly because the monsters now follow the player and stay in view. The tour's numbers now depend on where the monsters gather, which shifts with any change to the game's timing (4.18 to 4.36 VBlanks a frame between two builds that render the same), so they are less useful for comparing renderer changes than the pose survey.
+* **Solid.** Live monsters (asleep or awake, not dying or dead) block the player and each other: after a legal `TryMove`, `Solid` rejects a position within 36 units on both axes of one (the player's radius 16 plus a zombie's 20), unless the step moves away from it. It tests every mover, with a quick x test first, and the fixed things listed for the new cell. It costs about 140 cycles per mover near on x, 35 per mover far away; with 24 movers, two monster steps cost 10.5 k cycles instead of 5.2 k. `wGod` bit 1 lets the test scripts walk through monsters, so `autoplay.py` and `tour.py` keep their routes.
+* Monsters do not open doors.
+* To make room in ROM0: the weapon's 320-byte bob table is gone (the bob uses the sine table at every amplitude), the sine table lost its 64 unused entries, and `WeaponInit` moved to the assets bank.
+
+**Healing.** `Pickups` reports the sprite of what it picked up (`wPicked`), and the game applies DOOM's effect: a health bonus gives 1 % up to 200 %, a stimpack 10 % and a medikit 25 % up to 100 %. `mkthings.py` writes the pickups' sprite numbers to `things.inc`. Armour and ammunition are not modelled.
+
+**Damaging floors.** `mkthings.py` puts each cell's damage per 32 tics in the 4th byte of its `CellInfo` entry, from its sector's special as in DOOM's `P_PlayerInSpecialSector`: 5 points for special 7, 10 for 5, 20 for 4 and 16. E1M1 has only special 7, the nukage (9 cells). `Combat` calls `CombatFar` in the assets bank, which applies the pickups' effects and then, when the level clock's second turns over (`wTimeT + wDoorDt` reaches 32, the phase of DOOM's `leveltime & 31`), takes the damage of the player's cell off `wHealth` (not below 0) with the red flash and hurt sound of `PlayerHurt`, unless bit 0 of `wGod` is set. Moving the pickup test into `CombatFar` makes ROM0 11 bytes smaller. In PyBoy, standing in nukage cells 131 and 146 takes 100 to 50 health in 600 frames, 5 each second, and health stays put in the start room and with `wGod` = 3. The 32 Hz tick makes the period 1 s rather than DOOM's 0.91 s, and the damage does not wait for the player to reach the floor.
+
+**Secrets.** `mkthings.py` also marks the cells of secret sectors (special 9; E1M1's 68, 69 and 70, cells 160–162) in bits 5–7 of the same `CellInfo` byte, one bit per sector, so the damage keeps bits 0–4 (at most 20) and `Nukage` masks it with `$1F`. Each frame, before the damage test, `CombatFar` ORs the player's cell bits into `wSecFound` and, if a bit is new, adds 1 to `wSecrets` (both in cartridge RAM at $A081, cleared in `WeaponInit`). So each secret sector counts once, on first entry, as in DOOM's `P_PlayerInSpecialSector` (which clears the special); unlike DOOM, the player need not be on the floor. The level-end screen gets a fourth row, "SECRET n/3" (an R glyph replaces the unused space in the HUD's tile bank 1; `NSECRETS` comes from `things.inc`). No ROM0 bytes; about 20 M-cycles a frame. In PyBoy, teleporting into cell 160 and then to the exit shows "SECRET 1/3", visiting 160–162 shows "3/3" (a second visit to 160 does not count again), and the autoplay run, which does not pass through the secret door, ends with "SECRET 0/3". With the moving floors, all three can be reached: 69 through the lowered closet and 70 by riding the lift.
+
+**Doors and monsters.** A monster's blocked step opens the shut door it bumped, as the player's does (`BumpDoor`, split out of `UpdateDoors`), except the secret door (slot 1, sector 68), which DOOM's monsters never open; the player's pending bump is kept. In PyBoy a zombie woken behind door 0 opens it and walks through to the player. A monster that wakes plays a short tone on channel 2.
+
+**Sound.** Eight one-shot effects on the APU, each written as one channel's 5 registers (`Sfx`, `SfxTab` in `combat.asm`): the pistol and the monsters' shots on the noise channel, pain and death as falling tones on channel 1 (sweep), the player's grunt and pickups on channel 2, a low noise rumble when a door starts to open, and a short tone when a monster wakes. A new sound on a channel cuts the last one. The pistol's sound starts in the VBlank handler with the muzzle flash, so `Sfx` uses no stack but its own call. To make room in ROM0, `Hitscan` and `Damage` moved to the assets bank (`combatfar.asm`), behind a 7-byte trampoline.
+
+**Music.** An original 16-bar riff in E minor (`music.asm`): palm-muted gallop chugs on E, octave stabs walking down, and a chromatic A–G♯–G–F♯ walk back to E. It plays on channel 3, a buzzy saw-plus-pulse wave at 50 % volume, with kick, snare and hi-hat on the noise channel. A step is one byte (note, drum, long flag), a 16th note every 6 VBlanks (about 149 BPM), so the loop is 256 steps, 25.7 s. A chug is cut after 70 ms by channel 3's length counter, so the driver needs no note-off. ROM0 had 14 bytes free at the end, and the VBlank handler cannot switch ROM banks, since the interrupted code's bank is not recorded anywhere. So `MusicInit` (called from `WeaponInit`) copies the driver and the song into WRAMX bank 5, which nothing else uses, and a 14-byte stub into `wMisc` (WRAM0 `$CEB0`). The stub saves SVBK in B, maps bank 5 and jumps to the driver, which jumps back to the stub to restore SVBK and return. The VBlank handler calls the stub at its exit, so it also runs after a late interrupt. Its return address is pushed and popped with the interrupted code's WRAMX bank mapped, and the driver itself uses no stack, so it is safe while `RasterFrameEI` has SP in WRAMX bank 3. ROM0 grows by 6 bytes: the call, and `ld [wSfxId], a` at the start of `Sfx`. After a noise effect (pistol, a monster's shot, a door) the drums pause for its length (16 to 48 VBlanks), so the music never cuts an effect; channels 1 and 2 are the effects' alone. B + Select turns the music off and on (it undoes the timewarp toggle of the same Select); off, channel 3's DAC is off and the song keeps its place. Cost, in the simulator over two loops: 78 M-cycles on a VBlank without a step (call and return included), up to 183 when a step plays a note and a drum, 90 on average, 0.26 % of the CPU. The renderer and the cycle-check views are unchanged. In PyBoy (`sound_emulated`), 58 s of audio are never silent except while toggled off, and the per-frame loudness of one loop matches the next 1536 VBlanks later (correlation 0.99; 0.02 when offset by one step). The web page needs no code change (its key list now names X + C); M still mutes everything.
+
+**Moving floors.** E1M1 has two (`mkmap.py` `MOVERS`, after linuxdoom's `p_floor.c` and `p_plats.c`). Crossing line 308 (W1, special 36) lowers the imp closet, sector 59, from 96 to −40, the highest neighbouring floor + 8, once. Crossing line 195 (WR, special 88) lowers the lift, sector 70, from 104 to −48, the lowest neighbouring floor; it waits 3 s (96 ticks) and rises again, and the line works again once it is still. Both move 4 units a tick, as in DOOM, and play the door sound when they start and stop. Closet 59 now leads to sector 58 and secret 69. The lift leads to the ledge, sector 62 (secret 70 and the armour bonuses).
+
+* **Renderer.** A moving floor takes the door slot pair 4 + 2k in `wDoorC`: its sector's slot byte is 5 + 2k, the ceiling is at `wDoorC + 2(4 + 2k)` and the current floor at `wDoorC + 2(5 + 2k)`. `DoorCeil` sets the carry for such a slot and points HL at the floor. `LoadSector` and the back sector then read the floor from RAM, and `RenderView` reads the eye height there too. The fast path (no door) gains one untaken `call c` per sector load: `cyclecheck.py` +0.05 % in both modes. The model reads the same `World.sectors`. `rcheck.py ... random` and `tcheck.py` set each moving floor to a random height in its range for every view. Results: 0 of 300 random views differ in either mode (rcheck and tcheck), and 0 of 200 views around the closet and the lift (6 inside them), also with fog 512 and in 40 columns.
+* **Collision.** Lines between a moving floor and another sector are *dynamic* when whether they can be passed depends on the floor height: DOOM's 24-unit step up and 56-unit headroom give a range of floor heights, for example ≤ −24 to step from 58 onto the lift and ≥ 80 to step off it onto the ledge. `build_col` marks these records with flag bit 6, as door portals are marked. A cell holding any gets `$C0 + base` in its door byte, so `DoorShut` finds the line's own pass byte at `wDynPass + base + count left` (`$A0C0..`). A sloped line (three of the closet's) needs a second wall record: its portal record carries T = NEAR·L, which is wrong for the wall test. Lines that are always or never passable over the whole range stay plain portals or walls. Monsters use the same test.
+* **Game** (`movers.asm`, assets bank). `UpdateDoors` (moved there with the rest of the door code, behind 7-byte ROM0 trampolines) also runs `Triggers`: a line fires when the sign of the cross product for the player's position changes between frames inside the line's box + RADIUS. Then `Movers` steps the floors by `wDoorDt` ticks (setting `wThChg` so that the frame is rendered again) and `DynPass` recomputes the 13 pass bytes. The player's eye follows the floor of the cell he stands in, so the lift carries him. ROM0 is 260 bytes smaller than before.
+* **Tests.** `tools/gbgame/lifttest.py` (PyBoy, 19 checks, all pass) runs this sequence. The closet blocks the player before line 308 and lowers after it. He walks through it into 58. The lift blocks him while it is up. Line 195 lowers it; he steps on, rides up (eye +152) and walks onto the ledge. He steps down from the ledge onto the lowered lift and off it into 58, and is blocked from the ledge while the lift is low. `autoplay.py` still prints COMPLETE in 28.5 s (unchanged), and its route crosses both lines.
+* Not done: monsters triggering line 195 (DOOM allows it for special 88), and lowering the floor of things in the closet (DOOM's imps there are not placed).
+
+**Imps.** E1M1's four imps (DOOM's thing 3001) are placed: two in the closet that line 308 lowers, one in sector 74 on the way to the exit and one near the exit. They have DOOM's 60 health and pain chance 200, the pain frame `TROOH1` and the corpse `TROOM0`. They wake, walk and die like the zombiemen. Their attack is one fireball of 3–24 points (DOOM's 3d8, `ImpTab`). It hits at once, with the same odds by distance as the monsters' bullets (`HitTab`), so standing far off still helps. DOOM's fireball is a projectile that flies at 10 units a tic and can be dodged; that, and the imp's claw at close range, are not done.
+
+* **The second sprite bank.** The sprite bank was full: its 32 sprite slots were taken and its runs and code filled it. The sprite table now has 64 slots (`SPRHL` finds an entry for any of them), and sprites with kind bit 3 keep their column tables and runs in bank 53 (`things2.bin`). Bank 53 is built as a copy of bank 51 with `MIRROR SPRBANK, SPR2BANK`, a new directive in our assembler that fills a bank with another's bytes wherever it has no section of its own. So the tables and the row writers are at the same addresses in both banks, and `DrawSlot` just maps the bank of the sprite it is about to draw. `mkthings.py` puts the imp's 7 sprites (2.5 KB) there; they must end before the first bank's runs do (an `ASSERT` checks it), which leaves about 7.5 KB for more. `Pickups` moved after them, into the space that bank 51 uses for runs. The model reads `things2.bin` for sprites of kind bit 3.
+* **On a moving floor.** `CellMov` (from `mkthings.py`) gives each cell its moving floor. While a floor moves, `FollowFloor` sets the floor of every thing in its cells, so the closet's imps go down with it. A monster that walks into such a cell takes the current height (`ThingFloor`, which now holds the part of `Walk` that reads `CellInfo`).
+* **Tests.** `tools/gbgame/imptest.py` (PyBoy, all pass) finds the 4 imps with 60 health and checks that the one in sector 74 is drawn. Awake and with god mode off, it takes the player from 100 to 76; the pistol kills it, leaving its corpse. After line 308, the closet's imps stand at −40. `tcheck.py` gives 0 differing views (`s_doors` 60, near 150, `GBMOVE=1` near 60, `GBHALF=1` near 40), and autoplay still completes the level (god mode). On `cyclecheck`'s 40 fixed views, drawing and projecting the imps costs 0.44 % more in total (`DrawThings` +2.9 %). The near views are picked from the thing list, so they changed, and the baselines were saved again.
+
+  ![An imp in sector 74: seen, firing (full bright), in pain up close, and the lowered closet (PyBoy)](img/gbc-imps.png)
+
+**Ammunition and armour.** The player starts with 50 bullets, as in DOOM. A shot spends one (`Combat`, when it takes the shot), and the pistol does not fire with none left (DOOM would switch to the fist, which we do not have). Clips give 10 and boxes 50, up to 200. Green armour sets 100 % and class 1, blue 200 % and class 2, and an armour bonus adds 1 % up to 200 % (class 1 if there was none).
+
+* **Damage.** `PlayerHurtArmour` does what DOOM's `P_DamageMobj` does for the player: class 1 takes a third of each hit, class 2 half (rounded down), and if that is all the armour left, the armour and its class go. The damaging floors now go through it too, as they do in DOOM.
+* **What is taken.** `PickTab` (`combat.asm`) lists, per sprite, the variable a pickup adds to, its points and most, the armour class, and the value it must be below to be taken, as in DOOM's `P_TouchSpecialThing`. So a stimpack or medikit stays on the floor at 100 % health, green armour at 100 % armour, and bullets at 200. Shells and the shotgun are still taken and do nothing.
+* **HUD.** Four fields in two rows: health and ammunition, then armour and the frame rate. `E1M1` gave way; the level-end screen still shows it.
+* **A fix on the way.** The test found that since the second sprite bank, nothing was picked up: bank 53's runs started at `$4E00`, where bank 51 keeps the per-cell thing lists, and `Pickups` runs with bank 53 mapped. The lists are now in both banks (`mkthings.py`); the fix is on the imps' branch.
+* **Tests.** `tools/gbgame/ammotest.py` (PyBoy, all pass): 50 bullets and the HUD at the start, a shot spends one, no fire with none; a medikit stays at 100 % and is taken at 50 % (75 %); green armour; a clip (20 → 30) and a box (stays at 200, 180 → 200). On nukage (5 a second) with green armour and god mode off, the armour takes 1 of each 5 (health −16, armour −4 in 4 s), and the last point takes the class with it. Autoplay, `imptest.py` and `lifttest.py` still pass. The renderer is unchanged.
+
+  ![The HUD at the start, after a box of bullets and green armour, and on nukage with armour (PyBoy)](img/gbc-ammo.png)
+
+**The shotgun.** E1M1's shotgun is placed and works as DOOM's: picking it up gives 8 shells and raises it at once, shells (4) and boxes (20) add up to 50, and Select swaps weapons. Swapping lowers one weapon 2 pixels a VBlank (DOOM's 6 units a tic) and raises the other, about 0.9 s in all. A shotgun with no shells left gives way to the pistol, and Select will not raise it empty. The HUD's ammunition is the weapon's.
+
+* **Pellets.** A shot is 7 pellets, as in DOOM's `A_FireShotgun`. Each tests 2 columns at an offset of −5 to 5 columns (DOOM's spread of about 5.6°, with more near the centre) and does a pistol bullet's 5, 10 or 15 points to the first live monster there. So an imp 112 units away usually dies from one shot. The pistol's bullet still tests the 4 centre columns.
+* **States.** The shotgun follows DOOM's `S_SGUN1`–`9` at 35 Hz in VBlanks, with its two flash frames (7 and 5 VBlanks). The tables (`WDurP`, `WDurS`, `WFrmP`, `WFrmS`) and per-weapon pointers now live with the frames in WRAMX bank 6, above the OAM shadow (`WDATA`): ROM0 has no room for them, and `WeaponStep`, in the VBlank handler, cannot change the ROM bank. In the game, interrupts during the raster push onto cartridge RAM, so nothing else writes there.
+* **Tiles.** The frames fill all 256 object tiles of the two VRAM banks (`$8000`–`$87FF` of each), which the view does not use: the pistol's 82, then the shotgun's 174, with a fourth object palette for its wood. The last pump frame, `SHTGD0` (62 tiles), did not fit; the one before it, `SHTGC0`, is shown for it.
+* **Controls.** Select alone now swaps weapons; A + Select toggles timewarp; B + Select is still the music.
+* **Dropped shotguns.** The shotgun guys drop theirs (see *Dropped items*).
+* **Tests.** `tools/gbgame/shotguntest.py` (PyBoy, all pass): Select does nothing with only the pistol; shells are kept before the shotgun is found (4); the shotgun gives 8 more and comes up; one shot spends a shell and does 60 damage to an imp at 112 units (a pistol bullet does at most 15); Select swaps both ways; with no shells the pistol comes up, and Select leaves the shotgun down. `ammotest.py`, `imptest.py`, `lifttest.py`, autoplay and `cyclecheck` (renderer unchanged) still pass.
+* **The tour is chaotic.** `tour.py` gave 4.62 VBlanks a frame against 4.49 before. The new ROM boots one tick later (it copies 4 KB of tiles), and from there every frame differs. The old ROM with only 1.5 KB of extra boot copying gives 4.58. So the tour moves 2–3 % with the boot phase alone (`Rand` reads `DIV`, so the monsters move differently); use the `cyclecheck` views to compare renderer costs.
+
+  ![The shotgun: the flash, the pump (SHTGC0), and the imp it killed (PyBoy)](img/gbc-shotgun.png)
+
+**Attack frames.** A monster that fires now shows its firing frame for the 8 ticks of the flash: `POSSF1` and `SPOSF1` (the muzzle flash) and `TROOG1` (the imp's throw), full bright as before. Then it takes its own sprite again, as after pain. Only the front view is stored: a monster fires facing the player, so that is the view the player sees. The 3 sprites (1.1 KB) are a third extra sprite per monster type (`T_EXTRA` + 2) and live in the second sprite bank, which now ends at `$5CC8` (about 6.6 KB left). `tcheck.py` gives 0 differing views (`s_doors` 60, near 150, `GBMOVE=1` near 60), and `cyclecheck` is unchanged in both modes. `imptest.py` now also requires the imp's firing frame; the other tests and autoplay pass.
+
+  ![Firing: an imp throws, a zombieman and a shotgun guy fire (PyBoy)](img/gbc-attack.png)
+
+**Dropped items.** A zombieman that dies drops a clip, and a shotgun guy his shotgun, where they fell, as DOOM's `P_KillMobj` does. A dropped clip gives 5 bullets and a dropped shotgun 4 shells, half of a placed one, as in DOOM (`wPickHalf`). The shotgun also gives the shotgun itself if the player has none.
+
+* **Where they live.** The thing table has 128 slots and E1M1 places 115 things, so `mkthings.py` fills the other 13 with spare records (at 0, 0, in no cell list, `FIRSTDROP` and up; since the fireball, 10 for drops and 3 for fireballs). `Drop` (`combatfar.asm`) takes the next one round robin, so when all of them are lying about, the oldest moves to the newest death. It copies the monster's position, floor and cell, takes the cell's light, and links the item into the cell's chain of movers. It is not added to `wMovers`, as it never moves and the 32 mover places are for monsters. `ThingsBegin` marks the spare slots `$FD`, as it marks movers, so `ThingsInCell` draws them from the chains. `wDrops` opens the chain walk even when nothing has moved yet. A record's `T_PAIN` byte marks a spare slot that is already in a chain, so that it is unlinked before it moves.
+* **Picking up.** `Pickups` now also walks the chain of the player's cell, after its ROM list, skipping the nodes of movers listed from other cells.
+* **Cost.** `ThingsBegin` loops over 128 slots instead of 115: `cyclecheck` +0.12 % (baselines saved again). It stays bit-exact: `tcheck.py` gives 0 differing views (`s_doors` 60, near 150, `GBMOVE=1` near 60). A drop is not linked into the chains of the cells it reaches (`Relist`), so one lying across a portal can be cut off there.
+* **Tests.** `tools/gbgame/droptest.py` (PyBoy, all pass): a zombieman shot dead drops a clip where it fell, which is drawn and gives 5; a shotgun guy's shotgun gives the shotgun and 4 shells; with the slots used up, the next death takes the oldest slot over, and the clip is drawn and picked up at its new place. The other tests and autoplay pass.
+
+  ![A zombieman's clip by its corpse, and a clip moved to a later death (PyBoy)](img/gbc-drops.png)
+
+**The imp's fireball and claw.** Imps hit the player at once with the bullets' odds before. Now, as in DOOM's `A_TroopAttack`, an imp within melee range (60 units, `MELEED`) claws for 3–24 points, always hitting, and further away throws a fireball (`ImpAttack`, `combatfar.asm`).
+
+* **Slots.** The last 3 of the 128 thing slots are for fireballs (`FIRSTMISS`; 10 are left for drops). An imp fires only if one is free. The fireball is drawn from its cell's chain like a drop, at full brightness, with DOOM's frames `BAL1` A/B in flight and C/D/E bursting (5 sprites in the second sprite bank, quantised with a higher gain since they are full bright).
+* **Flight.** It flies at 11 units a tick (DOOM's 10 units a tic) in the direction the imp faces, in steps of 22 units every 2 ticks (`Fly`, `FlyStep`), each checked with `TryAt` from its cell: a wall, a closed door or a step too high for the player bursts it. It starts at the imp's floor + 32 and aims at the player's floor + 32 when he will be reached, as `P_SpawnMissile` does (`Aim`: DOOM's approximate distance, then the height change per step in 8.8). It goes through monsters (DOOM's hit them). A step that would bring it within 22 units of the player (his radius 16 + its 6) hurts him for 3–24 and bursts it where it is. So it can be dodged: one fired at where the player was flies on to a wall.
+* **Cost.** Each step is one `TryAt`, as a monster's walking step is (not measured on its own; two walking steps with `Solid` and `Relist` cost about 5.2 k cycles), and a fireball takes up to 3 a frame at 6 ticks a frame. `Think` hands a fireball (state 4 or 5) to `Fly` with one bit test, so the monsters' path is unchanged. The renderer is unchanged.
+* **Across portals.** A fireball was listed only in its own cell's chain, so it was clipped by that cell's window and cut off where it crossed a portal. Now it joins `wMovers` when first thrown (`MissRelist`) and stays there as its slot is reused, so `Relist` lists it in the cells its sprite reaches after every step, as for a walking monster (about 1.5 k cycles a step). With all 29 of E1M1's monsters walking and the 3 fireballs, `wMovers` (32) is exactly full; past that a fireball falls back to its own cell's chain. `ThingsBegin` now skips a mover that is gone (a spent fireball), as its extra listings stay in their chains until the slot is thrown again. Drops are still listed only in their own cell: they do not move, and making them movers would overflow `wMovers`.
+* **Drops across portals.** A dropped item is now listed in the chains of the other cells its sprite reaches, as a mover is, so an item that falls by a doorway is no longer cut off at the portal. `Relist` became `RelistNodes`, which takes a thing, its first node and the stride between its nodes: a mover keeps the nodes $80 + m + 32k, and `DropRelist` gives the item in spare slot d (thing `FIRSTDROP` + d) the nodes $E0 + d + 10k (k = 0–2, up to $FD), which `wMovers` (full on E1M1) did not have room for. `ThingsInCell` maps a node of $E0 or more back to its item by subtracting 10 until it is below $E0. `Drop` calls it once, through a ROM0 trampoline (`DropRelistAsset`), keeping `wNX`, `wNY` and `wNCell` for the fireball step that may have killed the monster. Checks: `tcheck.py` with `GBMOVE=1 GBDROP=1` copies the moved things into the drop slots and lists them through these nodes (100 near views, 0 differ; also 0 with `GBMOVE=1` alone and on 100 sample views); `relistcheck.py` now relists drops as well as movers (400 places, 0 differ); `droptest.py` kills a zombieman moved next to a portal and finds its clip in the chain of the cell across it. `cyclecheck` +0.00 % in both modes.
+* **Infighting.** A monster hurt by a monster of another kind (a fireball: `BallThing`) or by any monster's bullets or claw turns on its attacker, as in DOOM: `Provoke` wakes it and records the attacker's id + 1 in `wTgt` (WRAMX bank 4, $DC00, one byte per thing; 0 is the player). While a monster with a live target thinks, `TgtOn` swaps the target's x, y into `hPX`, `hPY` (the player's are kept in `wTgtSv` and put back by `TgtOff`), so `Face`, `Approach` and the imp's `Aim` turn, walk and throw at the target unchanged; `Seen` passes, and `PlayerHurt` sends the damage to the target (`DamageN`), which turns on the attacker in turn. When the target is dead, `TgtOn` clears the entry and the monster goes back to the player. Simplified: a monster shoots its target without a line of sight, and switches to the latest attacker at once (DOOM keeps a target for a while, `threshold`). `Attack`, `PlayerHurt` and their tables moved to the asset bank (a ROM0 stub maps it), which leaves 169 bytes of ROM0 free. Test: `tools/gbgame/infighttest.py` (a zombieman given an imp as its target faces and hurts it, the imp turns on it, one dies, and the survivor goes back to the player); `firetest.py` checks that the zombieman a fireball hits turns on the imp.
+* **Hitting monsters.** A fireball now bursts on a live monster or barrel within 26 units (its radius 6 plus 20, on the larger axis) of where it would step, as DOOM's `PIT_CheckThing` stops a missile (`BallThing`, run after the player test in each step). The thing takes (rand % 8 + 1) × 3 through `DamageN`, so it can be hurt, killed (dropping its item) or, for a barrel, set off. As in DOOM, the imp that threw it is passed through, and a thing of the thrower's kind (another imp) stops it unhurt. `wFlyOwn` keeps each fireball's thrower. The test walks the things below the fireball slots, about 2 k cycles a step.
+* **Walk-over lines.** `firetest.py` showed that a slow frame could carry the player more than `RADIUS` past a line, so that `Triggers` saw the side change but took him for beyond the line's ends: line 308 failed to lower the closet in `lifttest.py`. It now tests the point halfway between his positions in the two frames.
+* **Tests.** `tools/gbgame/firetest.py` (PyBoy, all pass): from 170 units an awake imp throws a fireball that takes a spare slot, flies at the player, is drawn, hurts him and bursts, then frees its slot; one the player steps away from bursts on a wall without hurting him; at 50 units the imp claws, with no fireball. `tcheck.py` gives 0 differing views (`s_doors` 60, near 150, `GBMOVE=1` near 60), `cyclecheck` +0.00 %. The other tests and autoplay pass.
+
+  ![An imp throws a fireball, which flies at the player and bursts on him (PyBoy)](img/gbc-fireball.png)
+
+**Barrels.** E1M1's 6 barrels now explode, as DOOM's `MT_BARREL`.
+
+* **Shooting one.** A barrel has 20 health (`mkthings.py`), so the shots find it like a monster, and it is solid. A pain chance of 0 marks it: it neither wakes (`Wake`) nor feels pain, and drops nothing.
+* **Bursting.** Killed, it shows `BEXP` A–E full bright, 6 ticks each (5 sprites in the second sprite bank; `Barrel`, `combatfar.asm`, run by `Fly` for state 6). It sounds at C. At D it hurts the player and every live thing within 128 units by 128 less the distance (`Explode`, DOOM's `A_Explode` and `P_RadiusAttack`: the distance on the larger axis, less the target's radius, 16 for the player and 20 for things). `DamageN` gives a thing a set number of points; `Damage` now picks a bullet's and calls it. So a barrel sets off another one nearby, and kills or hurts the monsters next to it. Not checked: line of sight, so a wall does not shield. Then it is gone (`wThGone`).
+* **Tests.** `tools/gbgame/barreltest.py` (PyBoy, all pass): 6 barrels, still; one shot from 90 units shows its 5 frames, hurts the player by exactly 54 (128 − (90 − 16)) and is gone; shooting one of the two barrels 112 units apart sets off the other. `droptest.py` now tells zombiemen from barrels (both have 20 health) by the pain chance. `tcheck.py` 0 differing views, `cyclecheck` +0.00 %; the other tests and autoplay pass.
+
+  ![A barrel shot from 160 units: lit, bursting, the blast, the smoke (PyBoy)](img/gbc-barrel.png)
+
+**Light effects.** E1M1's four light specials now work, by linuxdoom's `p_lights.c`: sector 40 blinks at random (special 1), sectors 44 and 45 glow (8), and sector 72, by the exit, strobes slowly in sync (12).
+
+* **Renderer.** The sector record's unused sky byte is now a light slot (`mkmap.LIGHTS`; 44 and 45 share one). For a slot, `LoadSector` takes the ceiling and floor shades from `wLight` in WRAM0 ($CEC0, 3 bytes a slot), with a dim in shade rows; `DoPiece` subtracts that dim from each piece's light row. So the walls, ceiling and floor of the sector darken together, and a fog wall takes the back sector's dimmed shades. `mkmap.py` limits the dim so that no row goes below 0, so the hot path needs no clamp: one `sub [hl]` a piece. The model's `Renderer.shade` applies the same rule. Cost: `cyclecheck` +0.10 % (full) and +0.11 % (40 columns). Sprites keep the sector's static light.
+* **Game.** `Lights` (`movers.asm`) steps each slot once per tick, as DOOM's thinkers do per tic: a blink goes to the darkest neighbour light for (rand & 7) + 1 ticks and back for (rand & 64) + 1; a glow moves 8 a tick between its light and the darkest neighbour's, turning where it would reach either; a strobe is dark 35 ticks, bright 5. It then copies each slot's shades and dim from a table (`LIGHTROWS`, by light / 8) into `wLight`, and sets `wThChg` if they changed, so a still player sees the light change.
+* **Tests.** `rcheck.py ... random` and `tcheck.py` now set each slot to a random light per view: 0 differing views (rcheck 400 views at fog 0 and at 512, 300 in 40 columns at 384; tcheck 200). With the model's dims left out, 26 of the 400 differ, so the views do reach the effects. `tools/gbgame/lighttest.py` (PyBoy, all pass) checks the light levels each slot takes over 3 000 frames and that the screen changes. The other tests and autoplay pass.
+
+  ![The exit room's strobe (top) and the blinking lamp (bottom), bright and dark (PyBoy)](img/gbc-lights.png)
+
+![Three zombiemen leave their room and walk up to the player (left to right: 0.5, 2, 4 and 10 s)](img/gbc-walk.png)
+
 Reproduce with:
 
 ```
 python3 tools/gbmodel/tcheck.py build/rtest.gbc build/rtest.sym build/tables build/maps/E1M1.cells build/map/things.bin build/s_doors.csv 300
+python3 tools/gbmodel/rcheck.py build/rtest.gbc build/rtest.sym build/tables build/maps/E1M1.cells build/s_doors.csv 300 0 random
+python3 tools/gbgame/lifttest.py build/game.gbc build/game.sym build/maps/E1M1.cells    # moving floors
+python3 tools/gbgame/imptest.py build/game.gbc build/game.sym build/maps/E1M1.cells build/map/things.inc    # imps
+python3 tools/gbgame/ammotest.py build/game.gbc build/game.sym build/maps/E1M1.cells build/map/things.inc    # ammunition, armour
+python3 tools/gbgame/shotguntest.py build/game.gbc build/game.sym build/maps/E1M1.cells build/map/things.inc    # the shotgun
+python3 tools/gbgame/droptest.py build/game.gbc build/game.sym build/maps/E1M1.cells build/map/things.inc    # dropped items
 python3 tools/gbmodel/tcheck.py build/rtest.gbc build/rtest.sym build/tables build/maps/E1M1.cells build/map/things.bin x 150 near
+GBMOVE=1 python3 tools/gbmodel/tcheck.py build/rtest.gbc build/rtest.sym build/tables build/maps/E1M1.cells build/map/things.bin x 100 near
+```
+
+**Cycle-count check.** `tools/gbmodel/cyclecheck.py` catches slowdowns. It runs 50 fixed views through `RenderView`, `RasterFrame` and `DrawThings` on `build/rtest.gbc` (doors open, no fog): every 100th view of `build/s_doors.csv` and 10 views near things, made as in `tcheck.py`'s near mode. It compares the M-cycles with `docs/data/cycles-baseline.csv` (with `--half`, 40 columns, `cycles-baseline-half.csv`). It fails if the total rises by more than 1 % or any view by more than 5 %, and lists the worst views. The baseline stores the views, so the check needs only the build, and it takes about 5 s. CI cannot run it, because the tables come from the WAD. The baselines now hold 8.48 million M-cycles (`RenderView` 6.20 M, `RasterFrame` 1.67 M, `DrawThings` 0.61 M), and 7.02 million with `--half` (round 9, §5.3). Adding the imps changed which views are near things, so the two halves of the baseline are not comparable across that change.
+
+```
+python3 tools/gbmodel/cyclecheck.py            # and with --half
+python3 tools/gbmodel/cyclecheck.py --save docs/data/cycles-baseline.csv   # after an intended change
+python3 tools/gbmodel/cyclecheck.py --half --save docs/data/cycles-baseline-half.csv
 ```
 
 ### 5.5 Frame rate by pose
@@ -674,6 +917,23 @@ It renders every point of a 64-unit grid over E1M1 where the player can stand (9
 A point counts if its cell is tall enough and the game's collision test accepts it. Before round 4, the survey also took 1016 poses inside walls or within the player's radius of one, which often see almost nothing; the tables below compare on standable poses only.
 Each render is `RenderView`, `RasterFrame` and `DrawThings`, with doors open, things in place and no fog.
 fps here is 2²¹ / (those cycles + 15 k for the game), capped at the 19.9 fps of the 3-VBlank copy.
+The 15 k is low for a live level. `LOOPPROF=1 tools/gbgame/autoplay.py …` times each main-loop pass by routine on the autopilot's run through E1M1 with monsters awake (383 passes, 155.8 k M-cycles each, 13.5 fps). Before the render, the game takes 41.6 k:
+
+| from the entry of | to the next | M-cycles per pass |
+|---|---|---:|
+| `UpdatePlayer` (with `Pickups`) | `UpdateDoors` | 14.3 k |
+| `UpdateDoors` | `Combat` | 4.8 k |
+| `Combat` (with `CombatFar`, `Shoot`, `WakeNear`, `WakeSeen`) | `ThingThink` | 0.5 k |
+| `ThingThink` (260 of 383 passes) | `MoveSome` | 9.8 k |
+| `MoveSome` | `LevelClock` | 11.8 k |
+| `MainLoop`, `LevelClock`, `RestCheck`, `FogPick` | | 0.5 k |
+| `RenderView` (with `FogGovernor`) | `RasterFrameEI` | 74.0 k |
+| `RasterFrameEI` | `DrawThings` | 27.9 k |
+| `DrawThings`, the copy wait | `UpdateHud` | 9.1 k |
+| `UpdateHud` | `MainLoop` | 3.2 k |
+
+The survey keeps the 15 k so that rounds stay comparable; the game loop is the next place to cut.
+For one routine's exact cost, `REPLAY=TryAt,Face,... autoplay.py …` copies PyBoy's state into the SM83 simulator at each call and runs the call there (interrupts excluded). PyBoy's own timings, from LY and DIV, are only good for long stretches: it updates those registers lazily, and a 200-cycle routine can read as 500.
 
 ![fps by position: mean over facings, and the worst facing with its direction](img/gbc-pose-fps.png)
 
@@ -681,16 +941,18 @@ The map shows the current renderer. Each table gives the first survey (depth-fir
 
 | | median | p10 | p1 | worst |
 |---|---|---|---|---|
-| all poses (7936 → 7952) | 12.2 → 13.4 | 4.6 → 6.2 | 3.0 → 4.5 | 1.9 → 3.1 |
-| worst facing at each position | 5.0 → 6.5 | 3.2 → 4.7 | | |
+| all poses (7936 → 7960) | 12.2 → 14.4 | 4.6 → 6.7 | 3.0 → 4.9 | 1.9 → 3.4 |
+| worst facing at each position | 5.0 → 7.1 | 3.2 → 5.1 | | |
 | best facing at each position | 19.9 (capped) | | | |
 
 | Facing | E | NE | N | NW | W | SW | S | SE |
 |---|---|---|---|---|---|---|---|---|
-| median fps | 10.2 → 11.7 | 12.2 → 13.1 | 15.0 → 16.4 | 11.2 → 12.4 | 9.4 → 11.5 | 12.4 → 13.4 | 14.7 → 15.9 | 12.2 → 13.1 |
-| p10 fps | 4.4 → 6.3 | 4.9 → 6.9 | 6.5 → 7.4 | 4.5 → 5.8 | 3.9 → 5.6 | 4.2 → 5.8 | 6.1 → 7.3 | 4.7 → 6.0 |
+| median fps | 10.2 → 12.5 | 12.2 → 14.1 | 15.0 → 17.3 | 11.2 → 13.4 | 9.4 → 12.5 | 12.4 → 14.4 | 14.7 → 17.0 | 12.2 → 13.9 |
+| p10 fps | 4.4 → 6.8 | 4.9 → 7.4 | 6.5 → 8.0 | 4.5 → 6.3 | 3.9 → 6.2 | 4.2 → 6.3 | 6.1 → 7.7 | 4.7 → 6.5 |
 
-The four rounds help the heavy tail most: p1 rises by 50 % and the worst pose by 63 %, the median by 10 %. The best/worst facing ratio at a position falls from 3.6× to 2.7× (max 8.7× → 5.4×).
+Round 18 (`VertexAngleD`'s clamp test and degenerate exit) takes `RenderView` from 113.66 k to 113.59 k M-cycles on average (−0.06 %); the survey's median rounds to 14.4 fps. Round 17 (`VertexAngleD` composes the octant from a table) takes `RenderView` from 113.9 k to 113.7 k M-cycles on average (−0.2 %); facing W, p10 6.1 → 6.2 fps. Round 16 (`ColLogSin` falls into `LogSin`) takes `RenderView` from 114.0 k to 113.9 k M-cycles on average (−0.1 %). Round 15 (`DoPiece`'s range stores through HL) takes `RenderView` from 114.2 k to 114.0 k M-cycles on average (−0.15 %); the table rows move by at most 0.1 fps. Round 14 (`DoPiece`'s vertex stores through HL) takes `RenderView` from 114.6 k to 114.2 k M-cycles on average (−0.3 %); p5 5.8 → 5.9 fps, 69 % of poses at 10 fps or more, the worst pose 3.3 → 3.4 fps. Round 13 (`SATADD` and `MakeEdge`'s step sign) takes `RenderView` from 114.9 k to 114.6 k M-cycles on average (−0.2 %); the median reaches 14.3 fps. Round 12 (`MakeEdge`'s edge start in one 24-bit pass) takes `RenderView` from 115.3 k to 114.9 k M-cycles on average (−0.4 %); p25 8.8 → 8.9 fps, the rest within 0.05 fps. Round 11 (`ProjectThing`'s row loop, 4 rows a pass with K2 in BC) takes `RenderView` from 115.8 k to 115.3 k M-cycles on average (−0.5 %): p1 4.8 → 4.9, p10 6.6 → 6.7 fps, the median stays at 14.2. Round 10 (sprite column cuts) leaves these figures as they were; `DrawThings` falls from 9.08 k to 8.93 k M-cycles on average and from 107 k to 105 k at worst. Round 9 (small vertex cuts, §5.3) moves the median to 14.2 fps and leaves the tail within 0.05 fps. Round 8 (screen columns from a table, §5.3) adds about 1 % more: median 14.0 → 14.1, p5 5.7 → 5.8, p10 6.5 → 6.6, the worst pose 3.2 → 3.3 fps. Round 7 (vertex and exponent calls, §5.3) adds about 1 %: median 13.9 → 14.0, p10 6.4 → 6.5, p1 4.7 → 4.8 fps; the worst pose stays at 3.2. Round 6 (fewer round trips, §5.3) lifts the whole distribution by 3–5 %: median 13.4 → 13.9, p10 6.2 → 6.4, p1 4.5 → 4.7, the worst pose 3.1 → 3.2 fps. Round 5 (cheaper sprite drawing, `DrawThings` close up and run setup) leaves these figures within 0.1 fps: things are a small share of most poses. Its gain is in the things' own tail. Against an earlier survey of the same poses, `DrawThings` falls from 10.3 k to 8.9 k M-cycles on average and from 164 k to 110 k at worst.
+
+The rounds help the heavy tail most: p1 rises by 60 % and the worst pose by 74 %, the median by 16 %. The best/worst facing ratio at a position falls from 3.6× to 2.6× (max 8.7× → 5.2×).
 
 * **Facing matters more than position.** At a typical position the best facing renders 2.7× faster than the worst (p90 4.0×, max 5.4×; first survey 3.6×, 6.0×, 8.7×).
   Nearly every position has a facing at the 19.9 fps cap, usually into a nearby wall, and one below 6 fps.
@@ -849,7 +1111,7 @@ python3 tools/mapcomp/build.py wad/DOOM1.WAD E1M1 build/maps                    
 | 2 | **PC reference renderer** (C) using the *exact* GBC algorithms & number formats, with an op-cost counter | Pixel-correct PNGs at 160×96; cycle estimates over thousands of sampled viewpoints (avg / p95 / max). Algorithm and costs done ✅; fixed-point formats to do |
 | 3 | **GBC skeleton** (RGBDS): double-buffered tile framebuffer, HDMA, HUD window, input, timewarp; microbenchmarks of log lookup, column step and strip raster | Runs in an emulator; measured cycles match the model. Done ✅ (§5.2, §5.3) |
 | 4 | Port the renderer to SM83 asm; profile in an emulator with cycle counters | Walk around E1M1 at the target frame rate. Walkable, bit-exact against the model, 12.9 fps median (§5.3) ✅; heavy tail still below target |
-| 5 | Movement, collision, doors and lifts (16-bit sim at reduced tic rate) | Can complete E1M1 without monsters ✅ (§5.3: doors and the exit switch; the autopilot finishes in 25 s). The lift is not needed on the route and is still to do |
+| 5 | Movement, collision, doors and lifts (16-bit sim at reduced tic rate) | Can complete E1M1 without monsters ✅ (§5.3: doors and the exit switch; the autopilot finishes in 25 s). The closet and the lift move too (§5.4) |
 | 6 | Things: items and monsters (prescaled silhouettes), weapon sprites, simple AI, sound effects | Playable E1M1. Things are drawn and clipped, bit-exact, and items can be picked up (§5.4); monsters do not move or fight yet |
 | 7 | Polish: CGB palette hues per material, floor shade bands, cheap procedural "textures" (stripes and panels from the wall u-coordinate) | Looks like DOOM, squinting |
 
@@ -911,7 +1173,7 @@ Closing the gap to the §5.2 targets now depends on the heavy-tail work: fog, dy
    * Data: `mkmap.py` stores the reverse piece's index in the piece record's back-sector byte. A portal reads its back sector from the neighbour's cell record instead.
    * Walked whole, from piece 0: the viewer's cell, the 5 portals with no exact reverse (T-junctions), and the 21 cells that rounding to integer vertices made non-convex. In those cells, the stop skipped 1-unit wall stubs: in 20 of 20 000 random views, up to 93 pixels each.
    * Check: the model can test every skipped piece against the window. None would have been visible, over 20 000 random views and the 300 heaviest poses.
-   * `DoPiece` also finds the right column first, and drops a piece that ends left of xl before the second `ScreenCol`.
+   * `DoPiece` also finds the right column first, and drops a piece that ends left of xl before the second `SCREENCOL`.
 
    On the 300 heaviest poses, a frame tests 184 pieces instead of 297, and transforms 89 vertices instead of 99. `RenderView` falls from 374 k to 351 k cycles (−6.4 %), p90 from 440 k to 413 k, and the worst from 580 k to 531 k.
    Over `rcheck.py`'s 300 views: mean 142 k → 135 k, p90 291 k → 274 k, max 404 k → 370 k. With fog at 512: mean 107 k → 104 k.
@@ -920,20 +1182,32 @@ Closing the gap to the §5.2 targets now depends on the heavy-tail work: fog, dy
 4. ~~**A better fog test.**~~ ~~Test the segment distance, not the infinite line, and test it at internal portals too.~~ Done (`FogFar`): a portal's nearest point is the foot of the perpendicular if it falls between the ends (the ends' `cos(θ − φ)` differ in sign), otherwise its nearer end. Bit-exact; see the fog table in §5.5. The game's governor now steps down to 512 and 384 units as well.
 5. ~~**Cheaper range setup.**~~ Done for narrow ranges (§5.3, *Narrow ranges*): `RenderView` −4.7 % on the heaviest poses.
 6. ~~**Fog backdrop.**~~ Done (§3.7): a fogged portal shows a flat wall in the far room's colours, not black.
+7. ~~**Turning jump-back.**~~ Done (§3.6): the timewarp shift had the wrong scale for the centre of the view.
 
-**Open, in priority order** (re-prioritised 11 Dec 2026):
+**Open, in priority order** (re-prioritised 12 Dec 2026):
 
-1. **Turning jump-back.** A frame is rendered at the angle the turn will have reached when it is shown, assuming the button stays held (up to 12 VBlanks ahead, about 40 px). On release, the frames in flight overshoot. Timewarp shifts them back only up to 24 px, so the rest shows as a jump-back. The same happens in reverse when a turn starts. Fix as for walking: coast the turn on release to the angle already predicted, and make the shift cover the whole lead.
-2. **Fog budget before rendering.** A per-(cell, octant) table of fog distances, so the governor sets the fog for a heavy view before rendering it instead of a frame late. That would remove most fog pops, and the slow frame that triggers them.
-3. **Near/far split.** Re-render only the near cells every frame. Reuse the far part from an older full render: reproject its per-column span lists, which carry depth, so each column gets its own correct parallax.
-   Refresh the far part every few frames, so its traversal cost is spread out, and fill uncovered gaps from neighbouring spans. Prototype in the model first: how much is near, and how bad the reprojection error is.
-4. **Smaller setup and traversal cuts.** Cache log|h| of the front sector's floor and ceiling per cell visit (about 80 cycles a range). A faster `GetVertex`/`VertexAngle`. Raster skipping of unchanged strips.
-5. **Timewarp for walking (experiment).**
-   * Vertical zoom about the horizon, at whole-pixel precision: change `SCY` at the few scanlines where the source row steps (LYC interrupts).
-   * Horizontal zoom by rewriting the BG map so that tile columns repeat or drop out, 8 px at a time.
-   * Flat shading should hide repeated tiles inside walls. The artefacts are at wall edges and at the pop when the true frame arrives.
-6. **Dynamic resolution** (40 columns in heavy views, about 15 % on a median view by the cost model), interlaced columns, distance LOD.
-7. **Game:** monsters that wake, walk and shoot; a weapon on OAM sprites with bob; the lift; sound; CGB hues; procedural wall textures; a cycle-count regression check in CI.
+1. ~~**Fog budget before rendering.**~~ Done (§5.3, *The fog budget table*): frames of 8+ VBlanks on the tour fall from 6.2 % to 3.1 %, and fog changes from 1.57 to 1.29 a second. What is left is mostly views where even the closest fog does not help.
+2. ~~**Near/far split.**~~ Measured and set aside. The idea: re-render only the near cells every frame, and reuse the far part from an older full render by reprojecting its per-column span lists.
+   * **How much is near.** From `fogcost.csv`, the part within 384 units costs a median 58 % (40–95 %) of views over 200 k cycles. So the split can gain at most the fog's own 1.7× there, before the reprojection cost.
+   * **Where the slow frames are.** In the views still over budget at 384 units (479 of the 11 363 samples measured at every level), almost all the cost is near. A profile of 32 of them at fog 384 (mean 253 k cycles): range setup 39 % (`DoPiece`, `MakeEdge`, `Exp24`, `LogSin`, `ColLogSin`, `EdgePtr`), column drawing 31 % (`DrawWall*`, `DrawPortal*`), vertices 8 %, things 7 %.
+   * **Conclusion.** The split would buy the fog's speed with reprojected far rooms instead of a backdrop: a quality gain, not a speed gain. The span lists carry no depth, so it would need a depth per column, a second set of buffers, and gap filling, and it does nothing for the slow frames left. Dynamic resolution (5) and cheaper range setup (3) address those.
+3. **Smaller setup and traversal cuts.** Measured; little is left. Per range, setup costs about 1.9 k cycles, and the ranges in near-bound views are narrow (6.6 columns on average), so setup outweighs drawing. But the setup is spread thin: `Exp24` 9 %, `DoPiece.shaded` 8 %, `MakeEdge` 25 % over many labels, `ColLogSin` 6 %, `LogSin` 9 %, `EdgePtr` 4 %.
+   * ~~Caching log|h| of the front floor and ceiling per cell visit.~~ Tried for the front floor (eager in `LoadSector`, and lazy on first use): `RenderView` got 0.1–0.2 % slower on 100 rcheck views (mean 131.6 k → 131.7 k M-cycles, output identical). The front-floor edge is rarely needed twice in one cell visit, so the cache only adds work; the ceiling would fare the same.
+   * Reusing a range's setup for the next collinear piece on the same line would cover only 7.5 % of ranges (94 of 1 247 in near-bound views, 152 of 2 185 in random ones).
+   * The rasteriser (30 k cycles a frame, 17 % of a median frame) already writes runs with `PUSH`.
+   * `GetVertex` and `VertexAngle` cost about 200 cycles per vertex, all table lookups. Round 6 (§5.3) took out about 70 cycles of moves between HRAM and the vertex cache.
+   * Since monsters walk up to the player, sprites at 64–128 units are common. One zombie at 96 units costs 19 k cycles in `DrawThings` (`RenderView` 72 k): 99 runs at about 157 cycles each, of which about 100 are `ThRun`'s per-run setup (row lookups, clipping, the row writer's entry address) and the rest 10 cycles a row. Cutting that setup would save perhaps 5 % of a frame with monsters close.
+   * First cuts done: the `Mul6` table holds −6n so the writer's entry is an add, the run counter lives in D (clipping reads `rows[j1]` through HL), and the slot page sits in HRAM. That saves about 11 cycles a run: 19.1 k → 18.0 k at 96 units, 28.9 k → 27.2 k at 64 (−6 %), `DrawThings` −5.5 % on the `cyclecheck` views, bit-exact. Keeping the shade masks in B and C for a whole column needs more free registers; a per-colour entry table (about 16 cycles a run) needs 1 KiB that `SPRBANK` lacks. Round 6 (§5.3) stores a run's bytes as the slot-page offsets `ThRun` uses: 7 cycles a run, `DrawThings` −3.4 %.
+   * ~~The one clear spike is `DrawThings` with a sprite close up: 140 of 7 952 poses spend over 60 k cycles on things, up to 164 k.~~ Done (§5.4, *Close up*): columns of a strip byte with the same texel column and window are drawn in one pass, and a run below the window ends the column. A zombie at 24–32 units costs 44–50 % less, the 12 worst poses 33 % less (126.6 k → 84.2 k mean), `DrawThings` −7.4 % on the `cyclecheck` views. Not done: sharing a run list across the strip boundary (the bytes differ, only the setup would be saved).
+4. **Timewarp for walking (experiment).** Deferred.
+   * Vertical zoom about the horizon would change `SCY` at the scanlines where the source row steps (LYC interrupts). But the rasteriser runs with interrupts off while `SP` writes a strip, about 1.5 k cycles, which is 6–7 scanlines in double speed. So the `SCY` writes would land up to 7 lines late, and moving the zoom would make them jitter. The rasteriser would have to give way between strips first.
+   * Horizontal zoom by rewriting the BG map, so that tile columns repeat or drop out, moves in 8-pixel steps. At the zoom of one VBlank of walking (a few %), that would be a visible jump of one tile column.
+   * One zoom is right for only one depth, so the pop when the true frame arrives stays, only smaller.
+5. ~~**Dynamic resolution.**~~ Done (§3.8): 40 columns as the governor's top level. The whole frame is 15–16 % cheaper. On the tour, frames of 8+ VBlanks fall from 3.1 % to 1.2 %. Interlaced columns and distance LOD were not tried.
+6. **Game:** (the weapon, shooting, monsters that wake, shoot back, walk, block and open doors, healing, nukage, the secrets count, sound effects, music, the moving floors, the imps, ammunition, armour, the shotgun, attack frames, dropped items, the imp's fireball and claw (which now hits monsters too), infighting, drops listed across portals, exploding barrels and light effects are done, §5.4) CGB hues; procedural wall textures; ~~a cycle-count regression check in CI~~ (done: `.github/workflows/check.yml` runs `tools/ci.sh`, which builds everything from the WAD on a fresh clone and runs `tcheck` in four modes, `relistcheck` and `cyclecheck` in both modes, about a minute; the WAD is never committed, so the job fetches it from the URL in the repository secret `DOOM1_WAD_URL` and checks its SHA-1, and without the secret it only says so). Known gaps: no fist, so a player with no bullets cannot fight (all 256 object tiles of both VRAM banks hold the pistol and the shotgun, so its frames would have to be streamed in when switching).
+   * **E1M1's other specials.** ~~Two moving floors~~ Done (§5.4, *Moving floors*): the W1 fast floor (line 308) lowers the imp closet, sector 59, to −40, and the WR lift (line 195) moves sector 70 between 104 and −48, so sector 58 and the ledge (sector 62) can be reached. ~~Light effects~~ Done (§5.4, *Light effects*): a per-sector dim in RAM, +0.1 % cycles. The secrets counter is done (§5.4); with the lift, all 3 can be found.
+   * **Next, in order** (12 Dec 2026): ~~fireballs that hit monsters~~, ~~infighting~~ (done, §5.4); the fist, streaming its tiles in on a switch; ~~drops listed across portals~~ (done, §5.4); ~~then speed work with a survey~~ (rounds 6–18 done, §5.3, §5.5); next, more speed rounds, and the CGB hues once chosen.
+7. ~~**`tcheck.py` with `GBMOVE=1` on random views.**~~ Fixed (§5.4, *Straddling a portal*): a mover met first in a chain was also clipped by the windows of the cells that still list it where it was placed.
 8. **Prune or merge cells.** Cells are cut from sector outlines (§5.7). What is left is real geometry, so pruning would have to drop cells that are actually seen. Low priority.
 9. **Low priority:** fair baselines for the optimisation log, and the view nudge at narrow corners (both in `optimization-log.md`).
 
@@ -952,4 +1226,4 @@ Closing the gap to the §5.2 targets now depends on the heavy-tail work: fog, dy
 7. ~~Doors and the exit.~~ Done, see §5.3.
 8. ~~Things: sprites clipped by cell windows, pickups.~~ Done, see §5.4. Next steps:
    * Monsters that wake, walk and shoot, with a RAM thing table that moves things between cells' lists.
-   * A weapon on OAM sprites.
+   * ~~A weapon on OAM sprites.~~ Done, see §5.4.

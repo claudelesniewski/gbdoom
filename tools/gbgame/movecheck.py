@@ -36,7 +36,7 @@ def within(ax, ay, dx, dy, x, y):
 
 def try_move(cell, x, y, shut):
     """Portals first (beyond the line and within the extent, else the first beyond the line);
-    then blocking lines, axis-aligned ones only alongside their segment."""
+    then blocking lines, each only alongside its segment (grown by RADIUS)."""
     for _ in range(8):
         rs = recs(cell)
         crossed = [(ax, ay, dx, dy, nbr) for ax, ay, dx, dy, T, nbr, f in rs
@@ -55,8 +55,11 @@ def try_move(cell, x, y, shut):
                 if cross > 0:
                     return None
                 if cross + T > 0:
-                    if not f & 0x18:
-                        return None
+                    if not f & 0x18:                    # sloped: alongside its segment too
+                        dot = dx * (x - ax) + dy * (y - ay)
+                        if -T < dot < dx * dx + dy * dy + T:
+                            return None
+                        continue
                     t, d = (y - ay, dy) if f & 8 else (x - ax, dx)
                     if d < 0:
                         t, d = -t, -d
@@ -92,6 +95,7 @@ def view_error(cell, x, y):
 
 
 cpu = SM83(rom, sym)
+COLBANK = next(int(l.split(":")[0], 16) for l in open(sys.argv[2]) if l.split()[-1:] == ["TryMove"])
 rnd = random.Random(5)
 RADIUS, NDOORS, DOORPASS = 16, max(col[4 * c + 1] for c in range(len(W.cells))), 0xB060
 x, y = (int(sys.argv[6]), int(sys.argv[7])) if len(sys.argv) > 7 else (1056, -3616)
@@ -108,6 +112,7 @@ for step in range(int(sys.argv[5])):
     shut = {d for d in range(NDOORS) if rnd.random() < 0.3}
     for d in range(NDOORS):
         cpu.wr(DOORPASS + d, 0 if d in shut else 1)
+    cpu.bank = COLBANK                             # TryMove lives in the collision bank
     cyc.append(cpu.call("TryMove"))
     got = None if cpu.fc else cpu.rd(0xB010)
     want = try_move(cell, nx, ny, shut)

@@ -1,7 +1,7 @@
 ; GB DOOM: walk around E1M1, rendered live on a Game Boy Color.
 ;
 ; Controls: Up/Down move, Left/Right turn, A + Left/Right strafe, hold B to run,
-; Select toggles timewarp.
+; Select switches weapons, A + Select toggles timewarp, Start the fog, B + Select the music.
 ;
 ; Each frame: read the pad, move the player (with collision against the map's convex cells),
 ; RenderView (cell/portal traversal into per-column span lists), RasterFrame (span lists ->
@@ -11,10 +11,12 @@
 ;
 ; Timewarp: turning is read and applied 60 times a second in the VBlank handler. Until the
 ; next rendered frame arrives, the last one is shifted sideways with SCX by the angle turned
-; since it was rendered (about 102 BAM per pixel at the centre), revealing black at the edge.
+; since it was rendered (about 124 BAM per pixel), revealing black at the edge.
 ; Each frame is rendered at the angle predicted for when it will be shown (the turn held
 ; now, continued for the last frame's snapshot-to-display latency), so a steady turn
-; needs almost no shift. Walking is predicted the same way: the frame is rendered from where
+; needs almost no shift. On release, the frames in flight are shifted back. (Coasting the
+; turn on to the predicted angle, as walking does, made aiming overshoot by up to 20 degrees.)
+; Walking is predicted the same way: the frame is rendered from where
 ; the player will be when it is shown (Predict), while the game keeps the real position.
 ;
 ; Screen: BG map rows 6-17 = 160x96 view (tile index = strip*12 + row), shown with SCY = 48;
@@ -35,25 +37,35 @@ INCLUDE "lookup.inc"
 INCLUDE "map.inc"
 
 DEF COLBANK EQU 50
+DEF ASSETBANK EQU 52            ; font, weapon tiles, fog budget table
+DEF WBANK   EQU 6               ; WRAMX bank of the OAM shadow
+DEF WOAM    EQU $D000           ; OAM shadow (160 bytes), copied by OAM DMA each VBlank
+DEF MUSBANK EQU 5               ; WRAMX bank of the music driver and song (music.asm)
+DEF wMusic  EQU $CEB0           ; (wMisc) music: switch to MUSBANK, step, switch back
+DEF wSfxId  EQU $CEBE           ; the last sound effect started, $FF none (read by the music)
 DEF TURN    EQU 640             ; BAM per tick (32 ticks per second)
 DEF WALK    EQU 9               ; map units per tick
 DEF RUN     EQU 18
-DEF LCDC_BASE EQU LCDCF_ON | LCDCF_BGON | LCDCF_BG8000 | LCDCF_WINON | LCDCF_WIN9C00
+DEF LCDC_BASE EQU LCDCF_ON | LCDCF_BGON | LCDCF_WINON | LCDCF_WIN9C00 | LCDCF_OBJON | LCDCF_OBJ16   ; BG tiles at $8800-$97FF
 DEF TURN60  EQU 341             ; BAM per VBlank (TURN * 32 / 60)
-DEF TWMAX   EQU 2458            ; largest timewarp shift: 24 pixels
+DEF TWMAX   EQU 3968            ; largest timewarp shift: 32 pixels
 DEF T_BORDER EQU 240            ; HUD tiles, bank 0
 DEF T_SPACE  EQU 241
 DEF T_ZERO   EQU 242
 DEF T_DOT    EQU 252
-DEF T_MINUS  EQU 253
+DEF T_PCT    EQU 253
 DEF L_F EQU 240                 ; HUD tiles, bank 1
 DEF L_P EQU 241
 DEF L_S EQU 242
-DEF L_X EQU 243
-DEF L_Y EQU 244
+DEF L_H EQU 243
+DEF L_A EQU 244
+DEF L_T EQU 245
+DEF L_L EQU 247
 DEF L_E EQU 250
 DEF L_1 EQU 251
 DEF L_M EQU 249
+DEF L_O EQU 248
+DEF L_R EQU 255
 
 ; game variables, in cartridge RAM
 DEF wPosX   EQU $B000           ; 16.8 position (fraction, low, high)
@@ -99,7 +111,7 @@ DEF wFogLv    EQU $B03C         ; fog level 0 (off) .. FOGMAX, set by the frame-
 DEF wFogOn    EQU $B03D         ; Start toggles the governor
 DEF wRBuf     EQU $B03E         ; page of the buffer the next frame is rasterised into
 DEF wPendBuf  EQU $B03F         ; page of the buffer being copied
-DEF wHud    EQU $B040           ; 14 tiles: fps (4), x (5), y (5)
+DEF wHud    EQU $B040           ; HUD tiles: health (4), ammo (3), armour (4), fps (4)
 DEF wDoorSt   EQU $B050         ; per door: 0 closed, 1 opening, 2 open, 3 closing
 DEF wDoorTm   EQU $B058         ; per door: ticks left before it closes
 DEF wDoorPass EQU $B060         ; per door: 1 while high enough to walk through
@@ -119,6 +131,44 @@ DEF wPredOn   EQU $B077         ; 1 if the render position is a predicted one
 DEF wMoveAx   EQU $B078         ; the move made: 0 both axes, 1 x only, 2 y only
 DEF wFallC    EQU $B079         ; TryMove: neighbour of the first crossed portal, $FF if none
 DEF wPNbr     EQU $B07A         ; TryMove: neighbour of the portal being tested
+DEF wFogBias  EQU $B07B         ; the governor's correction to the FogBudget level (signed)
+DEF wWSt      EQU $B0C0         ; weapon state: 0 ready, then firing (WDurP/S, WFrmP/S)
+DEF wWTm      EQU $B0C1         ; VBlanks left in the state
+DEF wWFl      EQU $B0C2         ; VBlanks of muzzle flash left
+DEF wWPh      EQU $B0C3         ; bob phase, 8.8 (256 = one sideways cycle)
+DEF wWAmp     EQU $B0C5         ; bob amplitude, 1/16 pixel (up to 8 pixels)
+DEF wWBx      EQU $B0C6         ; bob offset, pixels (x signed)
+DEF wWBy      EQU $B0C7
+DEF wWEnd     EQU $B0C8         ; end of the objects written to the shadow last time
+DEF wWSv      EQU $B0C9         ; SVBK while the shadow is written
+DEF wWDty     EQU $B0CA         ; 1: write the shadow
+DEF wWDma     EQU $B0CB         ; 1: the shadow changed since the last OAM DMA
+DEF wShot     EQU $B0CC         ; 1: the pistol fired, the shot is not yet resolved (combat.asm)
+DEF wActN     EQU $B0CD         ; monsters in pain or dying
+DEF wThChg    EQU $B0CE         ; nonzero: a thing's sprite changed, render even at rest
+DEF wHitC     EQU $B0CF         ; Hitscan: first of the 4 crosshair columns
+DEF wHitId    EQU $B0D0         ; ... the thing being tested
+DEF wRnd      EQU $B0D1         ; Rand's state
+DEF wHealth   EQU $B0D2         ; the player's health, 0..100
+DEF wRed      EQU $B0D3         ; VBlanks of red (hurt) still to show
+DEF wRedOn    EQU $B0D4         ; 1 while the view palette is the red one
+DEF wTB       EQU $B0D5         ; Think: the record (2)
+DEF wTSt      EQU $B0D7         ; ... its state
+DEF wThr      EQU $B0D8         ; Attack: a bullet hits if a random byte is below this
+DEF wGod      EQU $B0D9         ; 1: the player takes no damage (tests)
+DEF wAmmo     EQU $B0DA         ; bullets, 0..200
+DEF wArmor    EQU $B0DB         ; armour points, 0..200
+DEF wArmT     EQU $B0DC         ; armour class: 0 none, 1 green (saves 1/3), 2 blue (1/2)
+DEF wWeap     EQU $B0DD         ; the weapon up: 0 pistol, 1 shotgun
+DEF wHave     EQU $B0DE         ; nonzero: the player has the shotgun
+DEF wShells   EQU $B0DF         ; shells, 0..50
+DEF wWLo      EQU $B0B4         ; weapon lowered by this many pixels (switching)
+DEF wWSw      EQU $B0B5         ; switching: 0 no, 1 lowering, 2 raising
+DEF wWNext    EQU $B0B6         ; the weapon to raise
+DEF wWReq     EQU $B0B7         ; a switch asked for (Select 1, the shotgun picked up 2)
+DEF wPel      EQU $B0B8         ; Hitscan: pellets left
+DEF wHitW     EQU $B0B9         ; ... columns wide
+DEF wDropN    EQU $B0BA         ; Drop: the last spare thing slot used
 DEF wStill    EQU $B080         ; 1 at rest: the fog steps out each frame (RestCheck)
 DEF wSame     EQU $B081         ; 1 if this frame's render pose is the last one rendered
 DEF wFogMv    EQU $B082         ; the governor's fog level when the player came to rest
@@ -156,6 +206,9 @@ DEF EXIT_Y0 EQU -4800
 DEF EXIT_H  EQU 64
 DEF DOORSPEED EQU 2             ; units per tick (DOOM: 2 per 1/35 s)
 DEF DOORWAIT  EQU 137           ; ticks a door stays open (DOOM: 150/35 s)
+
+SECTION "oam dma", HRAM[$FFF4]
+hOamDma: ds 10
 
 SECTION "vblank vector", ROM0[$0040]
     jp VBlankISR
@@ -197,6 +250,8 @@ Start:
     dec b
     jr nz, .pal
     ; VRAM: clear both banks, HUD tiles at 240-255 of each
+    ld a, ASSETBANK
+    ld [rROMB0], a
     ld a, 1
     call ClearVRAM
     ld hl, Font + 256
@@ -205,6 +260,7 @@ Start:
     call ClearVRAM
     ld hl, Font
     call CopyFont
+    call WeaponInit
     ; tile maps (bank 0) and attributes (bank 1)
     ld hl, $9800
     call MapIndices
@@ -265,10 +321,37 @@ Start:
     ld [wStill], a
     ld [wSame], a
     ld [wFogRun], a
+    ld [wFogBias], a
     ld a, $FF
     ld [wLastPose + 6], a       ; no cell $FF: the first frame is never "the same"
+    ld a, ASSETBANK
+    ld [rROMB0], a
     call InitDoors
+    call InitLights
     call ThingsInit
+    xor a
+    ld [wShot], a
+    ld [wActN], a
+    ld [wThChg], a
+    ld [wRnd], a
+    ld [wRed], a
+    ld [wRedOn], a
+    ld [wGod], a
+    ld [wMvRR], a
+    ld a, 100
+    ld [wHealth], a
+    ld a, 50
+    ld [wAmmo], a
+    xor a
+    ld [wArmor], a
+    ld [wArmT], a
+    ld [wWeap], a
+    ld [wHave], a
+    ld [wShells], a
+    ld [wWLo], a
+    ld [wWSw], a
+    ld [wWReq], a
+    ld [wDropN], a
     xor a
     ld [wTimeT], a
     ld [wTimeS], a
@@ -302,13 +385,14 @@ Start:
     ld [wRBuf], a
     xor a
     ld [wFogLv], a
+    ldh [hHalf], a
     dec a
     ldh [hFog], a               ; fog off
     ldh [hFog + 1], a
     ld a, 1
     ld [wBack], a               ; bank 0 is shown first
     ld hl, wHud
-    ld b, 14
+    ld b, 16
     ld a, T_SPACE
 .hud:
     ld [hl+], a
@@ -369,8 +453,11 @@ MainLoop:
     ld a, h
     ldh [hViewAngle + 1], a
     call UpdatePlayer
+    ld a, SPR2BANK
+    ld [rROMB0], a
     call Pickups
     call UpdateDoors
+    call Combat
     call LevelClock
     jp c, Complete
     call RestCheck              ; nothing changed and nothing left to refine: do not render
@@ -379,6 +466,7 @@ MainLoop:
     ld [wSimCell], a
     ld a, [wViewCell]
     ldh [hCell], a
+    call FogPick
     call RenderView
     ld a, [wSimCell]
     ldh [hCell], a
@@ -541,19 +629,25 @@ LatMeasure:
     ret
 
 ; ---------------------------------------------------------------- fog governor
-; Portals farther than the fog distance are not entered (their window stays dark). After each
-; render from a new pose, the level steps by how many VBlanks the snapshot and the traversal
-; took: in at once after a slow frame (6 or more), out only after FOGRUN fast ones (3 or
-; fewer) in a row. One step changes the cost by about 1.5x, and the same work can count one
-; VBlank more or less depending on where the snapshot falls against VBlank, so with a single
-; fast frame the level could flip back and forth between two steps at a fixed view.
-; The level does not change when the pose has not changed (RestCheck below decides that).
-DEF FOGMAX EQU 5
+; Portals farther than the fog distance are not entered (their window stays dark). Before each
+; render, FogPick takes the level from FogBudget, the level measured offline (fogtable.py) to
+; keep this view cell and octant within budget, plus the governor's correction wFogBias.
+; After each render from a new pose, the governor moves the correction by how many VBlanks
+; the snapshot and the traversal took: up at once after a slow frame (6 or more), down only
+; after FOGRUN fast ones (3 or fewer) in a row. One step changes the cost by about 1.5x, and
+; the same work can count one VBlank more or less depending on where the snapshot falls
+; against VBlank, so with a single fast frame the level could flip back and forth.
+; The correction only moves while it changes the level (not below level 0 or above FOGMAX),
+; and stays within BIASMIN..BIASMAX, so it carries over from one view cell to the next.
+; Nothing changes when the pose has not changed (RestCheck below decides that).
+DEF FOGMAX EQU 6
 DEF FOGRUN EQU 3
+DEF BIASMIN EQU 0
+DEF BIASMAX EQU 3
 FogGovernor:
     ld a, [wFogOn]
     and a
-    jr z, FogSet                ; governor off: A = 0, fog off
+    ret z                       ; governor off (FogPick turned the fog off)
     ld a, [wSame]
     and a
     ret nz                      ; same view as before: no new information
@@ -562,18 +656,22 @@ FogGovernor:
     ld a, [wVbl]
     sub b                       ; VBlanks spent on movement and traversal
     ld b, a
-    ld a, [wFogLv]
+    ld a, [wFogBias]
     ld c, a
     ld a, b
     cp 6
     jr c, .notslow
     xor a                       ; slow (under 10 fps): bring the fog in
     ld [wFogRun], a
-    ld a, c
+    ld a, [wFogLv]
     cp FOGMAX
-    jr nc, FogSet
+    ret nc
+    ld a, c
+    cp BIASMAX
+    ret z
     inc a
-    jr FogSet
+    ld [wFogBias], a
+    ret
 .notslow:
     cp 4
     ld a, 0
@@ -584,19 +682,76 @@ FogGovernor:
     jr c, .run
     xor a                       ; FOGRUN in a row: push the fog out
     ld [wFogRun], a
-    ld a, c
+    ld a, [wFogLv]
     and a
-    jr z, FogSet
+    ret z
+    ld a, c
+    cp LOW(BIASMIN)
+    ret z
     dec a
-    jr FogSet
+    ld [wFogBias], a
+    ret
 .run:
     ld [wFogRun], a
-    ld a, c
+    ret
+
+; Set the level for this render: FogBudget[view cell, octant] + wFogBias, within 0..FOGMAX.
+; Fog off while the governor is off; unchanged at rest (RestCheck refines the fog then). The
+; level must not change between RenderView and the raster: hHalf is read by both.
+FogPick:
+    ld a, [wFogOn]
+    and a
+    jp z, FogSet                ; governor off: A = 0, fog off
+    ld a, [wStill]
+    and a
+    ret nz
+    ld a, [wViewCell]
+    ld l, a
+    ld h, 0
+    add hl, hl
+    add hl, hl
+    ldh a, [hViewAngle + 1]
+    add 16                      ; octant = (angle + 22.5 degrees) / 45 = bits 7-5
+    ld b, a
+    rlca
+    rlca
+    and 3                       ; byte: octant / 2
+    add l
+    ld l, a
+    ld de, FogBudget
+    add hl, de
+    ld a, ASSETBANK
+    ld [rROMB0], a
+    ld a, [hl]
+    bit 5, b                    ; odd octant: high nibble
+    jr z, .lo
+    swap a
+.lo:
+    and $0F
+    ld b, a
+    ld a, [wFogBias]
+    add b
+    bit 7, a
+    jr z, .pos
+    xor a
+.pos:
+    cp FOGMAX + 1
+    jr c, FogSet
+    ld a, FOGMAX
     ; fall through
 
-; A = fog level: wFogLv, hFog
+; A = fog level: wFogLv, hFog, hHalf (the top level is the closest fog in 40-column mode)
 FogSet:
     ld [wFogLv], a
+    cp FOGMAX
+    ld b, 0
+    jr nz, .full
+    inc b
+.full:
+    ld c, a
+    ld a, b
+    ldh [hHalf], a
+    ld a, c
     add a
     ld l, a
     ld h, 0
@@ -657,7 +812,10 @@ RestCheck:
     jr .render
 .go:
     call .moving
-.doors:                         ; nothing to refine: render only if a door changed
+.doors:                         ; nothing to refine: render only if a door or thing changed
+    ld a, [wThChg]
+    and a
+    jr nz, .render
     ld hl, wDoorSt
     ld de, wLastDoor
     ld b, NDOORS
@@ -678,6 +836,8 @@ RestCheck:
     ld [wSame], a
     call .moving
 .render:                        ; remember what is rendered
+    xor a
+    ld [wThChg], a
     ld hl, wLastPose
     ld c, LOW(hPX)
     ld b, 6
@@ -712,7 +872,16 @@ RestCheck:
 
 FogTab:                         ; log2(distance) * 2048, biased by $8000
     dw $FFFF, $8000 + 21678, $8000 + 20480, $8000 + 19630   ; off, 1536, 1024, 768
-    dw $8000 + 18432, $8000 + 17582                         ; 512, 384
+    dw $8000 + 18432, $8000 + 17582, $8000 + 17582          ; 512, 384, 384 in 40 columns
+
+; The view's tiles 0..239, in the $8800 addressing the BG uses: tiles 0-127 at $9000-$97FF,
+; 128-239 at $8800-$8EFF (240-255 at $8F00 are the HUD's). $8000-$87FF is left to sprites.
+; Per chunk of 1280 bytes: transfers of (source page offset, destination page, blocks - 1),
+; then $FF.
+DmaTab:
+    db $00, $90, 79, $FF, 0, 0, 0     ; tiles 0-79
+    db $05, $95, 47, $08, $88, 31, $FF ; tiles 80-127, 128-159
+    db $0A, $8A, 79, $FF               ; tiles 160-239
 
 ; ---------------------------------------------------------------- VBlank: copy, flip, turn
 VBlankISR:
@@ -741,24 +910,33 @@ VBlankISR:
     ld a, BUF_BANK
     ldh [rSVBK], a
     ld a, [wPend]
-    dec a                       ; chunk k = 0..2 of 1280 bytes
+    dec a                       ; chunk k = 0..2 of 1280 bytes: DmaTab + 7k
     ld b, a
     add a
     add a
-    add b
-    ld b, a                     ; k * 5 pages
+    add a
+    sub b
+    add LOW(DmaTab)
+    ld l, a
+    adc HIGH(DmaTab)
+    sub l
+    ld h, a
+.dma:
     ld a, [wPendBuf]
-    add b
+    add [hl]
+    inc hl
     ldh [rHDMA1], a
     xor a
     ldh [rHDMA2], a
-    ld a, b
-    add $80
+    ld a, [hl+]
     ldh [rHDMA3], a
     xor a
     ldh [rHDMA4], a
-    ld a, 79                    ; 80 blocks of 16 bytes
+    ld a, [hl+]
     ldh [rHDMA5], a
+    ld a, [hl]
+    inc a
+    jr nz, .dma
     ld a, c
     ldh [rSVBK], a
     ld a, [wPend]
@@ -807,14 +985,17 @@ VBlankISR:
     ld [wPend], a
     ldh [rVBK], a
     ld bc, wHud
-    ld hl, $9C00 + 2 * 32 + 5
+    ld hl, $9C00 + 2 * 32 + 7   ; health
     ld a, 4
     call .copy
-    ld l, LOW(4 * 32 + 3)
-    ld a, 5
+    ld l, LOW(2 * 32 + 17)      ; ammo
+    ld a, 3
     call .copy
-    ld l, LOW(4 * 32 + 12)
-    ld a, 5
+    ld l, LOW(4 * 32 + 7)       ; armour
+    ld a, 4
+    call .copy
+    ld l, LOW(4 * 32 + 16)      ; fps
+    ld a, 4
     call .copy
     ld a, [wBack]
     and a
@@ -836,6 +1017,11 @@ VBlankISR:
     sub b
     ld [wLat], a
 .turn:
+    ldh a, [rLY]                ; sprites and the hurt palette, if there is time left
+    sub 144
+    cp 8
+    call c, VBlankLate
+
     call ReadPad
     ld b, a
     ld a, [wPadPrev]            ; Select (newly pressed) toggles timewarp
@@ -844,9 +1030,18 @@ VBlankISR:
     ld c, a
     bit 2, a
     jr z, .nosel
+    ld a, b                     ; Select alone: the other weapon; with A: timewarp
+    and 3                       ; (with B: the music's)
+    ld a, 1
+    jr z, .wsel
+    bit 0, b
+    jr z, .nosel
     ld a, [wTW]
     xor 1
     ld [wTW], a
+    jr .nosel
+.wsel:
+    ld [wWReq], a
 .nosel:
     bit 3, c                    ; Start (newly pressed) toggles the fog governor
     jr z, .nostart
@@ -856,6 +1051,8 @@ VBlankISR:
 .nostart:
     ld a, b
     ld [wPadPrev], a
+    call WeaponStep
+    ld a, [wPadPrev]
     bit 0, a                    ; A held: Left/Right strafe instead
     jr nz, .scx
     ld de, TURN60
@@ -871,7 +1068,9 @@ VBlankISR:
     ld a, [wLiveAng + 1]
     adc d
     ld [wLiveAng + 1], a
-.scx:                           ; SCX = (shown - live) / 102.4, at most 24 pixels
+.scx:                           ; SCX = (shown - live) / 124, at most 32 pixels. A view column
+                                ; turns by 130 BAM per pixel at the centre and 261 at the edges
+                                ; (FOCAL 80 px); 124 fits the middle half of the view best
     xor a
     ld h, a
     ld a, [wTW]
@@ -904,17 +1103,27 @@ VBlankISR:
     bit 7, a
     jr z, .mul
     ld hl, -TWMAX
-.mul:
+.mul:                           ; SCX = (d + d/32 + 64) / 128 = d / 124, rounded
     ld d, h
     ld e, l
-    add hl, hl
-    add hl, hl
+    REPT 5
+    sra d
+    rr e
+    ENDR
     add hl, de
-    sra h
+    ld de, 64                   ; round to the nearest pixel
+    add hl, de
+    ld a, l
+    rla
+    ld a, h
+    rla
+    jr .set2
 .set:
     ld a, h
+.set2:
     ldh [rSCX], a
 .out:
+    call wMusic
     pop hl
     pop de
     pop bc
@@ -928,6 +1137,49 @@ VBlankISR:
     pop af
     dec a
     jr nz, .copy
+    ret
+
+; In VBlank with at least 2 lines left: OAM DMA if the shadow changed, the red palette.
+VBlankLate:
+    ld a, [wWDma]
+    and a
+    jr z, .pal
+    xor a
+    ld [wWDma], a
+    ldh a, [rSVBK]
+    ld c, a
+    ld a, WBANK
+    ldh [rSVBK], a
+    call hOamDma
+    ld a, c
+    ldh [rSVBK], a
+.pal:
+    ld a, [wRed]
+    and a
+    jr z, .off
+    dec a
+    ld [wRed], a
+    ld a, [wRedOn]
+    and a
+    ret nz
+    inc a
+    ld hl, RedPal
+    jr .set
+.off:
+    ld a, [wRedOn]
+    and a
+    ret z
+    xor a
+    ld hl, Palettes
+.set:
+    ld [wRedOn], a
+    ld a, BCPSF_AUTOINC
+    ldh [rBCPS], a
+    ld b, 8
+.c: ld a, [hl+]
+    ldh [rBCPD], a
+    dec b
+    jr nz, .c
     ret
 
 ; ---------------------------------------------------------------- input and movement
@@ -1047,17 +1299,17 @@ UpdatePlayer:
     ; try the full move, then each axis alone (sliding along walls)
     ld hl, wNPX + 1
     ld de, wNPY + 1
-    call TryAt
+    call TryAtP
     ld b, 0
     jr nc, .both
     ld hl, wNPX + 1
     ld de, wPosY + 1
-    call TryAt
+    call TryAtP
     ld b, 1
     jr nc, .xonly
     ld hl, wPosX + 1
     ld de, wNPY + 1
-    call TryAt
+    call TryAtP
     jp c, StopView
     ld hl, wNPY
     ld de, wPosY
@@ -1175,7 +1427,7 @@ Predict:
     push af
     ld hl, wNPX + 1
     ld de, wNPY + 1
-    call TryAt
+    call TryAtP
     pop hl
     ld a, h
     ld [wBump], a
@@ -1190,7 +1442,7 @@ Predict:
     ld [wViewCell], a
     ld a, [wNearP]
     and a
-    jp nz, NudgeAt
+    jp nz, NudgeAtR
     jp SetView
 .blocked:
     ld a, [wPDist]              ; a wall or a step within reach: try half as far
@@ -1373,19 +1625,57 @@ AddMove:
     ld [wDy + 1], a
     ret
 
-SinMul:                         ; HL = SinTab[A] * wDist
+; HL = SinTab[A] * wDist (the low 16 bits of the signed product, as MulS16 gives them). The sine
+; is -256..256 and wDist a byte, so this is an unsigned 8 x 8 product, or wDist * 256, negated
+; for a negative sine.
+MACRO M8STEP
+    add hl, hl
+    add a
+    jr nc, .m\@
+    add hl, de
+.m\@:
+ENDM
+SinMul:
     ld l, a
     ld h, 0
     add hl, hl
     ld de, SinTab
     add hl, de
     ld a, [hl+]
-    ld c, a
-    ld b, [hl]
-    ld a, [wDist]
     ld e, a
+    ld b, [hl]                  ; 0, 1 (the sine is 256) or $FF (negative)
+    ld a, [wDist]
+    bit 7, b
+    jr z, .pos
+    ld c, a
+    xor a
+    sub e
+    ld e, a                     ; E = |sine|, 0 for 256
+    ld a, c
+    call z, .full
+    call nz, .mul8
+    xor a                       ; HL = -HL
+    sub l
+    ld l, a
+    sbc a
+    sub h
+    ld h, a
+    ret
+.pos:
+    dec b
+    jr nz, .mul8
+.full:                          ; HL = wDist * 256 (keeps the flags)
+    ld h, a
+    ld l, 0
+    ret
+.mul8:                          ; HL = A * E
     ld d, 0
-    jp MulS16
+    ld h, d
+    ld l, d
+    REPT 8
+    M8STEP
+    ENDR
+    ret
 
 ; [DE] (3 bytes) = [HL] (3 bytes) + sign-extended [BC] (2 bytes)
 Add24:
@@ -1434,317 +1724,10 @@ TryAt:
     inc de
     ld a, [de]
     ld [wNY + 1], a
-    ; fall through
 
-; Is (wNX, wNY) a legal position, starting from cell hCell? Carry clear: yes, and wNCell
-; is its cell. Per cell, first the passable portals: beyond one, continue in the neighbour.
-; Then the blocking lines (walls, shut doors): the point must not be beyond one, nor within
-; RADIUS of it, cross(b - a, p - a) + T > 0, except that an axis-aligned line only counts
-; alongside its segment (extended by RADIUS), so that a wall does not block the portal that
-; continues it in a straight line.
-TryMove::
-    ldh a, [hCell]
-    ld [wNCell], a
-    ld a, 8
-    ld [wIter], a
-.cell:
-    xor a
-    ld [wNearP], a
-    dec a
-    ld [wFallC], a
-    call CellPieces
-.ppiece:
-    ld a, [wCnt]
-    and a
-    jr z, .pend
-    dec a
-    ld [wCnt], a
-    call RecFlags
-    bit 0, [hl]
-    jr z, .pnext
-    bit 6, [hl]
-    jr z, .popen
-    call DoorShut
-    jr nz, .pshut               ; a shut door is a wall: second pass
-.popen:
-    call RecHL
-    call Cross
-    bit 7, d
-    jr nz, .pnear
-    ld a, d
-    or e
-    or b
-    or c
-    jr z, .pnear
-    inc hl                      ; beyond a passable portal: continue in the neighbour if the
-    inc hl                      ; point is also within the portal's extent (collinear pieces
-    ld a, [hl]                  ; share the line); else remember the first one crossed
-    ld [wPNbr], a
-    call Within
-    ld a, [wPNbr]
-    jr c, .take
-    ld a, [wFallC]
-    inc a
-    jr nz, .pnext
-    ld a, [wPNbr]
-    ld [wFallC], a
-    jr .pnext
-.pend:
-    ld a, [wFallC]              ; no portal holds the point: take the first one crossed
-    cp $FF
-    jr z, .walls
-.take:
-    ld [wNCell], a
-    ld a, [wIter]
-    dec a
-    ld [wIter], a
-    jr nz, .cell
-    scf
-    ret
-.pshut:
-    call RecHL
-    call Cross
-.pnear:                         ; wNearP = 1 if NudgeAt would step the point off this line
-    ld a, [wAx]                 ; (the same test: closer than NEAR)
-    and a
-    jr z, .pt
-    ld hl, NearT
-.pt:call AddT
-    bit 7, d
-    jr nz, .pnext
-    ld a, d
-    or e
-    or b
-    or c
-    jr z, .pnext
-    ld a, 1
-    ld [wNearP], a
-.pnext:
-    call NextRec
-    jp .ppiece
-.walls:
-    call CellPieces
-.wpiece:
-    ld a, [wCnt]
-    and a
-    ret z                       ; clear of every line: legal (carry clear)
-    dec a
-    ld [wCnt], a
-    xor a
-    ld [wDoorHit], a
-    call RecFlags
-    bit 0, [hl]
-    jr z, .wall
-    bit 6, [hl]
-    jr z, .wnext                ; an open portal: done in the first pass
-    call DoorShut
-    jr z, .wnext
-    ld [wDoorHit], a            ; a shut door
-.wall:
-    call RecHL
-    call Cross
-    bit 7, d
-    jr nz, .near
-    ld a, d
-    or e
-    or b
-    or c
-    jr nz, .blocked             ; beyond the line
-.near:
-    ld a, [wAx]
-    and a
-    jr z, .t
-    ld hl, RadiusT
-.t: call AddT
-    bit 7, d
-    jr nz, .wnext
-    ld a, d
-    or e
-    or b
-    or c
-    jr z, .wnext
-    ld a, [wAx]                 ; within RADIUS of the line
-    and a
-    jr z, .blocked
-    call Alongside
-    jr nc, .wnext
-.blocked:
-    ld a, [wDoorHit]            ; walking into a shut door opens it
-    and a
-    jr z, .b
-    ld [wBump], a
-.b: scf
-    ret
-.wnext:
-    call NextRec
-    jr .wpiece
-
-; HL = wRec
-RecHL:
-    ld a, [wRec]
-    ld l, a
-    ld a, [wRec + 1]
-    ld h, a
-    ret
-
-; HL = wRec + 11, the record's flags
-RecFlags:
-    ld a, [wRec]
-    add 11
-    ld l, a
-    ld a, [wRec + 1]
-    adc 0
-    ld h, a
-    ret
-
-; Axis-aligned record wRec: carry set if the point's coordinate along the line, t (from a),
-; is within RADIUS of the segment [0, d]: -RADIUS < t < d + RADIUS (d made positive).
-Alongside:
-    call RecFlags
-    ld b, [hl]
-    call RecHL
-    ld de, wNY                  ; vertical: along y, from ay with dy
-    bit 3, b
-    jr z, .h
-    inc hl
-    inc hl
-    jr .g
-.h: ld de, wNX                  ; horizontal: along x, from ax with dx
-.g: ld a, [de]
-    sub [hl]
-    ld c, a
-    inc de
-    inc hl
-    ld a, [de]
-    sbc [hl]
-    ld b, a                     ; BC = t
-    inc hl
-    inc hl
-    inc hl
-    ld a, [hl+]
-    ld e, a
-    ld d, [hl]                  ; DE = d
-    bit 7, d
-    jr z, .pos
-    xor a
-    sub c
-    ld c, a
-    ld a, 0
-    sbc b
-    ld b, a
-    xor a
-    sub e
-    ld e, a
-    ld a, 0
-    sbc d
-    ld d, a
-.pos:
-    ld hl, RADIUS
-    add hl, bc                  ; t + R must be > 0
-    bit 7, h
-    jr nz, .no
-    ld a, h
-    or l
-    jr z, .no
-    ld b, h
-    ld c, l
-    ld hl, 2 * RADIUS
-    add hl, de                  ; and below d + 2R
-    ld a, c
-    sub l
-    ld a, b
-    sbc h
-    ret
-.no:
-    and a
-    ret
-
-; Record wRec: carry set if the point's coordinate along the line's major axis lies within the
-; segment's: 0 <= t <= d, with t from a and d = dx or dy, both made positive.
-Within:
-    call RecHL
-    inc hl
-    inc hl
-    inc hl
-    inc hl
-    ld a, [hl+]
-    ld c, a
-    ld a, [hl+]
-    ld b, a                     ; BC = dx
-    ld a, [hl+]
-    ld e, a
-    ld d, [hl]                  ; DE = dy
-    bit 7, b                    ; |dx| -> BC, |dy| -> DE
-    jr z, .px
-    xor a
-    sub c
-    ld c, a
-    ld a, 0
-    sbc b
-    ld b, a
-.px:bit 7, d
-    jr z, .py
-    xor a
-    sub e
-    ld e, a
-    ld a, 0
-    sbc d
-    ld d, a
-.py:ld a, c                     ; |dx| >= |dy|: along x
-    sub e
-    ld a, b
-    sbc d
-    call RecHL
-    ld de, wNX
-    jr nc, .g
-    inc hl
-    inc hl
-    ld de, wNY
-.g: ld a, [de]
-    sub [hl]
-    ld c, a
-    inc de
-    inc hl
-    ld a, [de]
-    sbc [hl]
-    ld b, a                     ; BC = t
-    inc hl
-    inc hl
-    inc hl
-    ld a, [hl+]
-    ld e, a
-    ld d, [hl]                  ; DE = d
-    bit 7, d
-    jr z, .pos
-    xor a
-    sub c
-    ld c, a
-    ld a, 0
-    sbc b
-    ld b, a
-    xor a
-    sub e
-    ld e, a
-    ld a, 0
-    sbc d
-    ld d, a
-.pos:
-    bit 7, b
-    jr nz, .no                  ; t < 0
-    ld a, e                     ; carry iff t <= d, i.e. d - t >= 0: compute t - (d + 1)
-    add 1
-    ld l, a
-    ld a, d
-    adc 0
-    ld h, a
-    ld a, c
-    sub l
-    ld a, b
-    sbc h
-    ret
-.no:
-    and a
-    ret
+    ld a, COLBANK
+    ld [rROMB0], a
+    jp TryMove
 
 ; The render position: (hPX, hPY) = the player's, stepped until it is at least NEAR units
 ; inside cell hCell from every passable portal line (two passes over the cell's pieces).
@@ -1759,140 +1742,25 @@ NudgeView:
     ld [wNY + 1], a
     ldh a, [hCell]
     ld [wNCell], a
-    ; fall through
-; ... from (wNX, wNY) in cell wNCell instead.
-NudgeAt:
-    ld a, 2
-    ld [wPass], a
-.pass:
-    xor a
-    ld [wPushed], a
-    call CellPieces
-.piece:
-    ld a, [wCnt]
-    and a
-    jr z, .endpass
-    dec a
-    ld [wCnt], a
-    ld a, 8
-    ld [wIter], a
-.again:
-    ld a, [wRec]
-    ld l, a
-    ld a, [wRec + 1]
-    ld h, a
-    ld de, 11
-    add hl, de
-    bit 0, [hl]
-    jr z, .next                 ; blocking lines are at least RADIUS away already
-    ld a, [wRec]
-    ld l, a
-    ld a, [wRec + 1]
-    ld h, a
-    call Cross
-    push hl
-    ld a, [wAx]
-    and a
-    jr z, .t
-    ld hl, NearT
-.t: call AddT
-    pop hl
-    bit 7, d
-    jr nz, .next
-    ld a, d
-    or e
-    or b
-    or c
-    jr z, .next
-    inc hl                      ; closer than NEAR: one unit step inwards
-    inc hl
-    inc hl
-    ld a, [hl]
-    rra
-    and 3
-    ld hl, wNX
-    cp 2
-    jr c, .x
-    ld hl, wNY
-.x: rra
-    jr c, .minus
-    inc [hl]
-    jr nz, .stepped
-    inc hl
-    inc [hl]
-    jr .stepped
-.minus:
-    ld a, [hl]
-    sub 1
-    ld [hl+], a
-    jr nc, .stepped
-    dec [hl]
-.stepped:
-    ld a, 1
-    ld [wPushed], a
-    ld a, [wIter]
-    dec a
-    ld [wIter], a
-    jr nz, .again
-.next:
-    call NextRec
-    jr .piece
-.endpass:
-    ld a, [wPushed]             ; a second pass only if this one moved the view
-    and a
-    jr z, .done
-    ld a, [wPass]
-    dec a
-    ld [wPass], a
-    jp nz, .pass
-.done:
-    ld a, [wNX]
-    ldh [hPX], a
-    ld a, [wNX + 1]
-    ldh [hPX + 1], a
-    ld a, [wNY]
-    ldh [hPY], a
-    ld a, [wNY + 1]
-    ldh [hPY + 1], a
-    ret
+    ld a, COLBANK
+    ld [rROMB0], a
+    jp NudgeAt
 
-; HL = record + 11 (flags) of a door portal, COLBANK mapped. NZ if the door is shut, and then
-; A = its slot + 1. Keeps BC, DE, HL.
-DoorShut:
-    push hl
-    push de
-    ld a, [hl-]
-    ld e, [hl]                  ; neighbour cell
-    bit 7, a
-    jr nz, .cell
-    ld a, [wNCell]
-    ld e, a
-.cell:
-    ld l, e
-    ld h, 0
-    add hl, hl
-    add hl, hl
-    inc hl
-    ld a, h
-    add $40
-    ld h, a
-    ld a, [hl]                  ; door slot + 1 of that cell's sector
-    ld e, a
-    add LOW(wDoorPass) - 1
-    ld l, a
-    ld h, HIGH(wDoorPass)
-    ld a, [hl]
-    and a
-    jr nz, .open
-    ld a, e
-    or a
-    pop de
-    pop hl
-    ret
-.open:
-    xor a
-    pop de
-    pop hl
+; NudgeAt for ROM0 code: maps COLBANK, where the collision test lives.
+NudgeAtR:
+    ld a, COLBANK
+    ld [rROMB0], a
+    jp NudgeAt
+
+; Cross for Triggers (ASSETBANK): HL = its TrigTab record; COLBANK holds a copy of the table.
+CrossTrig:
+    ld de, TrigTabC - TrigTab
+    add hl, de
+    ld a, COLBANK
+    ld [rROMB0], a
+    call Cross
+    ld a, ASSETBANK
+    ld [rROMB0], a
     ret
 
 ; ---------------------------------------------------------------- level clock and exit
@@ -1934,116 +1802,12 @@ LevelClock:
     and a                       ; not there: carry clear
     ret
 
-; Level done: let the last frame finish showing, then put the result in the HUD and stop.
+; Level done: the code is in ASSETBANK
 Complete:
-    ld a, [wPend]
-    and a
-    jr z, .shown
-    halt
-    jr Complete
-.shown:
-    xor a
-    ld [wTW], a                 ; no more timewarp scrolling
-    ld hl, wTimeS               ; minutes (at most 9) and seconds as digits
-    ld a, [hl+]
-    ld h, [hl]
-    ld l, a
-    ld c, 0
-.min:
-    ld a, l
-    sub 60
-    ld e, a
-    ld a, h
-    sbc 0
-    jr c, .sec
-    ld h, a
-    ld l, e
-    inc c
-    jr .min
-.sec:
-    ld a, c
-    cp 10
-    jr c, .m
-    ld a, 9
-    ld l, 59
-.m: add T_ZERO
-    ld [wHud], a                ; m, then the two digits of the seconds
-    ld a, l
-    ld c, -1
-.tens:
-    inc c
-    sub 10
-    jr nc, .tens
-    add 10 + T_ZERO
-    ld [wHud + 2], a
-    ld a, c
-    add T_ZERO
-    ld [wHud + 1], a
-    di
-    call WaitVBlank
-    ld a, [wItems]              ; items: two digits each, of NITEMS
-    call TwoDigits
-    ld [wHud + 3], a
-    ld a, b
-    ld [wHud + 4], a
-    ld a, NITEMS
-    call TwoDigits
-    ld [wHud + 5], a
-    ld a, b
-    ld [wHud + 6], a
-    di
-    call WaitVBlank
-    ld de, CompleteRows
-    ld hl, $9C00 + 2 * 32
-    call .row
-    ld hl, $9C00 + 3 * 32
-    call .row
-    ld hl, $9C00 + 4 * 32
-    call .row
-    xor a
-    ldh [rVBK], a
-    ld a, [wHud]
-    ld [$9C00 + 3 * 32 + 6], a
-    ld a, [wHud + 1]
-    ld [$9C00 + 3 * 32 + 8], a
-    ld a, [wHud + 2]
-    ld [$9C00 + 3 * 32 + 9], a
-    ld hl, wHud + 3
-    ld a, [hl+]
-    ld [$9C00 + 4 * 32 + 7], a
-    ld a, [hl+]
-    ld [$9C00 + 4 * 32 + 8], a
-    ld a, [hl+]
-    ld [$9C00 + 4 * 32 + 10], a
-    ld a, [hl]
-    ld [$9C00 + 4 * 32 + 11], a
-    ei
-.stop:
-    halt
-    jr .stop
-.row:                           ; 20 tiles (VRAM bank 0), then 20 attributes (bank 1)
-    push hl
-    xor a
-    ldh [rVBK], a
-    ld b, 20
-.ti: ld a, [de]
-    inc de
-    ld [hl+], a
-    dec b
-    jr nz, .ti
-    pop hl
-    ld a, 1
-    ldh [rVBK], a
-    ld b, 20
-.at: ld a, [de]
-    inc de
-    ld [hl+], a
-    dec b
-    jr nz, .at
-    ret
+    ld a, ASSETBANK
+    ld [rROMB0], a
+    jp CompleteFar
 
-CompleteRows:
-    INCBIN "complete.bin"
 
 ; A = 0..99 -> A = tens digit tile, B = ones digit tile
 TwoDigits:
@@ -2058,411 +1822,26 @@ TwoDigits:
     ld b, c
     ret
 
-; ---------------------------------------------------------------- doors
-; Doors start closed. Walking into one opens it; it stays open DOORWAIT ticks, then closes,
-; reopening instead if the player would be inside it once it is too low to pass.
-InitDoors:
-    ld hl, DoorTab
-    ld de, wDoorC
-    ld b, NDOORS
-.c: ld a, [hl+]
-    ld [de], a
-    inc de
-    ld a, [hl+]
-    ld [de], a
-    inc de
-    inc hl
-    inc hl
-    dec b
-    jr nz, .c
-    ld hl, wDoorSt
-    ld b, wBump + 1 - wDoorSt
-    xor a
-.z: ld [hl+], a
-    dec b
-    jr nz, .z
-    ret
-
+; ---------------------------------------------------------------- doors and moving floors
+; The code is in ASSETBANK (movers.asm).
 UpdateDoors:
-    ld a, [wBump]               ; a closed or closing door that was walked into opens
-    and a
-    jr z, .steps
-    dec a
-    ld [wDSlot], a
-    ld a, LOW(wDoorSt)
-    call DoorVar
-    ld a, [hl]
-    and a
-    jr z, .open
-    cp 3
-    jr nz, .steps
-.open:
-    ld [hl], 1
-.steps:
-    xor a
-    ld [wBump], a
-.door:
-    push af
-    call DoorStep
-    pop af
-    inc a
-    cp NDOORS
-    jr nz, .door
-    ret
-
-; A = door slot: advance its state by wDoorDt ticks; update its passable flag.
-DoorStep:
-    ld [wDSlot], a
-    add a
-    add a
-    ld l, a
-    ld h, 0
-    ld de, DoorTab
-    add hl, de
-    ld a, [hl+]
-    ld [wDShut], a
-    ld a, [hl+]
-    ld [wDShut + 1], a
-    ld a, [hl+]
-    ld [wDOpen], a
-    ld a, [hl]
-    ld [wDOpen + 1], a
-    call DoorCPtr
-    ld a, [hl+]
-    ld e, a
-    ld d, [hl]                  ; DE = ceiling
-    ld a, LOW(wDoorSt)
-    call DoorVar
-    ld a, [hl]
-    dec a
-    jr z, .opening
-    dec a
-    jr z, .open
-    dec a
-    jr z, .closing
-    jp .pass
-.opening:
-    ld a, [wDoorDt]
-    add a
-    add e
-    ld e, a
-    ld a, d
-    adc 0
-    ld d, a
-    ld a, [wDOpen]
-    ld c, a
-    ld a, [wDOpen + 1]
-    ld b, a
-    ld a, e
-    sub c
-    ld a, d
-    sbc b
-    bit 7, a
-    jp nz, .store
-    ld e, c                     ; fully open: wait
-    ld d, b
-    ld [hl], 2
-    ld a, LOW(wDoorTm)
-    call DoorVar
-    ld [hl], DOORWAIT
-    jr .store
-.open:
-    ld a, LOW(wDoorTm)
-    call DoorVar
-    ld a, [wDoorDt]
-    ld b, a
-    ld a, [hl]
-    sub b
-    ld [hl], a
-    jr z, .toclose
-    jr nc, .pass
-.toclose:
-    ld a, LOW(wDoorSt)
-    call DoorVar
-    ld [hl], 3
-    jr .pass
-.closing:
-    ld a, [wDoorDt]
-    add a
-    ld c, a
-    ld a, e
-    sub c
-    ld e, a
-    ld a, d
-    sbc 0
-    ld d, a
-    ld a, [wDShut]
-    ld c, a
-    ld a, [wDShut + 1]
-    ld b, a
-    ld a, e
-    sub c
-    ld a, d
-    sbc b
-    bit 7, a
-    jr z, .above
-    ld e, c
-    ld d, b
-.above:
-    call Passable
-    and a
-    jr nz, .store               ; still passable
-    ld a, LOW(wDoorPass)
-    call DoorVar
-    ld a, [hl]
-    and a
-    jr z, .shutting             ; already too low: the player was clear
-    ld [hl], 0                  ; would become impassable: is the player in the way?
-    push de
-    ld hl, wPosX + 1
-    ld de, wPosY + 1
-    call TryAt
-    pop de
-    ld a, 0
-    ld [wBump], a
-    jr nc, .shutting
-    ld a, LOW(wDoorSt)          ; yes: open again
-    call DoorVar
-    ld [hl], 1
-    jr .pass
-.shutting:
-    ld a, [wDShut]
-    cp e
-    jr nz, .store
-    ld a, [wDShut + 1]
-    cp d
-    jr nz, .store
-    ld a, LOW(wDoorSt)
-    call DoorVar
-    ld [hl], 0
-.store:
-    call DoorCPtr
-    ld a, e
-    ld [hl+], a
-    ld [hl], d
-.pass:
-    call DoorCPtr
-    ld a, [hl+]
-    ld e, a
-    ld d, [hl]
-    call Passable
-    push af
-    ld a, LOW(wDoorPass)
-    call DoorVar
-    pop af
-    ld [hl], a
-    ret
-
-; DE = ceiling of door wDSlot -> A = 1 if the gap under it is at least HEIGHT.
-Passable:
-    ld a, [wDShut]
-    ld c, a
-    ld a, [wDShut + 1]
-    ld b, a
-    ld a, e
-    sub c
-    ld c, a
-    ld a, d
-    sbc b
-    jr nz, .no                  ; negative, or far above (doors are lower than 256)
-    ld a, c
-    cp HEIGHT
-    ld a, 0
-    ret c
-    inc a
-    ret
-.no:
-    xor a
-    ret
-
-; HL = wDoorC entry of door wDSlot
-DoorCPtr:
-    ld a, [wDSlot]
-    add a
-    add LOW(wDoorC)
-    ld l, a
-    ld h, HIGH(wDoorC)
-    ret
-
-; A = low byte of a per-door table in $B0xx -> HL = its entry for door wDSlot. Uses B.
-DoorVar:
-    ld b, a
-    ld a, [wDSlot]
-    add b
-    ld l, a
-    ld h, HIGH(wDoorSt)
-    ret
-
-DoorTab:
-    DOORTAB
-
-; Map COLBANK; wCnt = pieces of cell wNCell, wRec and HL = its first record.
-CellPieces:
-    ld a, COLBANK
+    ld a, ASSETBANK
     ld [rROMB0], a
-    ld a, [wNCell]
-    ld l, a
-    ld h, 0
-    add hl, hl
-    add hl, hl
-    ld a, h
-    add $40
-    ld h, a
-    ld a, [hl+]
-    ld [wCnt], a
-    inc hl
-    ld a, [hl+]
-    ld h, [hl]
-    ld l, a
-    ld a, l
-    ld [wRec], a
-    ld a, h
-    ld [wRec + 1], a
-    ret
+    jp DoorsFar
 
-; wRec += 12; HL = wRec
-NextRec:
-    ld a, [wRec]
-    add 12
-    ld [wRec], a
-    ld l, a
-    ld a, [wRec + 1]
-    adc 0
-    ld [wRec + 1], a
-    ld h, a
-    ret
-
-RadiusT: dw RADIUS
-NearT:   dw NEAR
-
-; HL = wRec = record: DE:BC = cross(b - a, (wNX, wNY) - a); HL = record + 8 (T).
-; Axis-aligned lines (wAx = 1) return minus the inward distance instead, to be compared
-; with RADIUS or NEAR rather than T: the same test divided by the line's length.
-Cross:
-    push hl
-    ld de, 11
-    add hl, de
-    ld b, [hl]
-    pop hl
+; A = door slot + 1, 0 for none: that door opens if closed or closing (monsters' Walk).
+BumpDoor:
+    ld b, a
+    ld a, ASSETBANK
+    ld [rROMB0], a
     ld a, b
-    and %00011000
-    jr z, .general
-    ld a, 1
-    ld [wAx], a
-    ld de, wNX
-    bit 3, b
-    jr nz, .v
-    inc hl
-    inc hl
-    ld de, wNY
-.v: ld a, [de]                  ; diff = coordinate - line
-    sub [hl]
-    ld c, a
-    inc de
-    inc hl
-    ld a, [de]
-    sbc [hl]
-    ld d, a
-    bit 5, b                    ; result = -inward distance
-    jr z, .pos
-    xor a
-    sub c
-    ld c, a
-    ld a, 0
-    sbc d
-    ld d, a
-.pos:
-    ld b, d
-    ld a, d
-    rla
-    sbc a
-    ld d, a
-    ld e, a
-    ld a, [wRec]
-    add 8
-    ld l, a
-    ld a, [wRec + 1]
-    adc 0
-    ld h, a
-    ret
-.general:
-    xor a
-    ld [wAx], a
-    ld a, [wNX]                 ; ex = x - ax
-    sub [hl]
-    ld [wEx], a
-    inc hl
-    ld a, [wNX + 1]
-    sbc [hl]
-    ld [wEx + 1], a
-    inc hl
-    ld a, [wNY]                 ; ey = y - ay
-    sub [hl]
-    ld [wEy], a
-    inc hl
-    ld a, [wNY + 1]
-    sbc [hl]
-    ld [wEy + 1], a
-    inc hl
-    ld a, [hl+]                 ; dx * ey
-    ld c, a
-    ld a, [hl+]
-    ld b, a
-    push hl
-    ld a, [wEy]
-    ld e, a
-    ld a, [wEy + 1]
-    ld d, a
-    call MulS16
-    ld a, l
-    ld [wP1], a
-    ld a, h
-    ld [wP1 + 1], a
-    ld a, e
-    ld [wP1 + 2], a
-    ld a, d
-    ld [wP1 + 3], a
-    pop hl
-    ld a, [hl+]                 ; dy * ex
-    ld c, a
-    ld a, [hl+]
-    ld b, a
-    push hl
-    ld a, [wEx]
-    ld e, a
-    ld a, [wEx + 1]
-    ld d, a
-    call MulS16
-    ld a, [wP1]
-    sub l
-    ld c, a
-    ld a, [wP1 + 1]
-    sbc h
-    ld b, a
-    ld a, [wP1 + 2]
-    sbc e
-    ld e, a
-    ld a, [wP1 + 3]
-    sbc d
-    ld d, a
-    pop hl
-    ret
+    jp BumpDoorFar
 
-; DE:BC += [HL] (16 bits, unsigned); HL += 1
-AddT:
-    ld a, c
-    add [hl]
-    ld c, a
-    inc hl
-    ld a, b
-    adc [hl]
-    ld b, a
-    ld a, e
-    adc 0
-    ld e, a
-    ld a, d
-    adc 0
-    ld d, a
+; TryAt for code in ASSETBANK: maps it again after. Keeps the carry.
+TryAtFar:
+    call TryAt
+    ld a, ASSETBANK
+    ld [rROMB0], a
     ret
 
 ; DE:HL = BC * DE, signed 16 x 16 -> 32
@@ -2489,7 +1868,20 @@ MulS16::
     ld d, a
 .dpos:
     ld hl, 0
+    ld a, d                     ; a byte-sized factor needs only 8 steps: D = it, E = 0
+    and a
+    jr z, .d8
+    ld a, b
+    and a
     ld a, 16
+    jr nz, .loop
+    ld b, d                     ; B = 0: swap the factors
+    ld d, c
+    ld c, e
+    jr .s8
+.d8:ld d, e
+.s8:ld e, l
+    ld a, 8
 .loop:
     add hl, hl
     rl e
@@ -2541,7 +1933,7 @@ UpdateHud:
     add hl, de                  ; frames * 5 = fps * 10
     xor a
     ld [wFrames], a
-    ld de, wHud
+    ld de, wHud + 11
     ld bc, -100
     call DecDigit
     ld bc, -10
@@ -2553,40 +1945,57 @@ UpdateHud:
     add T_ZERO
     ld [de], a
 .pos:
-    ld de, wHud + 4             ; the player's position (not the predicted view's)
-    ld a, [wPosX + 1]
-    ld l, a
-    ld a, [wPosX + 2]
-    ld h, a
-    call Signed4
-    ld a, [wPosY + 1]
-    ld l, a
-    ld a, [wPosY + 2]
-    ld h, a
-    ; fall through
-
-; HL = signed value (|HL| < 10000) -> sign and 4 digits at DE
-Signed4:
-    ld a, T_SPACE
-    bit 7, h
-    jr z, .pos
-    xor a
-    sub l
-    ld l, a
-    ld a, 0
-    sbc h
-    ld h, a
-    ld a, T_MINUS
-.pos:
+    ld de, wHud                 ; health, ammo and armour: 3 digits with leading blanks,
+    ld a, [wHealth]             ; health and armour with %
+    call Num3
+    ld a, T_PCT
     ld [de], a
     inc de
-    ld bc, -1000
-    call DecDigit
-    ld bc, -100
-    call DecDigit
-    ld bc, -10
-    call DecDigit
-    ld a, l
+    ld a, [wWeap]               ; the weapon's ammunition
+    and a
+    ld a, [wAmmo]
+    jr z, .am
+    ld a, [wShells]
+.am:
+    call Num3
+    ld a, [wArmor]
+    call Num3
+    ld a, T_PCT
+    ld [de], a
+    ret
+
+; [DE..DE+2] = A in 3 digit tiles, leading zeros blank; DE += 3
+Num3:
+    ld b, T_SPACE               ; B = the hundreds digit tile
+    cp 100
+    jr c, .t
+    ld b, T_ZERO + 1
+    sub 100
+    cp 100
+    jr c, .t
+    inc b
+    sub 100
+.t: ld l, a                     ; A = the rest, 0..99: packed BCD from BcdTab
+    ld h, HIGH(BcdTab)
+    ld c, [hl]
+    ld a, b
+    ld [de], a
+    inc de
+    ld a, c
+    swap a
+    and $0F
+    jr nz, .tens
+    ld a, b                     ; no tens: blank if the hundreds are blank too
+    cp T_SPACE
+    jr z, .tb
+    xor a
+.tens:
+    add T_ZERO
+.tb:
+    ld [de], a
+    inc de
+    ld a, c
+    and $0F
     add T_ZERO
     ld [de], a
     inc de
@@ -2612,6 +2021,84 @@ DecDigit:
     inc de
     ret
 
+WaitVBlank:
+    ldh a, [rLY]
+    cp 144
+    jr nz, WaitVBlank
+    ret
+
+DoubleSpeed:
+    ldh a, [rKEY1]
+    bit 7, a
+    ret nz
+    ld a, 1
+    ldh [rKEY1], a
+    xor a
+    ldh [rIE], a
+    ld a, $30
+    ldh [rP1], a
+    stop
+    ret
+
+INCLUDE "weapon.asm"
+INCLUDE "combat.asm"
+
+MACRO RGB
+    dw (\1 >> 3) | ((\2 >> 3) << 5) | ((\3 >> 3) << 10)
+ENDM
+RedPal:                         ; the view's palette while hurt
+    RGB 72, 8, 4
+    RGB 150, 40, 24
+    RGB 210, 92, 64
+    RGB 250, 176, 144
+Palettes:
+    RGB 16, 12, 8
+    RGB 92, 66, 42
+    RGB 168, 136, 96
+    RGB 236, 214, 172
+    RGB 12, 8, 8
+    RGB 12, 8, 8                ; the HUD's background (colour 1, so it hides sprites)
+    RGB 150, 40, 24
+    RGB 240, 196, 72
+
+
+SinTab:
+    INCBIN "sin.bin"
+
+INCLUDE "hram.asm"
+INCLUDE "tables.asm"
+INCLUDE "vertex.asm"
+INCLUDE "column.asm"
+INCLUDE "raster.asm"
+INCLUDE "render.asm"
+
+SECTION "bcd", ROM0[$3F00]
+BcdTab:                         ; n mod 100 in packed BCD, for Num3 (n < 100 is all it reads)
+    FOR N, 0, 256
+    db ((N % 100) / 10) * 16 + N % 10
+    ENDR
+
+SECTION "map", ROMX[$4000], BANK[MAPBANK]
+    INCBIN "map.bin"
+SECTION "collision", ROMX[$4000], BANK[COLBANK]
+    INCBIN "col.bin", 0, $3600      ; (mkmap.py checks that the records end by $7600)
+SECTION "collision code", ROMX[$7600], BANK[COLBANK]
+INCLUDE "relist.asm"
+INCLUDE "collide.asm"
+SECTION "assets", ROMX[$4000], BANK[ASSETBANK]
+CellInfo:                       ; per cell: floor(2) lightrow damage (mkthings.py)
+    INCBIN "cellinfo.bin"
+CellMov:                        ; per cell: its moving floor + 1, 0 none (mkthings.py)
+    INCBIN "cellmover.bin"
+Font:
+    INCBIN "font.bin"
+WeaponTiles:
+    INCBIN "weapon.bin"
+WeaponTilesEnd:
+INCLUDE "weapondata.asm"
+INCLUDE "fogbudget.inc"
+
+; Start-up code, run with ASSETBANK mapped
 ; ---------------------------------------------------------------- setup helpers
 ; A = VRAM bank to clear
 ClearVRAM:
@@ -2728,7 +2215,7 @@ HudAttrs:
     ld c, 6
 .row:
     ld b, 20
-    ld a, 1
+    ld a, $81                   ; palette 1, over sprites
 .a: ld [hl+], a
     dec b
     jr nz, .a
@@ -2749,7 +2236,7 @@ HudAttrs:
     inc de
     ld hl, $9C00
     add hl, bc
-    ld [hl], $09                ; palette 1, tile bank 1
+    ld [hl], $89                ; palette 1, tile bank 1, over sprites
     jr .lab
 
 ; HUD labels: window map offset (row * 32 + column), tile in bank 1
@@ -2758,62 +2245,147 @@ MACRO LABEL
     db \3
 ENDM
 Labels:
-    LABEL 2, 1, L_F
-    LABEL 2, 2, L_P
-    LABEL 2, 3, L_S
-    LABEL 2, 15, L_E
-    LABEL 2, 16, L_1
-    LABEL 2, 17, L_M
-    LABEL 2, 18, L_1
-    LABEL 4, 1, L_X
-    LABEL 4, 10, L_Y
+    LABEL 2, 0, L_H
+    LABEL 2, 1, L_E
+    LABEL 2, 2, L_A
+    LABEL 2, 3, L_L
+    LABEL 2, 4, L_T
+    LABEL 2, 5, L_H
+    LABEL 2, 12, L_A
+    LABEL 2, 13, L_M
+    LABEL 2, 14, L_M
+    LABEL 2, 15, L_O
+    LABEL 4, 0, L_A
+    LABEL 4, 1, L_R
+    LABEL 4, 2, L_M
+    LABEL 4, 3, L_O
+    LABEL 4, 4, L_R
+    LABEL 4, 12, L_F
+    LABEL 4, 13, L_P
+    LABEL 4, 14, L_S
     dw $FFFF
 
-WaitVBlank:
-    ldh a, [rLY]
-    cp 144
-    jr nz, WaitVBlank
-    ret
-
-DoubleSpeed:
-    ldh a, [rKEY1]
-    bit 7, a
-    ret nz
-    ld a, 1
-    ldh [rKEY1], a
+; Level done: let the last frame finish showing, then put the result in the HUD and stop.
+CompleteFar:
+    ld a, [wPend]
+    and a
+    jr z, .shown
+    halt
+    jr CompleteFar
+.shown:
     xor a
-    ldh [rIE], a
-    ld a, $30
-    ldh [rP1], a
-    stop
+    ld [wTW], a                 ; no more timewarp scrolling
+    ld hl, wTimeS               ; minutes (at most 9) and seconds as digits
+    ld a, [hl+]
+    ld h, [hl]
+    ld l, a
+    ld c, 0
+.min:
+    ld a, l
+    sub 60
+    ld e, a
+    ld a, h
+    sbc 0
+    jr c, .sec
+    ld h, a
+    ld l, e
+    inc c
+    jr .min
+.sec:
+    ld a, c
+    cp 10
+    jr c, .m
+    ld a, 9
+    ld l, 59
+.m: add T_ZERO
+    ld [wHud], a                ; m, then the two digits of the seconds
+    ld a, l
+    ld c, -1
+.tens:
+    inc c
+    sub 10
+    jr nc, .tens
+    add 10 + T_ZERO
+    ld [wHud + 2], a
+    ld a, c
+    add T_ZERO
+    ld [wHud + 1], a
+    di
+    call WaitVBlank
+    ld a, [wItems]              ; items: two digits each, of NITEMS
+    call TwoDigits
+    ld [wHud + 3], a
+    ld a, b
+    ld [wHud + 4], a
+    ld a, NITEMS
+    call TwoDigits
+    ld [wHud + 5], a
+    ld a, b
+    ld [wHud + 6], a
+    ld a, [wSecrets]            ; secrets: one digit each
+    add T_ZERO
+    ld [wHud + 7], a
+    di
+    call WaitVBlank
+    ld de, CompleteRows
+    ld hl, $9C00 + 2 * 32
+    call .row
+    ld hl, $9C00 + 3 * 32
+    call .row
+    ld hl, $9C00 + 4 * 32
+    call .row
+    ld hl, $9C00 + 5 * 32
+    call .row
+    xor a
+    ldh [rVBK], a
+    ld a, [wHud]
+    ld [$9C00 + 3 * 32 + 6], a
+    ld a, [wHud + 1]
+    ld [$9C00 + 3 * 32 + 8], a
+    ld a, [wHud + 2]
+    ld [$9C00 + 3 * 32 + 9], a
+    ld hl, wHud + 3
+    ld a, [hl+]
+    ld [$9C00 + 4 * 32 + 7], a
+    ld a, [hl+]
+    ld [$9C00 + 4 * 32 + 8], a
+    ld a, [hl+]
+    ld [$9C00 + 4 * 32 + 10], a
+    ld a, [hl+]
+    ld [$9C00 + 4 * 32 + 11], a
+    ld a, [hl]
+    ld [$9C00 + 5 * 32 + 8], a
+    ld a, NSECRETS + T_ZERO
+    ld [$9C00 + 5 * 32 + 10], a
+    ei
+.stop:
+    halt
+    jr .stop
+.row:                           ; 20 tiles (VRAM bank 0), then 20 attributes (bank 1)
+    push hl
+    xor a
+    ldh [rVBK], a
+    ld b, 20
+.ti: ld a, [de]
+    inc de
+    ld [hl+], a
+    dec b
+    jr nz, .ti
+    pop hl
+    ld a, 1
+    ldh [rVBK], a
+    ld b, 20
+.at: ld a, [de]
+    inc de
+    ld [hl+], a
+    dec b
+    jr nz, .at
     ret
 
-MACRO RGB
-    dw (\1 >> 3) | ((\2 >> 3) << 5) | ((\3 >> 3) << 10)
-ENDM
-Palettes:
-    RGB 16, 12, 8
-    RGB 92, 66, 42
-    RGB 168, 136, 96
-    RGB 236, 214, 172
-    RGB 12, 8, 8
-    RGB 64, 24, 16
-    RGB 150, 40, 24
-    RGB 240, 196, 72
+CompleteRows:
+    INCBIN "complete.bin"
 
-Font:
-    INCBIN "font.bin"
-SinTab:
-    INCBIN "sin.bin"
-
-INCLUDE "hram.asm"
-INCLUDE "tables.asm"
-INCLUDE "vertex.asm"
-INCLUDE "column.asm"
-INCLUDE "raster.asm"
-INCLUDE "render.asm"
-
-SECTION "map", ROMX[$4000], BANK[MAPBANK]
-    INCBIN "map.bin"
-SECTION "collision", ROMX[$4000], BANK[COLBANK]
-    INCBIN "col.bin"
+INCLUDE "winit.asm"
+INCLUDE "music.asm"
+INCLUDE "combatfar.asm"
+INCLUDE "movers.asm"
