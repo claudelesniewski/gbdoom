@@ -72,6 +72,12 @@ def init(args):
     G.update(cpu=cpu, sym=sym, W=W, fog=(T.log[fog] if fog else 0x7FFF))
 
 
+def forget_position(cpu, x):
+    """Make RenderView see a new position (wVPos, $DFF8 in WRAMX bank 2, != hPX), so its vertex
+    cache starts cold: each pose costs what a frame after a move costs, not a turn in place."""
+    cpu.wram[2][0xFF8] = ~x & 0xFF
+
+
 def measure(pose):
     x, y, a = pose
     cpu, sym, W = G["cpu"], G["sym"], G["W"]
@@ -81,6 +87,7 @@ def measure(pose):
     cpu.wram_bank = 1
     cpu.wr16(sym["hPX"], x & 0xFFFF)
     cpu.wr16(sym["hPY"], y & 0xFFFF)
+    forget_position(cpu, x)
     cpu.wr16(sym["hViewAngle"], ang)
     cpu.wr(sym["hCell"], cell)
     cpu.wr16(sym["hFog"], G["fog"] ^ 0x8000)

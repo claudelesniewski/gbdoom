@@ -121,7 +121,7 @@ screen-x error px: median 0.0039  p99 0.0242  max 0.0354
 wall-edge y error px (on-screen): max 0.0835
 ```
 Sub-pixel everywhere, so log arithmetic costs no visible accuracy. Shared vertices are projected
-once per frame (vertex cache with a frame stamp), so neighbouring walls cannot crack apart.
+once per frame (vertex cache with a frame stamp; the stamp advances only when the player moves, so turning reuses it), so neighbouring walls cannot crack apart.
 
 ### ★ 3.2 Replace the BSP with a precomputed convex-cell & portal graph
 DOOM's BSP is generic; we know the map in advance. Offline, decompose each sector into a small number
@@ -1207,7 +1207,7 @@ Where things stand: E1M1 is playable from start to exit with the pistol, shotgun
    * ~~Extend the edge~~ Done (§3.6): the BG map columns past each screen edge show the edge's own tiles, mirrored with the CGB's horizontal-flip attribute; set up once, free per frame. Smearing the outermost render column instead would need 12 new tiles a side per frame.
    * Approximate from the map: precompute rough vertical information per cell and octant (where the ceiling, wall band and floor fall, and their shades) and paint the bar from it.
    * Over-render speculatively: render a guard band in the direction of the turn. It costs columns, so it slows every turning frame; measure last.
-4. **Keep vertex angles while turning.** `VertexAngle` depends only on the player's position, not the view angle. While the player only turns, which is common, each vertex's θ and log distance could stay from the last frame: `VertexAngleD` and `GetVertex` are about 10 % of `RenderView`. Needs a cache keyed by position, cleared on any move, and a check that the timewarp shift still lines up.
+4. ~~**Keep vertex angles while turning.**~~ Done (vertex-keep). `RenderView` keeps the frame stamp, and so every cached θ and log distance, while `hPX` and `hPY` match the last render (`wVPos`, bank 2). Turning in place with doors open: `RenderView` 115.3 k to 108.0 k M-cycles a view (−6.4 %); cold views cost 0.04 % more for the compare.
 5. **Try the console E1M1** from [squashware](https://github.com/fragglet/squashware) (CC0 changes on top of the shareware WAD). It has 13 % fewer segs (638 against 732), 9 % fewer linedefs and 79 things against 138, so it should render and think faster, at the cost of a simpler layout. Build it through the map compiler and run the pose survey to measure the gain before deciding.
 6. **A change of method for range setup.** `DoPiece` (23 %) and `MakeEdge` (10 %) lead `RenderView`, and the small cuts are used up (above). Ideas to measure first, in the model: reuse a piece's range setup across frames while turning (with 4), and cut range setup for pieces narrower than 2 columns to a flat fill.
 7. **Cheap in-between frames below 20 fps.** Between full renders, show a coarser update of the current pose: interleaved (odd columns one frame, even the next) or focused on the edges, where the eye sees motion. The catch, measured: half resolution (§3.8) saves only 17 % of the renderer (cycle baselines 6.89 M against 8.35 M), since geometry and range setup do not shrink with the columns. So an in-between frame needs cheaper geometry first (items 4 and 6): reuse the last frame's vertex and range setup, shifted, and redraw only part of the columns.

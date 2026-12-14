@@ -38,6 +38,7 @@ INCLUDE "lookup.inc"
 INCLUDE "map.inc"
 
 DEF COLBANK EQU 50
+ASSERT NCELLS <= $F8              ; wLastQ ($DF00 + cell) ends below wVPos ($DFF8)
 DEF BOXBANK EQU 56            ; TryAt's clear box per cell (boxes.bin)
 DEF ASSETBANK EQU 52            ; font, weapon tiles, fog budget table
 DEF WBANK   EQU 6               ; WRAMX bank of the OAM shadow
@@ -359,8 +360,9 @@ Start:
     ld [wTimeS], a
     ld [wTimeS + 1], a
     call NudgeView
+    ld a, $FF                   ; the first render wraps the stamp: it clears the vertex cache,
+    ldh [hFrame], a             ; which may hold the last life's frames (after PlayerDied)
     xor a
-    ldh [hFrame], a
     ld [wTicks], a
     ld [wLastT], a
     ld [wPend], a

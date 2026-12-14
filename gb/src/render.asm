@@ -37,6 +37,9 @@ DEF QXL       EQU 128
 DEF QXR       EQU 160
 DEF QEN       EQU 192
 DEF wLastQ    EQU $DF00         ; per cell: index of its last queued window, $FF = none
+DEF wVPos     EQU $DFF8         ; hPX, hPY of the last render (bank 2): the vertex cache's
+                                ; stamp hFrame advances only when they change
+    ASSERT hPY == hPX + 2
 
 DEF SLOWW EQU 6                 ; ranges at most this wide always use the slow (16.8) edges
 
@@ -154,7 +157,25 @@ RenderView::
     ldh [hPVb + 1], a           ; no vertex remembered (indices are < $FF00)
     ld a, 2
     ldh [rSVBK], a
+    ld hl, wVPos                ; same position as the last render (turning only): theta and
+    ld c, LOW(hPX)              ; log distance depend only on it, so the cache stays valid
+    ld b, 4
+    ld d, 0
+.pos:
+    ldh a, [c]
+    cp [hl]
+    jr z, .same
+    ld [hl], a
+    inc d
+.same:
+    inc c
+    inc l
+    dec b
+    jr nz, .pos
     ldh a, [hFrame]
+    dec d
+    inc d
+    jr z, .stamp
     inc a
     jr nz, .stamp
     ld hl, wVStamp              ; stamp wrapped: invalidate the whole cache

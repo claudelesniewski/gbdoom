@@ -113,6 +113,10 @@ lone = next(b for b in barrels if spot(b, 90) and all(
     max(abs(p - q) for p, q in zip(xy(b), xy(o))) > 200 for o in barrels if o != b))
 x, y, ang = spot(lone, 90)
 tele(x, y, ang); run(20)
+for _ in range(8):               # $FE: projected later in a pass that is under way
+    if m[WTHSLOT + lone] != 0xFE:
+        break
+    pb.tick()
 check(m[WTHSLOT + lone] < NVIS, "the barrel is drawn")
 m[WHEALTH] = 100
 frames, hurt, gone = set(), None, False
