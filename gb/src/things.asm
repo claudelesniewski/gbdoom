@@ -38,8 +38,9 @@ DEF wThings   EQU $D000
 DEF wMovHead  EQU $D800         ; (THBANK) per cell: first node of its chain of movers, $FF none
 DEF wMovNext  EQU $D900         ; (THBANK) per node: the next node in the same chain. A node is
                                 ; a thing id (the mover in its own cell's chain), or $80 + m
-                                ; + 32 k (k = 0..2): mover wMovers[m] in its k-th other cell
-DEF wXCell    EQU $DA80         ; (THBANK) per node $80..$DF: its cell + 1, 0 not linked
+                                ; + 32 k (k = 0..2): mover wMovers[m] in its k-th other cell,
+                                ; or $E0 + d + 10 k: the dropped item FIRSTDROP + d in its k-th
+DEF wXCell    EQU $DA80         ; (THBANK) per node $80..$FD: its cell + 1, 0 not linked
 DEF wTNode    EQU $B1EB         ; ThingsInCell: the chain node
 DEF wNMov     EQU $B1C6         ; movers: things that have left their place. They are drawn
 DEF wMovers   EQU $B1C7         ; from their cell's chain, not the ROM lists (32 at most)
@@ -285,11 +286,19 @@ ThingsInCell:
     ld [wTNode], a
     bit 7, a
     jr z, .own
+    cp $E0
+    jr nc, .drop
     and $1F                     ; a node in another cell: the mover's id
     add LOW(wMovers)
     ld l, a
     ld h, HIGH(wMovers)
     ld a, [hl]
+    jr .own
+.drop:                          ; $E0 + d + 10 k: the dropped item FIRSTDROP + d
+    sub 10
+    cp $E0
+    jr nc, .drop
+    add LOW(FIRSTDROP - $E0 + 10)
 .own:
     ld [wTI], a
     ld e, a

@@ -339,6 +339,7 @@ Drop:
     ld l, c
     ld [hl], a
     call Link                   ; C = node, E = cell
+    call DropList
     ld a, 1
     ld [wThChg], a
     ret
@@ -348,6 +349,24 @@ Drop:
 
 DmgTab:
     db 5, 10, 15, 10
+
+; The item C just dropped (THBANK mapped) is also listed in the chains of the other cells its
+; sprite reaches (DropRelist, relist.asm). Keeps wNX, wNY and wNCell.
+DropList:
+    ld hl, wNX
+    ld b, 5
+.sv:ld a, [hl+]
+    push af
+    dec b
+    jr nz, .sv
+    call DropRelistAsset
+    ld hl, wNCell
+    ld b, 5
+.rs:pop af
+    ld [hl-], a
+    dec b
+    jr nz, .rs
+    ret
 
 ; From Combat each frame: something picked up (Pickups): its sound and effect; then the floor.
 CombatFar:
