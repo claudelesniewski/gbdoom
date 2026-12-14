@@ -11,6 +11,7 @@ WeaponInit:
     ldh [$FF24], a
     ld a, $FF
     ldh [$FF25], a
+    call MusicInit
     ld hl, WeaponTiles
     ld de, $8000
     ld bc, WeaponTilesEnd - WeaponTiles
