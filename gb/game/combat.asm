@@ -85,33 +85,56 @@ PlayerDied:
 ThingThink:
     ld a, THBANK
     ldh [rSVBK], a
-    ld hl, wThings
-    ld c, NTHINGS
-.t: ld a, l
-    or T_STATE
-    ld l, a
+    ld hl, wThings + T_STATE    ; HL on each record's state in turn, four records a loop
+    ASSERT NTHINGS % 4 == 0
+    ld c, NTHINGS / 4
+    ld de, 16
+.t: ld a, [hl]
+    and a
+    jr nz, .act0
+.n0:add hl, de
     ld a, [hl]
     and a
-    jr z, .next
+    jr nz, .act1
+.n1:add hl, de
+    ld a, [hl]
+    and a
+    jr nz, .act2
+.n2:add hl, de
+    ld a, [hl]
+    and a
+    jr nz, .act3
+.n3:add hl, de
+    dec c
+    jr nz, .t
+    ld a, 1
+    ldh [rSVBK], a
+    ret
+.act0:
+    call .think
+    jr .n0
+.act1:
+    call .think
+    jr .n1
+.act2:
+    call .think
+    jr .n2
+.act3:
+    call .think
+    jr .n3
+.think:                         ; A = state, nonzero; keeps HL, C and DE = 16
     cp TS_DEAD
-    jr z, .next
+    ret z
     ld a, l
     and $F0
     ld l, a
     push bc
-    call Think
+    call Think                  ; (keeps HL)
     pop bc
-.next:
     ld a, l
-    and $F0
-    add 16
+    or T_STATE
     ld l, a
-    jr nc, .n
-    inc h
-.n: dec c
-    jr nz, .t
-    ld a, 1
-    ldh [rSVBK], a
+    ld de, 16
     ret
 
 ; HL = record of a monster that is awake, in pain or dying (THBANK mapped). Keeps HL.
@@ -120,6 +143,7 @@ Think:
     ld [wTB], a
     ld a, h
     ld [wTB + 1], a
+    call TgtOn
     FLD T_STATE
     ld a, [hl]
     ld [wTSt], a
@@ -184,10 +208,75 @@ Think:
     ld [rROMB0], a
     call Fly
 .done:
+    call TgtOff
+TBRec:
     ld a, [wTB]
     ld l, a
     ld a, [wTB + 1]
     ld h, a
+    ret
+
+; Monsters fight back (infighting): wTgt holds each monster's target, the id + 1 of the
+; monster that last hurt it (Provoke, combatfar.asm), or 0 for the player. While it thinks,
+; a monster with a live target sees that target in the player's place: hPX, hPY hold the
+; target's x, y, so it turns, walks and aims there, and PlayerHurt hurts the target.
+DEF wTgt    EQU $DC00           ; (THBANK) per thing: its target's id + 1, 0 the player
+DEF wTgtOn  EQU $B08F           ; Think: the target's id + 1 while hPX, hPY are its x, y
+DEF wTgtSv  EQU $B09C           ; ... the player's x, y meanwhile
+
+; The thing at wTB (THBANK mapped): swap in its target, if it has one still alive. HL = wTB.
+TgtOn:
+    call ThingId
+    ld l, a
+    ld h, HIGH(wTgt)
+    ld a, [hl]
+    and a
+    jr z, TBRec
+    ld d, h
+    ld e, l
+    dec a
+    call ThingRec
+    ld a, l
+    or T_HP
+    ld l, a
+    ld a, [hl]
+    and a
+    jr z, .lost                 ; dead: back to the player
+    ld a, [de]
+    ld [wTgtOn], a
+    ld a, l
+    and $F0
+    ld l, a
+    ld de, wTgtSv
+    ld bc, 4 * 256 + LOW(hPX)
+.sw:ldh a, [c]
+    ld [de], a
+    inc de
+    ld a, [hl+]
+    ldh [c], a
+    inc c
+    dec b
+    jr nz, .sw
+    jr TBRec
+.lost:
+    ld [de], a
+    jr TBRec
+
+; Put the player's x, y back after TgtOn.
+TgtOff:
+    ld hl, wTgtOn
+    ld a, [hl]
+    and a
+    ret z
+    ld [hl], 0
+    ld de, wTgtSv
+    ld bc, 4 * 256 + LOW(hPX)
+.r: ld a, [de]
+    inc de
+    ldh [c], a
+    inc c
+    dec b
+    jr nz, .r
     ret
 
 ; The thing at wTB (THBANK mapped) takes its cell's light again.
@@ -251,8 +340,12 @@ ThingId:
     or b
     ret
 
-; Carry if the thing at wTB was visible in the last render.
+; Carry if the thing at wTB was visible in the last render, or has a monster target.
 Seen:
+    ld a, [wTgtOn]
+    and a
+    scf
+    ret nz
     call ThingId
     ld l, a
     ld h, HIGH(wThSlot)
@@ -260,126 +353,11 @@ Seen:
     cp NVIS
     ret
 
-; Fire at the player: zombiemen 1 bullet, shotgun guys 3 pellets (the ones with pain chance
-; 170), each 3-15 points; imps claw or throw a fireball (ImpAttack, combatfar.asm: Think's
-; CellLight has mapped ASSETBANK). DOOM spreads a monster's bullets by up to 22.5 degrees,
-; so the chance of a hit about halves each time the distance doubles (HitTab).
+; The monster at wTB fires (AttackFar, combatfar.asm).
 Attack:
-    ld a, SFX_MSHOT
-    call Sfx
-    FLD T_LIGHT                 ; DOOM's firing frames are full bright
-    ld [hl], 31
-    FLD T_EXTRA                 ; ... and face the player: one sprite, extra + 2
-    ld a, [hl]
-    add 2
-    ld b, a
-    FLD T_SPR
-    ld [hl], b
-    FLD T_STATE
-    ld [hl], TS_FIRE
-    inc l
-    ld [hl], FIRET
-    FLD T_OWN
-    ld a, [hl]
-    cp SPR_TROO
-    jp z, ImpAttack
-    ldh a, [hVLdist + 1]        ; log2(d) * 8: index (L - 40) / 4, 0..12
-    sub 40
-    jr nc, .p
-    xor a
-.p: srl a
-    srl a
-    cp 12
-    jr c, .q
-    ld a, 12
-.q: add LOW(HitTab)
-    ld l, a
-    ld a, 0
-    adc HIGH(HitTab)
-    ld h, a
-    ld a, [hl]
-    ld [wThr], a
-    FLD T_PAIN
-    ld a, [hl]
-    ld c, 1
-    cp 200
-    jr z, .one
-    ld c, 3
-.one:
-    ld e, 0                     ; damage
-.bul:
-    call Rand
-    ld hl, wThr
-    cp [hl]
-    jr nc, .miss
-    call Rand
-    and 7
-    add LOW(BulletTab)
-    ld l, a
-    ld a, 0
-    adc HIGH(BulletTab)
-    ld h, a
-    ld a, e
-    add [hl]
-    ld e, a
-.miss:
-    dec c
-    jr nz, .bul
-    ld a, e
-    and a
-    ret z
-    ; fall through
-
-; The player takes E points.
-PlayerHurt:
-    ld a, [wGod]
-    and a
-    jr nz, PlayerHurtArmour.flash
-PlayerHurtArmour:               ; (no god check) armour takes its share first, as in DOOM's
-    ld a, [wArmT]               ; P_DamageMobj: green 1/3 and blue 1/2 of the damage, floored,
-    and a                       ; while points are left
-    jr z, .health
-    ld c, 0
-    dec a
-    ld a, e
-    jr nz, .half
-.third:                         ; C = E / 3
-    sub 3
-    jr c, .saved
-    inc c
-    jr .third
-.half:
-    srl a
-    ld c, a
-.saved:
-    ld a, [wArmor]
-    sub c
-    jr z, .gone
-    jr nc, .keep
-.gone:
-    ld a, [wArmor]              ; not more than that: it all goes, and the class with it
-    ld c, a
-    xor a
-    ld [wArmT], a
-.keep:
-    ld [wArmor], a
-    ld a, e
-    sub c
-    ld e, a
-.health:
-    ld a, [wHealth]
-    sub e
-    jr nc, .h
-    xor a
-.h: ld [wHealth], a
-.flash:
-    ld a, SFX_HURT
-    call Sfx
-    ld a, 10
-    ld [wRed], a
-    ld a, 1
-    ld [wThChg], a              ; show the health even at rest
-    ret
+    ld a, ASSETBANK
+    ld [rROMB0], a
+    jp AttackFar
 
 ; What the pickups give (combatfar.asm, PickEffect) and when they are taken (things.asm,
 ; Pickups: only while the variable is below the last byte), as DOOM's P_TouchSpecialThing:
@@ -400,12 +378,6 @@ PickTab:
     db SPR_SHEL, LOW(wShells), 4, 50, 0, 50
     db SPR_SBOX, LOW(wShells), 20, 50, 0, 50
     db $FF
-
-HitTab:                         ; 256ths, by half octave of distance from 32 units
-    db 230, 230, 217, 175, 140, 105, 75, 52, 37, 26, 18, 13, 9
-
-BulletTab:                      ; (rand % 5 + 1) * 3, near enough
-    db 3, 6, 9, 12, 15, 6, 9, 12
 
 ; Wake the sleeping monsters seen in the last render.
 WakeSeen:
@@ -581,6 +553,7 @@ DEF wMvY      EQU $B1F8
 DEF wMvOX     EQU $B1FA         ; the position now (also Solid's "from")
 DEF wMvOY     EQU $B1FC
 DEF wSNew     EQU $B1FE
+DEF wSTXH     EQU $B1FF         ; Solid: high byte of wNX + SOLIDR (the low byte stays in C)
 DEF wMvDir    EQU $B1E9         ; the direction of the step
 DEF SOLIDR    EQU 36            ; the player's radius 16 + a zombie's 20
 
@@ -649,6 +622,16 @@ CallRelist:
 ; A = mover index (THBANK mapped), from ASSETBANK code: Relist, then back to ASSETBANK.
 RelistAsset:
     call CallRelist
+    ld a, ASSETBANK
+    ld [rROMB0], a
+    ret
+
+; C = a dropped item (THBANK mapped), from ASSETBANK code: DropRelist, then back.
+DropRelistAsset:
+    ld a, COLBANK
+    ld [rROMB0], a
+    ld a, c
+    call DropRelist
     ld a, ASSETBANK
     ld [rROMB0], a
     ret
@@ -920,34 +903,41 @@ Solid:
     and a
     jr z, .rom
     ld b, a
+    ld a, [wNX]
+    add SOLIDR
+    ld c, a                     ; C = low byte of wNX + SOLIDR
+    ld a, [wNX + 1]
+    adc 0
+    ld [wSTXH], a
     ld de, wMovers
-.m: ld a, [de]                  ; quick test first: |x - thing's x| < SOLIDR
-    inc e
+.m: ld a, [de]                  ; quick test first: |x - thing's x| < SOLIDR,
+    inc e                       ; as wNX + SOLIDR - x in [0, 2 * SOLIDR)
+    swap a                      ; HL = wThings + 16 * id
     ld l, a
-    ld h, 0
-    add hl, hl
-    add hl, hl
-    add hl, hl
-    add hl, hl
-    ld a, h
+    and $0F
     add HIGH(wThings)
     ld h, a
-    ld a, [wNX]
+    ld a, l
+    and $F0
+    ld l, a
+    ld a, c                     ; the low byte first: most movers fail there
     sub [hl]
-    ld c, a
-    inc l
-    ld a, [wNX + 1]
-    sbc [hl]
-    ld h, a
-    ld a, c
-    add SOLIDR
-    ld c, a
-    ld a, h
-    adc 0
-    jr nz, .mn
-    ld a, c
+    inc l                       ; (keeps the borrow)
+    jr c, .mbr
     cp 2 * SOLIDR
     jr nc, .mn
+    ld a, [wSTXH]
+    cp [hl]
+    jr nz, .mn
+    jr .mhit
+.mbr:
+    cp 2 * SOLIDR
+    jr nc, .mn
+    ld a, [wSTXH]
+    dec a
+    cp [hl]
+    jr nz, .mn
+.mhit:
     dec e
     ld a, [de]
     inc e

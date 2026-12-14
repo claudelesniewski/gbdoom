@@ -23,7 +23,23 @@ VertexAngle::
     ldh a, [hVY+1]
     sbc [hl]
     ld d, a                 ; DE = dy
-    ld l, 0                 ; octant: bit0 dx<0, bit1 dy<0, bit2 |dy|>|dx|
+    call VertexAngleD
+    ld a, e                 ; (loads keep the carry)
+    ldh [hVTheta], a
+    ld a, d
+    ldh [hVTheta+1], a
+    ld a, c
+    ldh [hVLdist], a
+    ld a, b
+    ldh [hVLdist+1], a
+    ret
+VertexDegen:            ; (VertexAngleD) BC = 0 here, and DE = 0 since it is the smaller
+    scf
+    ret
+; in  BC = dx, DE = dy -> DE = theta, BC = log distance (all 0 and carry set if
+; degenerate). Leaves hVTheta and hVLdist alone.
+VertexAngleD::
+    ld l, OCT0              ; octant code: OCT0 + 5 (dx<0) + 3 (dy<0) + 1 (|dy|>|dx|)
     bit 7, b
     jr z, .dxpos
     xor a
@@ -32,7 +48,7 @@ VertexAngle::
     sbc a
     sub b
     ld b, a
-    inc l
+    ld l, OCT0 + 5
 .dxpos:
     bit 7, d
     jr z, .dypos
@@ -42,7 +58,9 @@ VertexAngle::
     sbc a
     sub d
     ld d, a
-    set 1, l
+    inc l
+    inc l
+    inc l
 .dypos:
     ld a, c
     sub e
@@ -55,15 +73,27 @@ VertexAngle::
     ld a, b
     ld b, d
     ld d, a
-    set 2, l
+    inc l
 .flat:
     ld a, l
     ldh [hOct], a
     ld a, b
     or c
-    jp z, .degenerate
+    jr z, VertexDegen
     ld h, b
     ld l, c
+    ld a, b
+    cp $40
+    jr nc, .far                        ; both below $4000: the tables' first banks
+    LOOKUP16 LOG_LO, LOG_HI, c, b      ; BC = log(big)
+    ld a, d
+    or e
+    jr z, .onaxis
+    ld h, d
+    ld l, e
+    LOOKUP16 LOG_LO, LOG_HI, e, d      ; DE = log(small)
+    jr .logs
+.far:
     LOOKUP64 LOG_LO, LOG_HI, c, b      ; BC = log(big)
     ld a, d
     or e
@@ -71,21 +101,22 @@ VertexAngle::
     ld h, d
     ld l, e
     LOOKUP64 LOG_LO, LOG_HI, e, d      ; DE = log(small)
+.logs:
     ld a, c                            ; HL = idx = log(big) - log(small) >= 0
     sub e
     ld l, a
     ld a, b
     sbc d
     ld h, a
-    bit 7, h
-    jr z, .idxok
+    add a
+    jr nc, .idxok
     ld hl, $7FFF
 .idxok:
-    push hl
     ld a, h                            ; BC += LDIST[idx]
     rlca
     rlca
     and 1
+    ld d, a                            ; the half: ATAN uses the same one
     add LDIST_LO
     ld [rROMB0], a
     add LDIST_HI - LDIST_LO
@@ -99,60 +130,48 @@ VertexAngle::
     ld a, [hl]
     adc b
     ld b, a
-    pop hl
-    LOOKUP32 ATAN_LO, ATAN_HI, e, d    ; DE = octant angle (0..8192)
+    ld a, d                            ; DE = ATAN[idx], the octant angle (0..8192)
+    add ATAN_LO
+    ld [rROMB0], a
+    ld e, [hl]
+    add ATAN_HI - ATAN_LO
+    ld [rROMB0], a
+    ld d, [hl]
     jr .compose
 .onaxis:
     ld de, 0
 .compose:
-    ld a, c
-    ldh [hVLdist], a
-    ld a, b
-    ldh [hVLdist+1], a
-    ldh a, [hOct]
+    ldh a, [hOct]           ; DE = K +- DE: the swap, dx<0 and dy<0 each negate
+    ld h, HIGH(OctK)        ; and add a constant; an odd code means minus
+    add a
     ld l, a
-    bit 2, l
-    jr z, .c1
-    xor a                   ; DE = 16384 - DE
-    sub e
-    ld e, a
-    ld a, $40
-    sbc d
-    ld d, a
-.c1:
-    bit 0, l
-    jr z, .c2
-    xor a                   ; DE = 32768 - DE
-    sub e
-    ld e, a
-    ld a, $80
-    sbc d
-    ld d, a
-.c2:
+    ld a, [hl+]
     bit 1, l
-    jr z, .c3
-    xor a                   ; DE = -DE
-    sub e
+    jr nz, .cneg
+    add e
     ld e, a
-    sbc a
-    sub d
+    ld a, [hl]
+    adc d
     ld d, a
-.c3:
-    ld a, e
-    ldh [hVTheta], a
-    ld a, d
-    ldh [hVTheta+1], a
     and a
     ret
-.degenerate:
-    xor a
-    ldh [hVTheta], a
-    ldh [hVTheta+1], a
-    ldh [hVLdist], a
-    ldh [hVLdist+1], a
-    scf
+.cneg:
+    sub e
+    ld e, a
+    ld a, [hl]
+    sbc d
+    ld d, a
+    and a
     ret
 
+SECTION "octk", ROM0, ALIGN[5]
+; K for each octant code (see VertexAngleD); codes 2 and 7 do not occur
+OctK:
+    dw 0, 16384, 0, 0, 49152, 32768, 16384, 0, 32768, 49152
+DEF OCT0 EQU LOW(OctK) / 2
+    ASSERT HIGH(OctK) == HIGH(OctK + 19)
+
+SECTION "vertex2", ROM0
 ; in  hVTheta, hVLdist, hViewAngle
 ; out hVSX (screen column 8.8, 0..80), hVLZ (log2 depth 5.11); carry set if outside +-45 deg
 VertexView::

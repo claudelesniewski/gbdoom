@@ -38,6 +38,10 @@ def tele1(x, y, ang):
     for k, v in ((sym['hPX'], x), (sym['hPY'], y)):
         m[k] = v & 255; m[k + 1] = (v >> 8) & 255
     m[sym['hCell']] = c; m[0xB075] = c; m[0xB076] = c
+    # Forget the walk-over lines' sides (wTrSide, movers.asm) and the last position (wTrOld):
+    # a jump across a trigger line is not a walk over it, whatever frame it lands in.
+    for k in range(4): m[0xA0B8 + k] = 0xFF
+    for k, v in enumerate((x & 255, (x >> 8) & 255, y & 255, (y >> 8) & 255)): m[0xB0A3 + k] = v
     setang(ang)
 def run(n, key=None):
     if key: pb.button_press(key)
@@ -72,7 +76,12 @@ tele(3480, -3872, 0); run(30); show('58 west of the lift'); shot()
 run(60, 'up'); show('walk east'); check(sec() == 58, 'lift blocked while up')
 # 5. Cross line 195 (60 -> 71): the lift lowers
 tele(2950, -3040, 120); run(30); show('in 60 by line 195'); check(st(1) == 0, 'lift still')
-run(20, 'up'); show('crossed 195'); check(st(1) == 1, 'lift lowering')
+pb.button_press('up')            # walk until over the line (a fixed count is marginal: the distance
+for _ in range(40):              # walked in n frames shifts with frame timing)
+    m[0xB0D9] = 3; pb.tick()
+    if sec() != 60: break
+pb.button_release('up')
+run(0); show('crossed 195'); check(st(1) == 1, 'lift lowering')
 tele(3480, -3872, 0); run(60); show('back by the lift'); check(floor(1) == -48 and st(1) == 2, 'lift down, waiting')
 shot()
 run(25, 'up'); show('onto the lift'); check(sec() == 70, 'on the lift'); e0 = eye()

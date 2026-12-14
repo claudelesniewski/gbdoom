@@ -38,25 +38,41 @@ def tele1(x, y, ang):
     m[0xB030] = a & 255; m[0xB031] = a >> 8
 
 
+tele_pending = []
+
+
+def tele_hook(_):
+    """At MainLoop's entry, between passes: a pose written mid-render corrupts the span lists."""
+    if tele_pending:
+        tele1(*tele_pending[0])
+        tele_pending[1] += 1
+
+
+pb.hook_register(0, sym["MainLoop"], tele_hook, None)
+
+
 def tele(x, y, ang):
-    for _ in range(3):
-        tele1(x, y, ang)
-        for _ in range(3):
-            pb.tick()
-    tele1(x, y, ang)
+    tele_pending[:] = [(x, y, ang), 0]
+    for _ in range(60):
+        pb.tick()
+        if tele_pending[1] >= 3:
+            break
+    tele_pending.clear()
 
 
-def run(n, key=None, god=3):
+def run(n, key=None, god=3, each=None):
     if key:
         pb.button_press(key)
     for _ in range(n):
         m[WGOD] = god
         pb.tick()
+        each and each()
     if key:
         pb.button_release(key)
     for _ in range(4):
         m[WGOD] = god
         pb.tick()
+        each and each()
 
 
 ok = True
@@ -100,9 +116,17 @@ tele(x, y, ang); run(20)
 check(m[WTHSLOT + lone] < NVIS, "the barrel is drawn")
 m[WHEALTH] = 100
 frames, hurt, gone = set(), None, False
+
+
+def burst():                     # the frame shown while it bursts (it can start within a shot)
+    r = rec(lone)
+    if r[13] == 6:
+        frames.add(r[6] - r[11])
+
+
 for k in range(40):
     tele1(x, y, ang)
-    run(12, "a", god=0)
+    run(12, "a", god=0, each=burst)
     if rec(lone)[10] == 0:
         break
 print("barrel hp", rec(lone)[10], "state", rec(lone)[13])

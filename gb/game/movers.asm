@@ -76,10 +76,19 @@ DoorsFar:
     call BumpDoorFar
     xor a
     ld [wBump], a
-.door:
+.door:                          ; a shut door (state 0) keeps its ceiling and pass byte (0): skip it
+    ld c, a
+    add LOW(wDoorSt)
+    ld l, a
+    ld h, HIGH(wDoorSt)
+    ld a, [hl]
+    and a
+    ld a, c
+    jr z, .dnext
     push af
     call DoorStep
     pop af
+.dnext:
     inc a
     cp NDOORS
     jr nz, .door
@@ -334,13 +343,28 @@ Triggers:
     call .copy
     ld hl, wPosY + 1
     call .copy
+    ld hl, wTrOld               ; still since the last frame, with every side known: no line
+    ld de, wNX                  ; crossed, nothing to do
+    ld b, 4
+.same:
+    ld a, [de]
+    cp [hl]
+    jr nz, .moved
+    inc de
+    inc hl
+    dec b
+    jr nz, .same
+    ld a, [wTrSide]             ; (all are set in the first frame)
+    inc a
+    ret nz
+.moved:
     HALF 0                      ; wTrMid = wTrOld / 2 + wNX / 2, wTrOld = wNX
     HALF 2
     ld hl, TrigTab
     xor a
 .t: ld [wTrK], a
     push hl
-    call Cross                  ; sign of cross(b - a, p - a): the side
+    call CrossTrig              ; sign of cross(b - a, p - a): the side
     pop hl
     ld a, d
     rlca
@@ -439,8 +463,11 @@ Fire:
     ld a, SFX_DOOR
     jp Sfx
 
-; Every mover advances by wDoorDt ticks; then the dynamic lines.
+; Every mover advances by wDoorDt ticks; then the dynamic lines, unless every mover was
+; still before and after (only a moving one changes its floor: MoverStep).
 Movers:
+    call .any
+    push af
     xor a
 .m: ld [wMvK], a
     call MoverStep
@@ -448,7 +475,20 @@ Movers:
     inc a
     cp NMOVERS
     jr nz, .m
-    ; fall through
+    pop bc
+    call .any
+    or b
+    ret z
+    jr DynPass
+.any:                           ; A = the OR of the movers' states. Keeps B.
+    ld hl, wMvSt
+    ld c, NMOVERS
+    xor a
+.o: or [hl]
+    inc hl
+    dec c
+    jr nz, .o
+    ret
 
 ; Every dynamic line's pass byte: 1 if its mover's floor is in its range.
 DynPass:
@@ -616,11 +656,7 @@ MoverStep:
 ; in the closet go down with it. A thing that walks into such a cell later gets the floor
 ; from ThingFloor.
 FollowFloor:
-    ld a, [wMvK]
-    call FloorPtr
-    ld c, [hl]
-    inc hl
-    ld b, [hl]                  ; BC = the floor
+    ASSERT LOW(CellMov) == 0    ; BC = CellMov + cell
     ld a, [wMvK]
     inc a
     ld e, a
@@ -630,25 +666,12 @@ FollowFloor:
     ldh [rSVBK], a
     ld hl, wThings + T_CELL
     ld d, NTHINGS
-.t: push hl
-    ld a, [hl]
-    add LOW(CellMov)
-    ld l, a
-    adc HIGH(CellMov)
-    sub l
-    ld h, a
-    ld a, [hl]
-    pop hl
+    ld b, HIGH(CellMov)
+.t: ld a, [hl]
+    ld c, a
+    ld a, [bc]
     cp e
-    jr nz, .n
-    ld a, l
-    sub T_CELL - 4
-    ld l, a
-    ld [hl], c                  ; 4: the floor
-    inc l
-    ld [hl], b
-    add T_CELL - 4 - 1 + 1
-    ld l, a
+    jr z, .set
 .n: ld a, l
     add 16
     ld l, a
@@ -659,6 +682,24 @@ FollowFloor:
     pop af
     ldh [rSVBK], a
     ret
+.set:                           ; 4: the floor (wDoorC, in WRAM0)
+    push hl
+    ld a, [wMvK]
+    call FloorPtr
+    ld c, [hl]
+    inc hl
+    ld b, [hl]
+    pop hl
+    ld a, l
+    sub T_CELL - 4
+    ld l, a
+    ld [hl], c
+    inc l
+    ld [hl], b
+    add T_CELL - 4
+    ld l, a
+    ld b, HIGH(CellMov)
+    jr .n
 
 ; The thing at wTB (THBANK and ASSETBANK mapped) takes its cell's floor and light: from
 ; CellInfo, or the moving floor's height in a cell of a moving floor (from Walk).
@@ -746,6 +787,16 @@ LightRows:                      ; per slot, 32 x (ceiling shade, floor shade, di
 
 ; Every slot at its max light; a blink waits (rand & 64) + 1 ticks, a strobe 1 (in sync).
 InitLights:
+    ld a, THBANK                ; no monster has a monster target (combat.asm, TgtOn)
+    ldh [rSVBK], a
+    ld hl, wTgt
+    ld b, NTHINGS
+    xor a
+.g: ld [hl+], a
+    dec b
+    jr nz, .g
+    inc a
+    ldh [rSVBK], a
     ld de, LightTab
     ld hl, wLt
     ld b, NLIGHTS
@@ -795,16 +846,18 @@ Lights:
     jr nz, .tick
     ; fall through
 
-LightShades:
-    ld bc, LightRows
-    ld hl, wLt
-    ld de, wLight
-    ld a, NLIGHTS
-.k: push af
-    ld a, [hl+]                 ; light >> 3, times 3
-    inc hl
-    inc hl
-    push hl
+MACRO LSHADE                    ; one shade byte: [DE] = [HL], wThChg if it changes
+    ld a, [de]
+    cp [hl]
+    jr z, .s\@
+    ld a, [hl]
+    ld [de], a
+    ld a, 1
+    ld [wThChg], a
+.s\@:
+ENDM
+MACRO LSLOT                     ; light slot \1: wLight row = LightRows row of light >> 3
+    ld a, [wLt + 3 * \1]
     rrca
     rrca
     rrca
@@ -812,36 +865,24 @@ LightShades:
     ld l, a
     add a
     add l
-    add c
+    add LOW(LightRows + 96 * \1)
     ld l, a
-    adc b
+    adc HIGH(LightRows + 96 * \1)
     sub l
     ld h, a
-    push bc
-    ld b, 3
-.c: ld a, [de]
-    cp [hl]
-    jr z, .same
-    ld a, [hl]
-    ld [de], a
-    ld a, 1
-    ld [wThChg], a
-.same:
+    ld de, wLight + 3 * \1
+    LSHADE
     inc hl
     inc de
-    dec b
-    jr nz, .c
-    pop bc
-    ld a, c
-    add 96
-    ld c, a
-    adc b
-    sub c
-    ld b, a
-    pop hl
-    pop af
-    dec a
-    jr nz, .k
+    LSHADE
+    inc hl
+    inc de
+    LSHADE
+ENDM
+LightShades:                    ; (unrolled: NLIGHTS <= 3)
+    FOR K, 0, NLIGHTS
+    LSLOT K
+    ENDR
     ret
 
 ; One tick of one slot: HL = its wLt record, DE = its LightTab record; both move to the next.

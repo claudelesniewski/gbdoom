@@ -9,7 +9,7 @@ import sys
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "gbasm"))
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "gbmodel"))
 from sm83 import load_sym                # noqa: E402
-from gbrender import World               # noqa: E402
+from gbrender import World, mover_cells  # noqa: E402
 from pyboy import PyBoy                  # noqa: E402
 
 W = World(sys.argv[3])
@@ -48,12 +48,26 @@ def tele1(x, y, ang):
     m[0xB030] = a & 255; m[0xB031] = a >> 8
 
 
+tele_pending = []
+
+
+def tele_hook(_):
+    """At MainLoop's entry, between passes: a pose written mid-render corrupts the span lists."""
+    if tele_pending:
+        tele1(*tele_pending[0])
+        tele_pending[1] += 1
+
+
+pb.hook_register(0, sym["MainLoop"], tele_hook, None)
+
+
 def tele(x, y, ang):
-    for _ in range(3):
-        tele1(x, y, ang)
-        for _ in range(3):
-            pb.tick()
-    tele1(x, y, ang)
+    tele_pending[:] = [(x, y, ang), 0]
+    for _ in range(60):
+        pb.tick()
+        if tele_pending[1] >= 3:
+            break
+    tele_pending.clear()
 
 
 def run(n, key=None, god=3):
@@ -100,6 +114,17 @@ def check(c, t):
     ok &= bool(c)
 
 
+def slotv(i):
+    """Thing i's slot once a frame's projection is over: a render between ThingsBegin and the
+    thing's cell leaves it $FE or $FD (not projected yet) for a tick or two."""
+    for _ in range(8):
+        v = m[WTHSLOT + i]
+        if v not in (0xFD, 0xFE):
+            break
+        pb.tick()
+    return v
+
+
 def kill(i, dist=96):
     """Face monster i from dist units away, leave it 1 health and shoot it with the pistol."""
     x, y = xy(i)
@@ -114,6 +139,25 @@ def kill(i, dist=96):
             break
     run(60)
     return x + dx, y + dy, ang
+
+
+COL = open(os.path.join(os.path.dirname(sys.argv[4]), "col.bin"), "rb").read()
+
+
+def listed(slot):
+    """The other cells whose chains list drop slot (nodes $E0 + d + 10 k, DropRelist), and
+    those mover_cells gives."""
+    d = slot - FIRSTDROP
+    got = []
+    for k in range(3):
+        node, cell = 0xE0 + d + 10 * k, m[4, 0xDA00 + 0xE0 + d + 10 * k] - 1
+        if cell < 0:
+            continue
+        n, seen = m[4, 0xD800 + cell], 0
+        while n not in (node, 0xFF) and seen < 300:
+            n, seen = m[4, 0xD900 + n], seen + 1
+        got.append(cell if n == node else -1)
+    return sorted(got), sorted(mover_cells(COL, rec(slot)[9], *xy(slot)))
 
 
 zombies = [i for i in range(FIRSTDROP) if rec(i)[10] == 20 and rec(i)[12]]   # (barrels: pain 0)
@@ -132,7 +176,9 @@ check(rec(z)[13] in (2, 3) and r[6] == SPR["CLIP"] and xy(slot) == xy(z) and m[W
       "the zombieman dies and drops a clip where it fell")
 tele(vx, vy, va); run(20)
 shots.append(pb.screen.image.convert("RGB"))
-check(m[WTHSLOT + slot] < NVIS, "the clip is drawn")
+check(slotv(slot) < NVIS, "the clip is drawn")
+print("listed", listed(slot))
+check(listed(slot)[0] == listed(slot)[1], "it is listed in the cells mover_cells gives")
 m[WAMMO] = 20
 walk_onto(*xy(slot))
 check(m[WAMMO] == 25 and m[WGONE + slot] == 1, f"the dropped clip gives 5 ({m[WAMMO]})")
@@ -162,10 +208,29 @@ for _ in range(8):                       # (wThSlot is rebuilt by each render, s
         break
     tele(vx, vy, va); run(20)
 shots.append(pb.screen.image.convert("RGB"))
-check(m[WTHSLOT + slot] < NVIS, "... and it is drawn there")
+check(slotv(slot) < NVIS, "... and it is drawn there")
 m[WAMMO] = 20
 walk_onto(*xy(slot))
 check(m[WAMMO] == 25, "... and picked up there")
+
+# 4. A drop by a portal: listed in the chains of the cells across it too
+z4 = zombies[3]
+x0, y0 = xy(z4)
+spot = next(((x0 + dx, y0 + dy) for r in range(8, 200, 8) for dx in range(-r, r + 1, 8)
+             for dy in (-r, r) if W.locate(x0 + dx, y0 + dy) >= 0
+             and len(mover_cells(COL, W.locate(x0 + dx, y0 + dy), x0 + dx, y0 + dy)) == 1), None)
+check(spot is not None, "a place by a portal near the third zombieman")
+if spot:
+    for k, v in ((0, spot[0]), (2, spot[1])):
+        m[4, 0xD000 + 16 * z4 + k] = v & 255; m[4, 0xD000 + 16 * z4 + k + 1] = (v >> 8) & 255
+    m[4, 0xD000 + 16 * z4 + 9] = W.locate(*spot)
+    m[WDROPN] = 3
+    kill(z4)
+    slot = FIRSTDROP + 4
+    got, exp = listed(slot)
+    print("drop at", xy(slot), "cell", rec(slot)[9], "listed", got, "model", exp)
+    check(xy(slot) == spot and len(exp) == 1 and got == exp,
+          "a drop by a portal is listed across it, in the cell mover_cells gives")
 
 if len(sys.argv) > 5 and shots:
     from PIL import Image
