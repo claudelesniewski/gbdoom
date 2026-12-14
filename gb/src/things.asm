@@ -193,7 +193,11 @@ ThingsBegin:
     inc e
     ld l, a
     ld h, HIGH(wThSlot)
+    ld a, [hl]
+    inc a
+    jr z, .mg                   ; gone (a spent fireball): not drawn
     ld [hl], $FD
+.mg:
     dec b
     jr nz, .m
     ret

@@ -9,7 +9,7 @@ import sys
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "gbasm"))
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "gbmodel"))
 from sm83 import load_sym                # noqa: E402
-from gbrender import World               # noqa: E402
+from gbrender import World, mover_cells  # noqa: E402
 from pyboy import PyBoy                  # noqa: E402
 
 W = World(sys.argv[3])
@@ -29,6 +29,27 @@ def s16(v): return v - 65536 if v >= 32768 else v
 def rec(i): return [m[4, 0xD000 + 16 * i + k] for k in range(16)]
 def xy(i): r = rec(i); return s16(r[0] | r[1] << 8), s16(r[2] | r[3] << 8)
 def balls(): return [i for i in range(FIRSTMISS, 128) if rec(i)[13]]
+
+
+COL = open(os.path.join(os.path.dirname(sys.argv[4]), "col.bin"), "rb").read()
+listed = {"steps": 0, "extra": 0, "bad": 0}
+
+
+def relisted(b):
+    """Is fireball b a mover, listed in the chains of the cells mover_cells gives (Relist)?
+    Counts the steps checked, those with extra cells, and mismatches in listed."""
+    movers = [m[0xB1C7 + k] for k in range(m[0xB1C6])]
+    if b not in movers:
+        listed["bad"] += 1
+        return
+    k = movers.index(b)
+    got = [m[4, 0xDA00 + 0x80 + k + 32 * j] - 1 for j in range(3)]
+    got = sorted(c for c in got if c >= 0)
+    x, y = xy(b)
+    exp = sorted(mover_cells(COL, rec(b)[9], x, y))
+    listed["steps"] += 1
+    listed["extra"] += bool(exp)
+    listed["bad"] += got != exp
 
 
 def tele1(x, y, ang):
@@ -106,6 +127,7 @@ if b is not None:
         r = rec(b)
         if r[13] == 4:
             track.append(xy(b)); zs.append(s16(r[4] | r[5] << 8))
+            relisted(b)
             if m[WTHSLOT + b] < NVIS and len(track) > 2 and not drawn:
                 drawn = True
                 shots.append(pb.screen.image.convert("RGB"))
@@ -135,9 +157,16 @@ if b is not None:
         pb.tick()
         if rec(b)[13] != 4:
             break
+        relisted(b)
     print("burst at", xy(b), "health", m[WHEALTH])
     check(rec(b)[13] == 5 and m[WHEALTH] == 100, "it bursts on a wall, the player unhurt")
     run(200, god=0)
+
+print("relisted", listed)
+check(listed["steps"] > 20 and listed["extra"] > 0 and listed["bad"] <= 2,
+      "in flight it is a mover, listed in the cells mover_cells gives (out of step at most twice)")
+spent = [i for i in range(FIRSTMISS, 128) if m[WTHGONE + i] == 1]
+check(spent and all(m[WTHSLOT + i] == 255 for i in spent), "a spent fireball is not drawn")
 
 # 3. At 50 units: the claw, no fireball
 ix, iy = xy(imp)

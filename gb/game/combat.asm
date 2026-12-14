@@ -644,6 +644,13 @@ CallRelist:
     ld a, b
     jp Relist
 
+; A = mover index (THBANK mapped), from ASSETBANK code: Relist, then back to ASSETBANK.
+RelistAsset:
+    call CallRelist
+    ld a, ASSETBANK
+    ld [rROMB0], a
+    ret
+
 ; C = node, E = cell (THBANK mapped): push it onto the cell's chain.
 Link:
     ld d, HIGH(wMovHead)
