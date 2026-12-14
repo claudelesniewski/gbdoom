@@ -621,7 +621,7 @@ Cross:
     ld e, a
     ld a, [wEy + 1]
     ld d, a
-    call MulS16
+    call MulC
     ld a, l
     ld [wP1], a
     ld a, h
@@ -640,7 +640,7 @@ Cross:
     ld e, a
     ld a, [wEx + 1]
     ld d, a
-    call MulS16
+    call MulC
     ld a, [wP1]
     sub l
     ld c, a
@@ -654,6 +654,78 @@ Cross:
     sbc d
     ld d, a
     pop hl
+    ret
+
+; MulS16 for Cross, with its shift-add steps unrolled: DE:HL = BC * DE, signed 16 x 16 -> 32
+MACRO MSTEP
+    add hl, hl
+    rl e
+    rl d
+    jr nc, .n\@
+    add hl, bc
+    jr nc, .n\@
+    inc de
+.n\@:
+ENDM
+MulC:
+    ld a, b
+    xor d
+    push af                     ; sign of the product in bit 7
+    bit 7, b
+    jr z, .bpos
+    xor a
+    sub c
+    ld c, a
+    ld a, 0
+    sbc b
+    ld b, a
+.bpos:
+    bit 7, d
+    jr z, .dpos
+    xor a
+    sub e
+    ld e, a
+    ld a, 0
+    sbc d
+    ld d, a
+.dpos:
+    ld hl, 0
+    ld a, d                     ; a byte-sized factor needs only 8 steps: D = it, E = 0
+    and a
+    jr z, .d8
+    ld a, b
+    and a
+    jr nz, .s16
+    ld b, d                     ; B = 0: swap the factors
+    ld d, c
+    ld c, e
+    jr .s8
+.d8:ld d, e
+.s8:ld e, l
+    jr .h8
+.s16:
+    REPT 8
+    MSTEP
+    ENDR
+.h8:
+    REPT 8
+    MSTEP
+    ENDR
+    pop af
+    bit 7, a
+    ret z
+    xor a
+    sub l
+    ld l, a
+    ld a, 0
+    sbc h
+    ld h, a
+    ld a, 0
+    sbc e
+    ld e, a
+    ld a, 0
+    sbc d
+    ld d, a
     ret
 
 ; DE:BC += [HL] (16 bits, unsigned); HL += 1
