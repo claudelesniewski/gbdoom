@@ -577,13 +577,34 @@ At these distances, DOOM's light diminishing has already taken far walls to one 
 | 1024 | 13.0 | 5.6 | 2.9 | 62 % |
 | 768 | 13.2 | 6.1 | 3.0 | 64 % |
 
-The game sets the distance with a governor. It steps between off, 1536, 1024, 768, 512 and 384 units by how many VBlanks the snapshot and the traversal took. Start turns the governor off.
+The game sets the distance with a governor. The levels are off, 1536, 1024, 768, 512 and 384 units. Start turns the governor off.
 
-* **Moving.** A frame of 6 or more VBlanks brings the fog in one step at once. The fog steps out only after 3 frames in a row of 3 or fewer VBlanks.
+* **Moving.** Before each render, `FogPick` takes the level for the view cell and octant from a table, `FogBudget`, and adds the governor's correction (0 to 3 levels). After the render, a frame of 6 or more VBlanks of snapshot and traversal raises the correction by one level at once. It falls by one only after 3 frames in a row of 3 or fewer VBlanks.
+  The correction moves only while it changes the level, so it carries over from one view cell to the next. Before the table, the governor alone set the level, so a heavy view was rendered slowly once before the fog came in.
 * **At rest.** No direction is held, the view is not predicted, and the render pose (position, angle, cell) is the one last rendered. Each frame then steps the fog one step out, up to off, and never back in (`RestCheck`).
   Once the fog is off, nothing is rendered until the pose changes or a door moves or changes state. The main loop still runs once per interrupt, so it notices a key press within a VBlank.
   Moving again restores at once the level the governor had when the player stopped, so the first moving frame is as fast as before.
   A static view with a direction held (pushing against a wall) is not rendered again either, and its level does not change.
+
+**The fog budget table.** `tools/gbmodel/fogtable.py` measures `RenderView` in the simulator. It renders up to 8 standable points per cell, at 16 facings and every fog level: 20 768 renders, about 40 minutes on 4 cores.
+An octant takes its centre facing and both edge facings. Each sample needs the lowest level whose cost is within 200 k cycles, or within 5 % of the least any level gives, because in some views the cost is in the near walls and fog cannot help. The table holds the 90th percentile of those needs.
+Cells with no standable point take the highest level of their neighbours. The table is 4 bytes a cell (nibbles), 760 bytes in ROM0, committed as `gb/game/fogbudget.inc`. Rerun it after a renderer change:
+
+```
+python3 tools/gbmodel/fogtable.py measure build/rtest.gbc build/rtest.sym build/tables build/maps/E1M1.cells build/map/things.bin build/fogcost.csv
+python3 tools/gbmodel/fogtable.py table build/maps/E1M1.cells build/fogcost.csv 200000 gb/game/fogbudget.inc
+```
+
+Even in views costing over 200 k cycles, fog at 384 units still leaves a median 58 % of the cost (range 40–95 %), because most of the cost is near.
+`tools/gbgame/tour.py` plays the autoplay route with button turning, and looks all the way round every 5 waypoints (about 80 s, 1100–1300 frames). It is deterministic for a given ROM. Results:
+
+| | frames of 8+ VBlanks | frames of 6+ | VBlanks per frame | fog changes per s |
+|---|---|---|---|---|
+| governor only | 6.2 % | 17.4 % | 4.17 | 1.57 |
+| table (budget 200 k, 90th percentile) + correction 0..3 | 3.1 % | 15.8 % | 3.95 | 1.29 |
+| other tunings tried (budget 140–200 k, median to 90th percentile, correction from −2) | 3.6–5.7 % | 14.6–17.8 % | 3.96–4.08 | 1.29–1.77 |
+
+Of the 37 frames still at 8+ VBlanks, 19 are at the closest fog (384 units), 7 at 512 and 11 at lighter levels. They are views where fog no longer helps, not late fog. The table also uses the closest fog more while moving (205 of 1191 frames, 70 before); at rest the fog still steps out to off.
 
 The governor used to step out after a single frame of 3 or fewer VBlanks, and the view then flickered while standing still (the web demo's "wall that goes back and forth").
 One fog step changes the cost by about 1.5×, so the 4–5 VBlank dead band was too narrow. The same work also counts one VBlank more or less, depending on where the snapshot falls against VBlank.
@@ -929,9 +950,9 @@ Closing the gap to the §5.2 targets now depends on the heavy-tail work: fog, dy
 
 **Open, in priority order** (re-prioritised 11 Dec 2026):
 
-1. **Fog budget before rendering.** A per-(cell, octant) table of fog distances, so the governor sets the fog for a heavy view before rendering it instead of a frame late. That would remove most fog pops, and the slow frame that triggers them.
+1. ~~**Fog budget before rendering.**~~ Done (§5.3, *The fog budget table*): frames of 8+ VBlanks on the tour fall from 6.2 % to 3.1 %, and fog changes from 1.57 to 1.29 a second. What is left is mostly views where even the closest fog does not help.
 2. **Near/far split.** Re-render only the near cells every frame. Reuse the far part from an older full render: reproject its per-column span lists, which carry depth, so each column gets its own correct parallax.
-   Refresh the far part every few frames, so its traversal cost is spread out, and fill uncovered gaps from neighbouring spans. Prototype in the model first: how much is near, and how bad the reprojection error is.
+   Refresh the far part every few frames, so its traversal cost is spread out, and fill uncovered gaps from neighbouring spans. Prototype in the model first: how much is near, and how bad the reprojection error is. First number: in views over 200 k cycles, the part within 384 units is a median 58 % of the cost (`fogcost.csv`), so the split gains at most about 1.7× there, before the reprojection cost.
 3. **Smaller setup and traversal cuts.** Cache log|h| of the front sector's floor and ceiling per cell visit (about 80 cycles a range). A faster `GetVertex`/`VertexAngle`. Raster skipping of unchanged strips.
 4. **Timewarp for walking (experiment).**
    * Vertical zoom about the horizon, at whole-pixel precision: change `SCY` at the few scanlines where the source row steps (LYC interrupts).

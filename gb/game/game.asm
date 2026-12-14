@@ -121,6 +121,7 @@ DEF wPredOn   EQU $B077         ; 1 if the render position is a predicted one
 DEF wMoveAx   EQU $B078         ; the move made: 0 both axes, 1 x only, 2 y only
 DEF wFallC    EQU $B079         ; TryMove: neighbour of the first crossed portal, $FF if none
 DEF wPNbr     EQU $B07A         ; TryMove: neighbour of the portal being tested
+DEF wFogBias  EQU $B07B         ; the governor's correction to the FogBudget level (signed)
 DEF wStill    EQU $B080         ; 1 at rest: the fog steps out each frame (RestCheck)
 DEF wSame     EQU $B081         ; 1 if this frame's render pose is the last one rendered
 DEF wFogMv    EQU $B082         ; the governor's fog level when the player came to rest
@@ -267,6 +268,7 @@ Start:
     ld [wStill], a
     ld [wSame], a
     ld [wFogRun], a
+    ld [wFogBias], a
     ld a, $FF
     ld [wLastPose + 6], a       ; no cell $FF: the first frame is never "the same"
     call InitDoors
@@ -381,6 +383,7 @@ MainLoop:
     ld [wSimCell], a
     ld a, [wViewCell]
     ldh [hCell], a
+    call FogPick
     call RenderView
     ld a, [wSimCell]
     ldh [hCell], a
@@ -543,19 +546,25 @@ LatMeasure:
     ret
 
 ; ---------------------------------------------------------------- fog governor
-; Portals farther than the fog distance are not entered (their window stays dark). After each
-; render from a new pose, the level steps by how many VBlanks the snapshot and the traversal
-; took: in at once after a slow frame (6 or more), out only after FOGRUN fast ones (3 or
-; fewer) in a row. One step changes the cost by about 1.5x, and the same work can count one
-; VBlank more or less depending on where the snapshot falls against VBlank, so with a single
-; fast frame the level could flip back and forth between two steps at a fixed view.
-; The level does not change when the pose has not changed (RestCheck below decides that).
+; Portals farther than the fog distance are not entered (their window stays dark). Before each
+; render, FogPick takes the level from FogBudget, the level measured offline (fogtable.py) to
+; keep this view cell and octant within budget, plus the governor's correction wFogBias.
+; After each render from a new pose, the governor moves the correction by how many VBlanks
+; the snapshot and the traversal took: up at once after a slow frame (6 or more), down only
+; after FOGRUN fast ones (3 or fewer) in a row. One step changes the cost by about 1.5x, and
+; the same work can count one VBlank more or less depending on where the snapshot falls
+; against VBlank, so with a single fast frame the level could flip back and forth.
+; The correction only moves while it changes the level (not below level 0 or above FOGMAX),
+; and stays within BIASMIN..BIASMAX, so it carries over from one view cell to the next.
+; Nothing changes when the pose has not changed (RestCheck below decides that).
 DEF FOGMAX EQU 5
 DEF FOGRUN EQU 3
+DEF BIASMIN EQU 0
+DEF BIASMAX EQU 3
 FogGovernor:
     ld a, [wFogOn]
     and a
-    jr z, FogSet                ; governor off: A = 0, fog off
+    jp z, FogSet                ; governor off: A = 0, fog off
     ld a, [wSame]
     and a
     ret nz                      ; same view as before: no new information
@@ -564,18 +573,22 @@ FogGovernor:
     ld a, [wVbl]
     sub b                       ; VBlanks spent on movement and traversal
     ld b, a
-    ld a, [wFogLv]
+    ld a, [wFogBias]
     ld c, a
     ld a, b
     cp 6
     jr c, .notslow
     xor a                       ; slow (under 10 fps): bring the fog in
     ld [wFogRun], a
-    ld a, c
+    ld a, [wFogLv]
     cp FOGMAX
-    jr nc, FogSet
+    ret nc
+    ld a, c
+    cp BIASMAX
+    ret z
     inc a
-    jr FogSet
+    ld [wFogBias], a
+    ret
 .notslow:
     cp 4
     ld a, 0
@@ -586,14 +599,59 @@ FogGovernor:
     jr c, .run
     xor a                       ; FOGRUN in a row: push the fog out
     ld [wFogRun], a
-    ld a, c
+    ld a, [wFogLv]
     and a
-    jr z, FogSet
+    ret z
+    ld a, c
+    cp LOW(BIASMIN)
+    ret z
     dec a
-    jr FogSet
+    ld [wFogBias], a
+    ret
 .run:
     ld [wFogRun], a
-    ld a, c
+    ret
+
+; Set the level for this render: FogBudget[view cell, octant] + wFogBias, within 0..FOGMAX.
+; Not while the governor is off or the player is at rest (RestCheck refines the fog then).
+FogPick:
+    ld a, [wFogOn]
+    and a
+    ret z
+    ld a, [wStill]
+    and a
+    ret nz
+    ld a, [wViewCell]
+    ld l, a
+    ld h, 0
+    add hl, hl
+    add hl, hl
+    ldh a, [hViewAngle + 1]
+    add 16                      ; octant = (angle + 22.5 degrees) / 45 = bits 7-5
+    ld b, a
+    rlca
+    rlca
+    and 3                       ; byte: octant / 2
+    add l
+    ld l, a
+    ld de, FogBudget
+    add hl, de
+    ld a, [hl]
+    bit 5, b                    ; odd octant: high nibble
+    jr z, .lo
+    swap a
+.lo:
+    and $0F
+    ld b, a
+    ld a, [wFogBias]
+    add b
+    bit 7, a
+    jr z, .pos
+    xor a
+.pos:
+    cp FOGMAX + 1
+    jr c, FogSet
+    ld a, FOGMAX
     ; fall through
 
 ; A = fog level: wFogLv, hFog
@@ -2813,6 +2871,8 @@ Palettes:
     RGB 64, 24, 16
     RGB 150, 40, 24
     RGB 240, 196, 72
+
+INCLUDE "fogbudget.inc"
 
 Font:
     INCBIN "font.bin"

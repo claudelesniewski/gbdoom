@@ -117,3 +117,5 @@ print(f"frames of 8+ VBlanks (under 7.5 fps): {slow} ({slow / n:.1%}); of 6+: {s
 fc = collections.Counter(fogs)
 changes = sum(fogs[k] != fogs[k - 1] for k in range(1, n))
 print("fog levels:", dict(sorted(fc.items())), f"changes {changes} ({changes / (frames / 60):.2f}/s)")
+sl = collections.Counter(fogs[k] for k in range(n) if flips[k] >= 8)
+print("8+ frames by fog level at the flip:", dict(sorted(sl.items())))
