@@ -1,8 +1,8 @@
 """Assets for the game ROM.
 font.bin: HUD tiles, two sets of 16 (VRAM bank 0 and 1, tile indices 240-255). Bank 0 holds
           what changes at run time (digits, sign), bank 1 the fixed labels.
-complete.bin: the HUD's rows 2-4 once the level is done ("E1M1 COMPLETE", "TIME m:ss",
-          "ITEMS nn/nn"), each as 20 tile indices then 20 attributes; the digits are filled in
+complete.bin: the HUD's rows 2-5 once the level is done ("E1M1 COMPLETE", "TIME m:ss",
+          "ITEMS nn/nn", "SECRET n/n"), each as 20 tile indices then 20 attributes; the digits are filled in
           at run time.
 sin.bin:  256 signed 16-bit entries, round(256 * sin(2 pi i / 256)); cos(i) = entry (i + 64) & 255.
 usage: mkassets.py OUTDIR"""
@@ -41,12 +41,13 @@ G = {
     "T": ["11111", "00100", "00100", "00100", "00100", "00100", "00100"],
     "I": ["01110", "00100", "00100", "00100", "00100", "00100", "01110"],
     "L": ["10000", "10000", "10000", "10000", "10000", "10000", "11111"],
+    "R": ["11110", "10001", "10001", "11110", "10100", "10010", "10001"],
     "N": ["10001", "11001", "10101", "10011", "10001", "10001", "10001"],
     ":": ["", "01100", "01100", "", "01100", "01100", ""],
     "/": ["00001", "00010", "00010", "00100", "01000", "01000", "10000"],
 }
 BANK0 = ["border", " ", "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", ".", "%", ":", "/"]
-BANK1 = ["F", "P", "S", "H", "A", "T", "I", "L", "O", "M", "E", "1", "C", "N", "D", " "]
+BANK1 = ["F", "P", "S", "H", "A", "T", "I", "L", "O", "M", "E", "1", "C", "N", "D", "R"]
 
 
 def hud_row(text):
@@ -84,7 +85,8 @@ with open(os.path.join(sys.argv[1], "font.bin"), "wb") as f:
     for ch in BANK0 + BANK1:
         f.write(tile(ch))
 with open(os.path.join(sys.argv[1], "complete.bin"), "wb") as f:
-    f.write(hud_row(" E1M1 COMPLETE") + hud_row(" TIME 0:00") + hud_row(" ITEMS 00/00"))
+    f.write(hud_row(" E1M1 COMPLETE") + hud_row(" TIME 0:00") + hud_row(" ITEMS 00/00")
+            + hud_row(" SECRET 0/0"))
 with open(os.path.join(sys.argv[1], "sin.bin"), "wb") as f:
     for i in range(256):
         f.write(struct.pack("<h", round(256 * math.sin(2 * math.pi * i / 256))))

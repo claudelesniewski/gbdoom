@@ -2985,6 +2985,9 @@ CompleteFar:
     ld [wHud + 5], a
     ld a, b
     ld [wHud + 6], a
+    ld a, [wSecrets]            ; secrets: one digit each
+    add T_ZERO
+    ld [wHud + 7], a
     di
     call WaitVBlank
     ld de, CompleteRows
@@ -2993,6 +2996,8 @@ CompleteFar:
     ld hl, $9C00 + 3 * 32
     call .row
     ld hl, $9C00 + 4 * 32
+    call .row
+    ld hl, $9C00 + 5 * 32
     call .row
     xor a
     ldh [rVBK], a
@@ -3009,8 +3014,12 @@ CompleteFar:
     ld [$9C00 + 4 * 32 + 8], a
     ld a, [hl+]
     ld [$9C00 + 4 * 32 + 10], a
-    ld a, [hl]
+    ld a, [hl+]
     ld [$9C00 + 4 * 32 + 11], a
+    ld a, [hl]
+    ld [$9C00 + 5 * 32 + 8], a
+    ld a, NSECRETS + T_ZERO
+    ld [$9C00 + 5 * 32 + 10], a
     ei
 .stop:
     halt

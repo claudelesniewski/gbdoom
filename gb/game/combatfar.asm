@@ -173,10 +173,34 @@ CombatFar:
     call PickEffect
     ; fall through
 
+; Secret sectors (DOOM's special 9): bits 5-7 of the cell's CellInfo 4th byte, one per secret
+; sector. The first time the player stands in one, it counts once in wSecrets, as DOOM's
+; P_PlayerInSpecialSector does (shown on the level-end screen).
 ; Damaging floors (DOOM's sector specials 5, 7, 4 and 16): when the level clock's second turns
 ; over (LevelClock, which runs after Combat, adds wDoorDt to wTimeT), the player loses the
-; damage of their cell (CellInfo's 4th byte), as DOOM does every 32 tics.
+; damage of their cell (bits 0-4 of that byte), as DOOM does every 32 tics.
 Nukage:
+    ldh a, [hCell]
+    ld l, a
+    ld h, 0
+    add hl, hl
+    add hl, hl
+    ld de, CellInfo + 3
+    add hl, de
+    ld a, [hl]
+    and $E0
+    jr z, .floor
+    ld b, a
+    ld a, [wSecFound]
+    ld c, a
+    or b
+    cp c
+    jr z, .floor                ; counted already
+    ld [wSecFound], a
+    ld a, [wSecrets]
+    inc a
+    ld [wSecrets], a
+.floor:
     ld a, [wDoorDt]
     ld b, a
     ld a, [wTimeT]
@@ -186,17 +210,10 @@ Nukage:
     ld a, [wGod]
     rra
     ret c                       ; bit 0: no damage
-    ldh a, [hCell]
-    ld l, a
-    ld h, 0
-    add hl, hl
-    add hl, hl
-    ld de, CellInfo + 3
-    add hl, de
-    ld b, [hl]
-    ld a, b
-    and a
+    ld a, [hl]
+    and $1F
     ret z
+    ld b, a
     ld a, [wHealth]
     sub b
     jr nc, .h

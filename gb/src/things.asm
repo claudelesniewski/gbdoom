@@ -33,6 +33,8 @@ DEF XBIAS     EQU 64            ; sprite columns are 8.8, biased by 64 columns
 
 DEF wThGone   EQU $A000         ; per thing: 1 once picked up (cartridge RAM below BUF_A)
 DEF wItems    EQU $A080         ; bonuses picked up
+DEF wSecFound EQU $A081         ; (game) secret sectors entered: CellInfo's bits 5-7
+DEF wSecrets  EQU $A082         ; (game) ... how many
 DEF wThSlot   EQU $B100         ; per thing: slot, $FF not visible, $FE not projected yet
 DEF wNVis     EQU $B180
 DEF wOrder    EQU $B181         ; draw order (NVIS bytes)

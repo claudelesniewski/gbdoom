@@ -212,16 +212,22 @@ if __name__ == "__main__":
     open(os.path.join(sys.argv[3], "things.bin"), "wb").write(rom[:end - 0x4000])
     info = bytearray(1024)               # per cell: floor(2) lightrow damage, for things that move
     hurt = {5: 10, 7: 5, 16: 20, 4: 20}  # damaging floors: DOOM's points per 32 tics (p_spec.c)
+    secrets = sorted(i for i, sc in enumerate(m.sectors) if sc.special == 9)
+    assert len(secrets) <= 3 and max(hurt.values()) < 32   # damage: bits 0-4 of the 4th byte;
+    # bits 5-7: one per secret sector (special 9), for the secrets count (combatfar.asm, Secret)
     for c, cell in enumerate(W.cells[:256]):
         sec = W.sectors[cell[0]]         # (the cells' sectors are the WAD's)
+        sp = m.sectors[cell[0]].special
+        bit = 0x20 << secrets.index(cell[0]) if cell[0] in secrets else 0
         struct.pack_into("<hBB", info, 4 * c, sec[0], min(max(sec[2], 0), 255) >> 3,
-                         hurt.get(m.sectors[cell[0]].special, 0))
+                         hurt.get(sp, 0) | bit)
     open(os.path.join(sys.argv[3], "cellinfo.bin"), "wb").write(info)
     with open(os.path.join(sys.argv[3], "things.inc"), "w") as f:
         for t in sorted(PICKUP):                 # pickups' sprite numbers, 255 if not in the level
             f.write(f"DEF SPR_{SPRITE[t][:4]} EQU {names.index(SPRITE[t]) if SPRITE[t] in names else 255}\n")
         f.write(f"DEF NTHINGS EQU {len(things)}\nDEF NSPRITES EQU {len(sprites)}\n"
-                f"DEF NITEMS EQU {sum(1 for t in things if sprites[t[3]][3] & 2)}\n")
+                f"DEF NITEMS EQU {sum(1 for t in things if sprites[t[3]][3] & 2)}\n"
+                f"DEF NSECRETS EQU {len(secrets)}\n")
     if len(sys.argv) > 4:
         preview(sprites, sys.argv[4])
     print(f"{len(things)} things, {len(sprites)} sprites, {sum(map(len, lists.values()))} cell entries "
