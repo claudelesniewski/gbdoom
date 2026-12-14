@@ -3,7 +3,8 @@ cycle-counting simulator (RenderView + RasterFrame + DrawThings, doors open, thi
 and write one CSV row per pose. Only positions where the player can stand are surveyed: the
 cell is tall enough, and the game's collision test (TryMove, with col.bin from the THINGS.BIN
 folder, doors open) accepts the point.
-usage: posesurvey.py ROM SYM TABLES CELLS THINGS.BIN OUT.csv [STEP] [FOG] [WORKERS]"""
+usage: posesurvey.py ROM SYM TABLES CELLS THINGS.BIN OUT.csv [STEP] [FOG] [WORKERS]
+Environment GBHALF=1: 40-column mode."""
 import csv
 import multiprocessing as mp
 import os
@@ -82,6 +83,7 @@ def measure(pose):
     cpu.wr16(sym["hViewAngle"], ang)
     cpu.wr(sym["hCell"], cell)
     cpu.wr16(sym["hFog"], G["fog"] ^ 0x8000)
+    cpu.wr(sym["hHalf"], int(os.environ.get("GBHALF") == "1"))
     rv = cpu.call("RenderView", max_cycles=4_000_000)
     ra = cpu.call("RasterFrame", max_cycles=4_000_000)
     cpu.wr(sym["hStripHi"], 0xD0)

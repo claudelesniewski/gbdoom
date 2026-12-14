@@ -96,6 +96,8 @@ hPLight:    ds 1
 hEi:        ds 1
 hSh:        ds 1
 hWm1:       ds 1        ; range width - 1
+hHalf::     ds 1        ; in: 1 = 40-column mode (even columns only, each shown 4 pixels wide)
+hStr2::     ds 1        ; 2 * column stride: 2, or 4 in 40-column mode
 
 SECTION "render", ROM0
 
@@ -139,6 +141,10 @@ ENDM
 
 ; Render the view from hPX, hPY, hViewAngle in cell hCell into the span lists.
 RenderView::
+    ldh a, [hHalf]
+    inc a
+    add a
+    ldh [hStr2], a
     call ClearColumns
     call ThingsBegin
     ld a, $FF
@@ -241,9 +247,9 @@ FillHoles:
     inc l
     ld [hl], 0
 .next:
-    inc c
-    inc c
-    ld a, c
+    ldh a, [hStr2]
+    add c
+    ld c, a
     cp 2 * NCOLS
     jr nz, .col
     ret
@@ -889,7 +895,8 @@ Exp24:
     ld de, $FFFF
     ret
 
-; HL = j (0..$4000, view angle + 8192) -> A = first column whose centre is right of it.
+; HL = j (0..$4000, view angle + 8192) -> A = first column whose centre is right of it
+; (in 40-column mode, the first even one).
 ; Uses DE; keeps BC.
 ScreenCol:
     bit 6, h
@@ -899,6 +906,13 @@ ScreenCol:
     add 127
     ld a, d
     adc 0
+    ld e, a
+    ldh a, [hHalf]              ; 40-column mode: the first even column
+    and a
+    ld a, e
+    ret z
+    inc a
+    and $FE
     ret
 .edge:
     xor a
@@ -1146,6 +1160,13 @@ MakeEdge:
     sbc c
     ld c, a
 .spos:
+    ldh a, [hHalf]              ; 40-column mode: the step is per two columns
+    and a
+    jr z, .sput
+    sla e
+    rl d
+    rl c
+.sput:
     call EdgePtr
     inc l
     inc l
@@ -1788,7 +1809,10 @@ DoPiece:
     ld b, a
     ldh a, [hLast]
     srl a
-    inc a
+    ld c, a
+    ldh a, [hHalf]              ; the window ends one column (two in 40-column mode) after
+    inc a                       ; the last open one
+    add c
     ld c, a
     ldh a, [hPNbr]
     jp Enqueue

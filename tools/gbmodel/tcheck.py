@@ -1,7 +1,8 @@
 """Render views with things on build/rtest.gbc in the simulator (RenderView, RasterFrame,
 DrawThings) and compare the 2bpp strips pixel for pixel with the model.
 usage: tcheck.py ROM SYM TABLES CELLS THINGS.BIN SAMPLES.csv N [near]
-"near": instead of the samples' views, look at each thing from 60-400 units away."""
+"near": instead of the samples' views, look at each thing from 60-400 units away.
+Environment GBHALF=1: 40-column mode."""
 import csv
 import math
 import os
@@ -34,6 +35,7 @@ def main():
     T, W = Tables(sys.argv[3]), World(sys.argv[4])
     R = Renderer(T, W)
     R.things = Things(T, sys.argv[5])
+    R.half = os.environ.get("GBHALF") == "1"
     views = []
     if len(sys.argv) > 8 and sys.argv[8] == "near":
         rng = random.Random(2)
@@ -65,8 +67,9 @@ def main():
         cpu.wr16(sym["hViewAngle"], ang)
         cpu.wr(sym["hCell"], cell)
         cpu.wr16(sym["hFog"], 0x7FFF ^ 0x8000)
+        cpu.wr(sym["hHalf"], int(R.half))
         f = R.render(x, y, ang, cell)
-        cimg = colour_image(f.image())
+        cimg = colour_image(f.image(R.half))
         R.things.draw(cimg)
         cpu.call("RenderView", max_cycles=4_000_000)
         cpu.call("RasterFrame", max_cycles=4_000_000)

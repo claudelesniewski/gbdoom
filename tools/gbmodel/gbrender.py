@@ -224,11 +224,13 @@ class Frame:
         else:
             b.append([row, sh])
 
-    def image(self):
+    def image(self, half=False):
+        """Shades per render column. half: 40-column mode, odd columns repeat the even ones."""
         img = [[None] * NCOLS for _ in range(NROWS)]
         for x in range(NCOLS):
             end = YBIAS + NROWS
-            for row, sh in self.bot[x] + self.top[x][::-1]:
+            xs = x & ~1 if half else x
+            for row, sh in self.bot[xs] + self.top[xs][::-1]:
                 for r in range(max(row, YBIAS), end):
                     img[r - YBIAS][x] = sh
                 end = min(end, row)
@@ -246,7 +248,8 @@ class Renderer:
 
     # ---- column loops (mirror of DrawWall / DrawPortal*)
     def draw_wall(self, f, x1, x2, top, bot, sc, sw, sf):
-        for i, x in enumerate(range(x1, x2)):
+        for x in range(x1, x2, self.stride):
+            i = x - x1
             t, b = f.clip[x]
             if b < t:
                 continue
@@ -262,7 +265,8 @@ class Renderer:
 
     def draw_portal(self, f, x1, x2, top, bot, btop, bbot, sc, sw, sf):
         first = last = None
-        for i, x in enumerate(range(x1, x2)):
+        for x in range(x1, x2, self.stride):
+            i = x - x1
             t, b = f.clip[x]
             if b < t:
                 continue
@@ -301,6 +305,18 @@ class Renderer:
         st = min(self.T.exp24(satadd(BA2, lh)), SCAP) if s2 else 0
         return ((48 + YBIAS) * 256 - sh * s1 * v + rnd, sh * s2 * st)
 
+    half = False                     # 40-column mode: even columns only, each shown 4 pixels wide
+
+    @property
+    def stride(self):
+        return 2 if self.half else 1
+
+    def col(self, sx):
+        """First column whose centre is right of 8.8 screen x sx (ScreenCol); in 40-column mode,
+        the first even one."""
+        c = (sx + 127) >> 8
+        return (c + 1) & ~1 if self.half else c
+
     fog = 0x7FFF                     # log2(distance) * 2048 beyond which portals are not entered
     things = None                    # a Things set: sprites are projected and clipped during traversal
 
@@ -331,7 +347,7 @@ class Renderer:
                 self.cell_(f, e[2], e[3], e[4], e[5], e[6])
         else:
             self.cell_(f, cell, 0, NCOLS, 0)
-        for x in range(NCOLS):                       # holes (should not happen): fill black
+        for x in range(0, NCOLS, self.stride):       # holes (should not happen): fill black
             t, b = f.clip[x]
             if t <= b:
                 self.stats["holes"] += 1
@@ -423,8 +439,8 @@ class Renderer:
         lo, hi = max(r, -8192), min(e, 8192)
         if lo >= hi:
             return False
-        c1 = max((self.T.screen_x(hi) + 127) >> 8, xl)
-        c2 = min((self.T.screen_x(lo) + 127) >> 8, xr)
+        c1 = max(self.col(self.T.screen_x(hi)), xl)
+        c2 = min(self.col(self.T.screen_x(lo)), xr)
         return c1 < c2
 
     def vert(self, v):
@@ -484,8 +500,8 @@ class Renderer:
             lo, hi = max(r, -8192), min(e, 8192)
             if lo >= hi:
                 continue
-            c1 = (T.screen_x(hi) + 127) >> 8
-            c2 = (T.screen_x(lo) + 127) >> 8
+            c1 = self.col(T.screen_x(hi))
+            c2 = self.col(T.screen_x(lo))
             if entry >= 0 and c2 >= xr:
                 stopped = True                       # the rest is right of the window or behind
                 st["arc_stops"] += 1
@@ -552,7 +568,7 @@ class Renderer:
                 continue                             # fog: the far side is not entered
             if first is not None and (self.queued or depth + 1 < MAXDEPTH):
                 st["recursions"] += 1
-                self.enter(f, p.nbr, first, last + 1, depth + 1, min(A[1], B[1]), p.rev)
+                self.enter(f, p.nbr, first, last + self.stride, depth + 1, min(A[1], B[1]), p.rev)
 
 
 LZMIN = 4 * 2048                     # things nearer than 16 units are not drawn
@@ -609,7 +625,7 @@ class Things:
                 continue
             v = self.vis[k]
             for x in range(max(v["x0"], xl), min(v["x1"], xr)):
-                t, b = f.clip[x]
+                t, b = f.clip[x & ~1 if self.R.half else x]
                 if b >= t:
                     v["clip"][x] = [min(v["clip"][x][0], t), max(v["clip"][x][1], b)]
 
