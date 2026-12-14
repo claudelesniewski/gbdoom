@@ -340,7 +340,7 @@ Triggers:
     xor a
 .t: ld [wTrK], a
     push hl
-    call Cross                  ; sign of cross(b - a, p - a): the side
+    call CrossTrig              ; sign of cross(b - a, p - a): the side
     pop hl
     ld a, d
     rlca
