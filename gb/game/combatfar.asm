@@ -163,6 +163,53 @@ Damage:
 DmgTab:
     db 5, 10, 15, 10
 
+; From Combat each frame: something picked up (Pickups): its sound and effect; then the floor.
+CombatFar:
+    ld a, [wPicked]
+    and a
+    jr z, Nukage
+    ld a, SFX_ITEM
+    call Sfx
+    call PickEffect
+    ; fall through
+
+; Damaging floors (DOOM's sector specials 5, 7, 4 and 16): when the level clock's second turns
+; over (LevelClock, which runs after Combat, adds wDoorDt to wTimeT), the player loses the
+; damage of their cell (CellInfo's 4th byte), as DOOM does every 32 tics.
+Nukage:
+    ld a, [wDoorDt]
+    ld b, a
+    ld a, [wTimeT]
+    add b
+    cp 32
+    ret c
+    ld a, [wGod]
+    rra
+    ret c                       ; bit 0: no damage
+    ldh a, [hCell]
+    ld l, a
+    ld h, 0
+    add hl, hl
+    add hl, hl
+    ld de, CellInfo + 3
+    add hl, de
+    ld b, [hl]
+    ld a, b
+    and a
+    ret z
+    ld a, [wHealth]
+    sub b
+    jr nc, .h
+    xor a
+.h: ld [wHealth], a             ; 0: Combat's PlayerDied
+    ld a, SFX_HURT
+    call Sfx
+    ld a, 10
+    ld [wRed], a
+    ld a, 1
+    ld [wThChg], a
+    ret
+
 ; Pickups took sprite wPicked - 1: health bonus +1% up to 200%, stimpack +10% and medikit +25%
 ; up to 100%.
 PickEffect:

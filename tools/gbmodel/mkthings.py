@@ -210,10 +210,12 @@ if __name__ == "__main__":
     rom, end, names, sprites, things, lists = build(w, m, W)
     os.makedirs(sys.argv[3], exist_ok=True)
     open(os.path.join(sys.argv[3], "things.bin"), "wb").write(rom[:end - 0x4000])
-    info = bytearray(1024)               # per cell: floor(2) lightrow pad, for things that move
+    info = bytearray(1024)               # per cell: floor(2) lightrow damage, for things that move
+    hurt = {5: 10, 7: 5, 16: 20, 4: 20}  # damaging floors: DOOM's points per 32 tics (p_spec.c)
     for c, cell in enumerate(W.cells[:256]):
-        sec = W.sectors[cell[0]]
-        struct.pack_into("<hBB", info, 4 * c, sec[0], min(max(sec[2], 0), 255) >> 3, 0)
+        sec = W.sectors[cell[0]]         # (the cells' sectors are the WAD's)
+        struct.pack_into("<hBB", info, 4 * c, sec[0], min(max(sec[2], 0), 255) >> 3,
+                         hurt.get(m.sectors[cell[0]].special, 0))
     open(os.path.join(sys.argv[3], "cellinfo.bin"), "wb").write(info)
     with open(os.path.join(sys.argv[3], "things.inc"), "w") as f:
         for t in sorted(PICKUP):                 # pickups' sprite numbers, 255 if not in the level
