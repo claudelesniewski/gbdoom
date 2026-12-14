@@ -1132,7 +1132,7 @@ DrawThings::
 ; A = slot: draw it, clipped by its window.
 DrawSlot:
     add HIGH(wThSlot) + 1
-    ld [wDPg], a
+    ldh [hShadeF], a            ; slot page (hShadeF is free during DrawThings)
     ld h, a
     ld l, P_SPR
     ld a, [hl]
@@ -1174,7 +1174,7 @@ ThCol:
     ret nc
     add a
     ld l, a
-    ld a, [wDPg]
+    ldh a, [hShadeF]            ; slot page
     ld h, a
     ld a, [hl+]                 ; t
     ldh [hYC], a
@@ -1213,7 +1213,7 @@ ThCol:
     ld a, [hl+]                 ; runs
     and a
     jp z, ThNextCol
-    ldh [hShadeF], a
+    ld d, a                     ; D = runs left in this column
     push hl
     ld a, [wDX]                 ; strip base - 2 * YBIAS, and the column's bits
     ld c, a
@@ -1251,22 +1251,21 @@ ThRun:                          ; HL = run: first texel row, end texel row, colo
     add a
     add P_BLK
     ld b, a
-    ld a, [wDPg]
+    ldh a, [hShadeF]            ; slot page
     ld h, a
     ld l, e
     ld e, [hl]                  ; rows[j0]
-    ld l, c
-    ld d, [hl]                  ; rows[j1]
     ldh a, [hYC]                ; r0 = max(rows[j0], t)
     cp e
     jr nc, .r0t
     ld a, e
 .r0t:
     ld e, a
+    ld l, c
     ldh a, [hYF]                ; r1 = min(rows[j1], b + 1)
-    cp d
+    cp [hl]
     jr c, .r1b
-    ld a, d
+    ld a, [hl]
 .r1b:
     sub e
     jr z, ThRowDone
@@ -1279,16 +1278,12 @@ ThRun:                          ; HL = run: first texel row, end texel row, colo
     ld h, [hl]
     ld l, a                     ; HL = end of the row writer
     ld b, HIGH(Mul6)
-    ld a, [bc]
-    inc c
-    ld d, a
-    ld a, l
-    sub d
+    ld a, [bc]                  ; HL += -6 * rows (INC C keeps the carry)
+    add l
     ld l, a
+    inc c
     ld a, [bc]
-    ld d, a
-    ld a, h
-    sbc d
+    adc h
     ld h, a
     push hl                     ; entry point, taken by the RET below
     ld l, e
@@ -1306,9 +1301,7 @@ ThRun:                          ; HL = run: first texel row, end texel row, colo
     ret                         ; into the row writer (SPRBANK), which returns to ThRowDone
 ThRowDone:
     pop hl
-    ldh a, [hShadeF]
-    dec a
-    ldh [hShadeF], a
+    dec d
     jp nz, ThRun
 ThNextCol:
     ld hl, wDX
@@ -1329,9 +1322,9 @@ StripOff:                       ; strip q -> q * 192 - 2 * YBIAS
 FOR Q, 20
     dw (Q * 192 - 2 * YBIAS) & $FFFF
 ENDR
-Mul6:                           ; [2n] = 6n: bytes of row writer code for n rows
+Mul6:                           ; [2n] = -6n: minus the bytes of row writer code for n rows
 FOR N, NROWS + 1
-    dw 6 * N
+    dw (-6 * N) & $FFFF
 ENDR
 
 BlkEnd:
