@@ -93,6 +93,7 @@ For example, the first SM83 renderer (4116b82) and the per-piece cuts (66e7102) 
 | (this PR) | **feature** | Fireballs hit monsters and barrels in their way, for (rand % 8 + 1) × 3, passing through their thrower and sparing other imps (DOOM's rules); no infighting. Renderer unchanged |
 | (this PR) | **feature** | Infighting: a monster hurt by another kind's fireball, or by another monster's bullets or claw, turns on it (`wTgt`, `Provoke`); while it thinks, its target stands in for the player (`TgtOn` swaps the target's x, y into `hPX`, `hPY`; `PlayerHurt` hurts the target), and it goes back to the player when the target dies. `Attack` and `PlayerHurt` moved to the asset bank, freeing ROM0. Renderer unchanged |
 | (this PR) | fix (drops) | A dropped item is listed in the chains of the cells its sprite reaches (`DropRelist`, chain nodes $E0 + d + 10k), so it is no longer cut off by a portal it lies next to. `tcheck` 0 differing views with drops (`GBDROP=1`), `cyclecheck` +0.00 % |
+| (this PR) | tooling | CI: `tools/ci.sh` builds from the WAD on a fresh clone and runs `tcheck` (4 modes), `relistcheck` and `cyclecheck`; `.github/workflows/check.yml` runs it on every push when the `DOOM1_WAD_URL` secret is set. `gen.py` now creates `build/tables`, which a fresh clone lacked |
 
 **0. First survey** (9c90d27). The baseline: depth-first portal traversal, as in PR #5. Heavy views walk the same cells many times: 94 cell visits for 32 distinct cells.
 

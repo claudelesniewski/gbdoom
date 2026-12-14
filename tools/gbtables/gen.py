@@ -116,6 +116,7 @@ def pattab():
 
 
 def main(out):
+    os.makedirs(out, exist_ok=True)
     with open(os.path.join(out, "consts.inc"), "w") as f:
         for name, v in (("L80", 80), ("L40", 40), ("LOG100", 100)):
             f.write(f"DEF {name} EQU {round(math.log2(v) * FRAC)}\n")
