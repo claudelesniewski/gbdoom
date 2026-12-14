@@ -64,7 +64,12 @@ check(bad <= 1, f"wLight holds each slot's shades and dim (out of step for {bad}
 b, g, s = (set(v) for v in seen)
 print("blink", seen[0][:12], "glow", sorted(g), "strobe", seen[2][:8])
 check(b == {255, 144} and len(seen[0]) > 20, f"the blink toggles 255/144 ({len(seen[0])} changes)")
-check(g == set(range(135, 248, 8)), "the glow runs 247 ... 135 by 8s (255 only at the start)")
+# Lights steps every tick of a pass at once, so a fast pass can skip a step: the glow's values
+# must be its 8s, reach both ends and move by at most 4 steps (a pass is under 4 VBlanks).
+gs = [v for v in seen[1] if v != 255]
+check(g - {255} <= set(range(135, 248, 8)) and {135, 247} <= g and len(g - {255}) >= 8 and seen[1].count(255) <= 1
+      and all(abs(a - b) <= 32 for a, b in zip(gs, gs[1:])),
+      f"the glow runs 247 ... 135 by 8s, {len(g - {255})} of 15 seen (255 only at the start)")
 check(s == {255, 128} and len(seen[2]) > 20, f"the strobe toggles 255/128 ({len(seen[2])} changes)")
 
 

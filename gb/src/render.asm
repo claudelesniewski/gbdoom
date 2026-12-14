@@ -1328,30 +1328,30 @@ DoPiece:
     ld l, a
     ldh a, [hPPtr + 1]
     ld h, a
-    ld a, [hl+]                 ; vertex a
+    ld a, [hl+]                 ; DE = vertex a
     ld e, a
     ld a, [hl+]
     ld d, a
-    ldh a, [hPVb]               ; C = 0: a is the last piece's b, whose data is in wPrevT
-    sub e                       ; (not if that piece was culled early)
+    ld a, [hl+]                 ; BC = vertex b
     ld c, a
-    ldh a, [hPVb + 1]
-    sub d
-    or c
-    ld c, a
-    ld a, [hl+]                 ; vertex b
-    ldh [hPVb], a
     ld a, [hl+]
-    ldh [hPVb + 1], a
+    ld b, a
     ld a, l                     ; the rest of the record (hPPtr - 6) is copied once the
     add 6                       ; piece is known to be in the window
     ldh [hPPtr], a
     ld a, h
     adc 0
     ldh [hPPtr + 1], a
-    ld a, c
-    and a
+    ldh a, [hPVb]               ; a is the last piece's b, whose data is in wPrevT?
+    cp e                        ; (not if that piece was culled early)
     jr nz, .fetcha
+    ldh a, [hPVb + 1]
+    cp d
+    jr nz, .fetcha
+    ld a, c
+    ldh [hPVb], a
+    ld a, b
+    ldh [hPVb + 1], a
     ld hl, wPrevT
     ld de, wTA                  ; wTA, then wLA
     REPT 4
@@ -1359,12 +1359,22 @@ DoPiece:
     ld [de], a
     inc e
     ENDR
+    ld h, b
+    ld l, c
     jr .gota
+.nobp:
+    pop bc
+    jr .nob
 .fetcha:
+    ld a, c
+    ldh [hPVb], a
+    ld a, b
+    ldh [hPVb + 1], a
+    push bc
     ld h, d
     ld l, e
     call GetVertex
-    jr c, .nob
+    jr c, .nobp
     ld a, e
     ld [wTA], a
     ld a, d
@@ -1373,11 +1383,8 @@ DoPiece:
     ld [wLA], a
     ld a, b
     ld [wLA + 1], a
-.gota:
-    ldh a, [hPVb]
-    ld l, a
-    ldh a, [hPVb + 1]
-    ld h, a
+    pop hl
+.gota:                          ; HL = vertex b
     call GetVertex
     jr c, .nob
     ld a, e

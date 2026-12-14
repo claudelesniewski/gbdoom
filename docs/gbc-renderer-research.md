@@ -543,6 +543,13 @@ On the `cyclecheck` views the total falls by 1.1 % (8.69 M → 8.59 M M-cycles: 
 
 **Screen columns from a table (round 8).** On the 40 heaviest poses of the survey (450–630 k M-cycles each) `DoPiece` is 21 % of the cost, and its two `ScreenCol` calls a piece cost about 40 cycles each: a 2-bank `TAN88` lookup, the rounding, and the 40-column test. `gen.py` now writes the rounded column itself, `(TAN88 + 127) >> 8`, as a one-byte table in bank 54, and the first even column for 40-column mode in bank 55. The macro `SCREENCOL` picks the bank as 54 + `hHalf` and reads the table through DE or HL in place, so `DoPiece` loses the calls, the `PUSH`/`POP` around the first one and `ScreenCol` itself. About 17 cycles each. Bit-exact: `cyclecheck` 8.59 M → 8.50 M M-cycles (−1.0 %; −1.2 % in 40 columns), `rcheck.py` and `tcheck.py` 0 differing views in both modes.
 
+**Small vertex cuts (round 9).** On the heavy poses about 36 pieces a view end left of the window and 16 lie outside the view. Both are known only after both vertices are projected. An earlier reject on vertex b alone would not be exact (a piece whose a wraps past 180° covers the right edge), and they average only 0.6 per cell, so they stay. Two exact cuts instead:
+
+* **`VertexAngleD`.** When the larger of |dx|, |dy| is below `$4000` (nearly always in E1M1), both log lookups use `LOOKUP16` on the tables' first banks instead of `LOOKUP64`: about 14 cycles a vertex.
+* **`DoPiece`.** Vertex b stays in BC (then HL) from the record to `GetVertex`, so `hPVb` is no longer read back, and the chained test compares the bytes directly: about 5 cycles a piece.
+
+`cyclecheck` 8.50 M → 8.48 M M-cycles (−0.26 %; −0.30 % in 40 columns), and −0.35 % on the 40 heaviest poses. `rcheck.py` and `tcheck.py` (also `GBMOVE=1`) give 0 differing views. ROM0 keeps 48 bytes free in the game, for the fist's code. Inlining `GetVertex`'s cached case for vertex b was tried (after moving `Start`'s state setup to `ASSETBANK` for room) and gains nothing: b is rarely cached there, since a cell's next vertex is usually new.
+
 **Game loop.** The renderer writes tiles to SRAM at `$A000`. Four VBlank-time GDMAs of 1280 bytes then copy them into the hidden VRAM bank, and LCDC bit 3 flips the BG map.
 The HUD lives in the window layer, so a flip never touches it. A 32 Hz timer drives movement, so speed does not depend on frame rate (every tick is moved, in steps of at most 3 ticks).
 
@@ -892,7 +899,7 @@ python3 tools/gbmodel/tcheck.py build/rtest.gbc build/rtest.sym build/tables bui
 GBMOVE=1 python3 tools/gbmodel/tcheck.py build/rtest.gbc build/rtest.sym build/tables build/maps/E1M1.cells build/map/things.bin x 100 near
 ```
 
-**Cycle-count check.** `tools/gbmodel/cyclecheck.py` catches slowdowns. It runs 50 fixed views through `RenderView`, `RasterFrame` and `DrawThings` on `build/rtest.gbc` (doors open, no fog): every 100th view of `build/s_doors.csv` and 10 views near things, made as in `tcheck.py`'s near mode. It compares the M-cycles with `docs/data/cycles-baseline.csv` (with `--half`, 40 columns, `cycles-baseline-half.csv`). It fails if the total rises by more than 1 % or any view by more than 5 %, and lists the worst views. The baseline stores the views, so the check needs only the build, and it takes about 5 s. CI cannot run it, because the tables come from the WAD. The baselines now hold 8.50 million M-cycles (`RenderView` 6.22 M, `RasterFrame` 1.67 M, `DrawThings` 0.61 M), and 7.04 million with `--half` (round 8, §5.3). Adding the imps changed which views are near things, so the two halves of the baseline are not comparable across that change.
+**Cycle-count check.** `tools/gbmodel/cyclecheck.py` catches slowdowns. It runs 50 fixed views through `RenderView`, `RasterFrame` and `DrawThings` on `build/rtest.gbc` (doors open, no fog): every 100th view of `build/s_doors.csv` and 10 views near things, made as in `tcheck.py`'s near mode. It compares the M-cycles with `docs/data/cycles-baseline.csv` (with `--half`, 40 columns, `cycles-baseline-half.csv`). It fails if the total rises by more than 1 % or any view by more than 5 %, and lists the worst views. The baseline stores the views, so the check needs only the build, and it takes about 5 s. CI cannot run it, because the tables come from the WAD. The baselines now hold 8.48 million M-cycles (`RenderView` 6.20 M, `RasterFrame` 1.67 M, `DrawThings` 0.61 M), and 7.02 million with `--half` (round 9, §5.3). Adding the imps changed which views are near things, so the two halves of the baseline are not comparable across that change.
 
 ```
 python3 tools/gbmodel/cyclecheck.py            # and with --half
@@ -914,16 +921,16 @@ The map shows the current renderer. Each table gives the first survey (depth-fir
 
 | | median | p10 | p1 | worst |
 |---|---|---|---|---|
-| all poses (7936 → 7960) | 12.2 → 14.1 | 4.6 → 6.6 | 3.0 → 4.8 | 1.9 → 3.3 |
-| worst facing at each position | 5.0 → 6.9 | 3.2 → 5.0 | | |
+| all poses (7936 → 7960) | 12.2 → 14.2 | 4.6 → 6.6 | 3.0 → 4.8 | 1.9 → 3.3 |
+| worst facing at each position | 5.0 → 7.0 | 3.2 → 5.0 | | |
 | best facing at each position | 19.9 (capped) | | | |
 
 | Facing | E | NE | N | NW | W | SW | S | SE |
 |---|---|---|---|---|---|---|---|---|
-| median fps | 10.2 → 12.3 | 12.2 → 13.9 | 15.0 → 17.1 | 11.2 → 13.2 | 9.4 → 12.3 | 12.4 → 14.1 | 14.7 → 16.7 | 12.2 → 13.7 |
-| p10 fps | 4.4 → 6.6 | 4.9 → 7.3 | 6.5 → 7.8 | 4.5 → 6.2 | 3.9 → 6.0 | 4.2 → 6.2 | 6.1 → 7.6 | 4.7 → 6.3 |
+| median fps | 10.2 → 12.3 | 12.2 → 13.9 | 15.0 → 17.1 | 11.2 → 13.2 | 9.4 → 12.3 | 12.4 → 14.2 | 14.7 → 16.8 | 12.2 → 13.7 |
+| p10 fps | 4.4 → 6.7 | 4.9 → 7.3 | 6.5 → 7.9 | 4.5 → 6.2 | 3.9 → 6.0 | 4.2 → 6.2 | 6.1 → 7.6 | 4.7 → 6.4 |
 
-Round 8 (screen columns from a table, §5.3) adds about 1 % more: median 14.0 → 14.1, p5 5.7 → 5.8, p10 6.5 → 6.6, the worst pose 3.2 → 3.3 fps. Round 7 (vertex and exponent calls, §5.3) adds about 1 %: median 13.9 → 14.0, p10 6.4 → 6.5, p1 4.7 → 4.8 fps; the worst pose stays at 3.2. Round 6 (fewer round trips, §5.3) lifts the whole distribution by 3–5 %: median 13.4 → 13.9, p10 6.2 → 6.4, p1 4.5 → 4.7, the worst pose 3.1 → 3.2 fps. Round 5 (cheaper sprite drawing, `DrawThings` close up and run setup) leaves these figures within 0.1 fps: things are a small share of most poses. Its gain is in the things' own tail. Against an earlier survey of the same poses, `DrawThings` falls from 10.3 k to 8.9 k M-cycles on average and from 164 k to 110 k at worst.
+Round 9 (small vertex cuts, §5.3) moves the median to 14.2 fps and leaves the tail within 0.05 fps. Round 8 (screen columns from a table, §5.3) adds about 1 % more: median 14.0 → 14.1, p5 5.7 → 5.8, p10 6.5 → 6.6, the worst pose 3.2 → 3.3 fps. Round 7 (vertex and exponent calls, §5.3) adds about 1 %: median 13.9 → 14.0, p10 6.4 → 6.5, p1 4.7 → 4.8 fps; the worst pose stays at 3.2. Round 6 (fewer round trips, §5.3) lifts the whole distribution by 3–5 %: median 13.4 → 13.9, p10 6.2 → 6.4, p1 4.5 → 4.7, the worst pose 3.1 → 3.2 fps. Round 5 (cheaper sprite drawing, `DrawThings` close up and run setup) leaves these figures within 0.1 fps: things are a small share of most poses. Its gain is in the things' own tail. Against an earlier survey of the same poses, `DrawThings` falls from 10.3 k to 8.9 k M-cycles on average and from 164 k to 110 k at worst.
 
 The rounds help the heavy tail most: p1 rises by 60 % and the worst pose by 74 %, the median by 16 %. The best/worst facing ratio at a position falls from 3.6× to 2.6× (max 8.7× → 5.2×).
 
@@ -1179,7 +1186,7 @@ Closing the gap to the §5.2 targets now depends on the heavy-tail work: fog, dy
 5. ~~**Dynamic resolution.**~~ Done (§3.8): 40 columns as the governor's top level. The whole frame is 15–16 % cheaper. On the tour, frames of 8+ VBlanks fall from 3.1 % to 1.2 %. Interlaced columns and distance LOD were not tried.
 6. **Game:** (the weapon, shooting, monsters that wake, shoot back, walk, block and open doors, healing, nukage, the secrets count, sound effects, music, the moving floors, the imps, ammunition, armour, the shotgun, attack frames, dropped items, the imp's fireball and claw, exploding barrels and light effects are done, §5.4) CGB hues; procedural wall textures; a cycle-count regression check in CI (a local one exists: `cyclecheck.py`, §5.4). Known gaps: no fist, so a player with no bullets cannot fight (all 256 object tiles of both VRAM banks hold the pistol and the shotgun, so its frames would have to be streamed in when switching); fireballs go through monsters; drops are listed only in their own cell's chain (fireballs are relisted like movers, §5.4).
    * **E1M1's other specials.** ~~Two moving floors~~ Done (§5.4, *Moving floors*): the W1 fast floor (line 308) lowers the imp closet, sector 59, to −40, and the WR lift (line 195) moves sector 70 between 104 and −48, so sector 58 and the ledge (sector 62) can be reached. ~~Light effects~~ Done (§5.4, *Light effects*): a per-sector dim in RAM, +0.1 % cycles. The secrets counter is done (§5.4); with the lift, all 3 can be found.
-   * **Next, in order** (12 Dec 2026): fireballs that hit monsters (DOOM's infighting starts there); the fist, streaming its tiles in on a switch; drops listed across portals (they would need chain nodes of their own, as `wMovers` is full); ~~then speed work with a survey~~ (round 6 done, §5.3, §5.5; fireball hits, infighting, the fist, drops across portals and CI are in the sibling PRs); rounds 7 and 8 done (§5.3); next, more speed rounds, and the CGB hues once chosen.
+   * **Next, in order** (12 Dec 2026): fireballs that hit monsters (DOOM's infighting starts there); the fist, streaming its tiles in on a switch; drops listed across portals (they would need chain nodes of their own, as `wMovers` is full); ~~then speed work with a survey~~ (round 6 done, §5.3, §5.5; fireball hits, infighting, the fist, drops across portals and CI are in the sibling PRs); rounds 7–9 done (§5.3; little is left in `DoPiece` and `MakeEdge` at this grain); next, more speed rounds, and the CGB hues once chosen.
 7. ~~**`tcheck.py` with `GBMOVE=1` on random views.**~~ Fixed (§5.4, *Straddling a portal*): a mover met first in a chain was also clipped by the windows of the cells that still list it where it was placed.
 8. **Prune or merge cells.** Cells are cut from sector outlines (§5.7). What is left is real geometry, so pruning would have to drop cells that are actually seen. Low priority.
 9. **Low priority:** fair baselines for the optimisation log, and the view nudge at narrow corners (both in `optimization-log.md`).
