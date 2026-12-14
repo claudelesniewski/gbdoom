@@ -930,6 +930,7 @@ The 15 k is low for a live level. `LOOPPROF=1 tools/gbgame/autoplay.py …` time
 | `UpdateHud` | `MainLoop` | 3.2 k |
 
 The survey keeps the 15 k so that rounds stay comparable; the game loop is the next place to cut.
+For one routine's exact cost, `REPLAY=TryAt,Face,... autoplay.py …` copies PyBoy's state into the SM83 simulator at each call and runs the call there (interrupts excluded). PyBoy's own timings, from LY and DIV, are only good for long stretches: it updates those registers lazily, and a 200-cycle routine can read as 500.
 
 ![fps by position: mean over facings, and the worst facing with its direction](img/gbc-pose-fps.png)
 
