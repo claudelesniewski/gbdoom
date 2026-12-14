@@ -57,21 +57,50 @@ Relist:
     xor a
     ld [wRlK], a
     call CellPieces
+    ld de, 10                   ; HL on the first record's nbr
+    add hl, de
     jr .rec
-.next:
-    call NextRec
+.next:                          ; HL on the nbr of the record after wRec
+    ld a, [wRec]
+    ld l, a
+    ld a, [wRec + 1]
+    ld h, a
+    ld de, 22
+    add hl, de
 .rec:
     ld a, [wCnt]
+    ld c, a
     and a
-    ret z
-    dec a
-    ld [wCnt], a
-    ld de, 10
-    add hl, de
-    ld a, [hl+]                 ; nbr
+    jr z, .end
+    ld de, 12
+.scan:                          ; step over walls (nbr $FF) with HL on the nbr
+    ld a, [hl]
     inc a
-    jr z, .next                 ; a wall
-    ld b, a
+    jr nz, .found
+    add hl, de
+    dec c
+    jr nz, .scan
+.end:
+    ld [wCnt], a                ; (A = 0) none left: wRec past the last record, as NextRec leaves it
+    ld a, l
+    sub 10
+    ld [wRec], a
+    ld a, h
+    sbc 0
+    ld [wRec + 1], a
+    ret
+.found:
+    ld b, a                     ; nbr + 1
+    dec c
+    ld a, c
+    ld [wCnt], a
+    ld a, l                     ; wRec = this record
+    sub 10
+    ld [wRec], a
+    ld a, h
+    sbc 0
+    ld [wRec + 1], a
+    inc hl
     ld a, [hl]
     ld [wRlF], a
     ld a, [wRlM]                ; a cell already taken
