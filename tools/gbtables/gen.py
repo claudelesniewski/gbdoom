@@ -128,7 +128,12 @@ def main(out):
     os.makedirs(out, exist_ok=True)
     with open(os.path.join(out, "vtab.bin"), "wb") as f:
         f.write(vtab())
-    for name, vals in tables().items():
+    t = tables()
+    with open(os.path.join(out, "scol.bin"), "wb") as f:     # ScreenCol: round(tan88 / 256)
+        f.write(bytes(((v + 127) >> 8) & 0xFF for v in t["tan88"]))
+    with open(os.path.join(out, "scol2.bin"), "wb") as f:    # ... in 40-column mode: the first even column
+        f.write(bytes(((((v + 127) >> 8) & 0xFF) + 1) & 0xFE for v in t["tan88"]))
+    for name, vals in t.items():
         with open(os.path.join(out, f"{name}_lo.bin"), "wb") as f:
             f.write(bytes(v & 0xFF for v in vals))
         with open(os.path.join(out, f"{name}_hi.bin"), "wb") as f:
