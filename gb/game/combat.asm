@@ -19,6 +19,8 @@ DEF TS_PAIN   EQU $81           ; (pain wakes)
 DEF TS_FIRE   EQU $82           ; firing: full bright, standing
 DEF TS_DYING  EQU 2
 DEF TS_DEAD   EQU 3
+DEF TS_FLY    EQU 4             ; a fireball in flight (bit 2: Think hands it to Fly)
+DEF TS_BOOM   EQU 5             ; ... bursting
 DEF PAINT     EQU 5             ; DOOM's 6 tics of pain
 DEF DYINGT    EQU 18            ; and 20 tics of falling, shown as the hit frame
 DEF FIRET     EQU 8             ; ticks of the firing flash (DOOM: 8 tics)
@@ -118,6 +120,8 @@ Think:
     FLD T_STATE
     ld a, [hl]
     ld [wTSt], a
+    bit 2, a                    ; TS_FLY, TS_BOOM: a fireball (combatfar.asm)
+    jp nz, .fly
     bit 7, a
     call nz, Face
     ld a, [wTSt]
@@ -171,6 +175,11 @@ Think:
     ld [hl], b
     ld hl, wActN
     dec [hl]
+    jr .done
+.fly:
+    ld a, ASSETBANK
+    ld [rROMB0], a
+    call Fly
 .done:
     ld a, [wTB]
     ld l, a
@@ -249,9 +258,9 @@ Seen:
     ret
 
 ; Fire at the player: zombiemen 1 bullet, shotgun guys 3 pellets (the ones with pain chance
-; 170), each 3-15 points; imps one fireball of 3-24 (a hit at once, with the bullets' odds:
-; DOOM's fireball flies at 10 units a tic and can be dodged). DOOM spreads a monster's bullets by up to 22.5 degrees, so the
-; chance of a hit about halves each time the distance doubles (HitTab).
+; 170), each 3-15 points; imps claw or throw a fireball (ImpAttack, combatfar.asm: Think's
+; CellLight has mapped ASSETBANK). DOOM spreads a monster's bullets by up to 22.5 degrees,
+; so the chance of a hit about halves each time the distance doubles (HitTab).
 Attack:
     ld a, SFX_MSHOT
     call Sfx
@@ -267,6 +276,10 @@ Attack:
     ld [hl], TS_FIRE
     inc l
     ld [hl], FIRET
+    FLD T_OWN
+    ld a, [hl]
+    cp SPR_TROO
+    jp z, ImpAttack
     ldh a, [hVLdist + 1]        ; log2(d) * 8: index (L - 40) / 4, 0..12
     sub 40
     jr nc, .p
@@ -291,12 +304,6 @@ Attack:
     ld c, 3
 .one:
     ld e, 0                     ; damage
-    FLD T_OWN                   ; an imp: one fireball of 3-24 (DOOM's 3d8), its own table
-    ld a, [hl]
-    cp SPR_TROO
-    ld d, 0                     ; others: BulletTab
-    jr nz, .bul
-    ld d, ImpTab - BulletTab
 .bul:
     call Rand
     ld hl, wThr
@@ -304,7 +311,6 @@ Attack:
     jr nc, .miss
     call Rand
     and 7
-    add d
     add LOW(BulletTab)
     ld l, a
     ld a, 0
@@ -397,8 +403,6 @@ HitTab:                         ; 256ths, by half octave of distance from 32 uni
 
 BulletTab:                      ; (rand % 5 + 1) * 3, near enough
     db 3, 6, 9, 12, 15, 6, 9, 12
-ImpTab:                         ; (rand % 8 + 1) * 3
-    db 3, 6, 9, 12, 15, 18, 21, 24
 
 ; Wake the sleeping monsters seen in the last render.
 WakeSeen:
@@ -1055,6 +1059,7 @@ DEF SFX_ITEM   EQU 5
 DEF SFX_DOOR   EQU 6
 DEF SFX_SIGHT  EQU 7
 DEF SFX_SHOTGUN EQU 8
+DEF SFX_BOOM   EQU 9
 DEF SECRETDOOR EQU 2           ; wBump of the secret door: slot 1, sector 68 (line 247 is marked secret)
 
 ; A = sound. Uses A, C, HL; no stack but the call (the VBlank handler calls it).
@@ -1098,3 +1103,4 @@ SfxTab:                         ; first register ($FF00 + n), then 5 values
     db $1F, 0, 0, $A5, $75, $80         ; a door: a slow low rumble
     db $15, 0, $A0, $C1, $80, $C6       ; a monster wakes: a short mid tone
     db $1F, 0, 0, $F3, $66, $80         ; the shotgun: noise, loud, lower and longer than the pistol
+    db $1F, 0, 0, $F5, $71, $80         ; a fireball bursts: noise, low and slow

@@ -53,7 +53,9 @@ EXTRA = {"POSS": ("H0", "L0", "F1"), "SPOS": ("H0", "L0", "F1"),   # hit (pain, 
          "TROO": ("H1", "M0", "G1")}             # of dying), dead, firing (seen from the front:
                                          # a monster fires facing the player; second bank)
 BANK2 = {"TROO"}                         # sprites in the second sprite bank
+NMISSILE = 3                             # thing slots for fireballs in flight
 GAIN = 1.7                               # luminance -> colour: sprites are dark, lift them
+BALLGAIN = (3.2, 4.5)                    # the fireball is full bright: lift it more (flight, burst)
 
 
 def patch(w, name):
@@ -71,7 +73,7 @@ def patch(w, name):
     return px, lo, to
 
 
-def quantise(px, pal):
+def quantise(px, pal, gain=GAIN):
     """2x2 texels: opaque if at least 2 of 4 pixels are; colour from the mean luminance."""
     ht, wd = len(px), len(px[0])
     tw, th = (wd + 1) // 2, (ht + 1) // 2
@@ -81,7 +83,7 @@ def quantise(px, pal):
             lum = [pal[px[y][x]] for y in (2 * j, 2 * j + 1) for x in (2 * k, 2 * k + 1)
                    if y < ht and x < wd and px[y][x] is not None]
             if len(lum) >= 2:
-                tex[j][k] = min(3, int(sum(lum) / len(lum) / 256 * 4 * GAIN))
+                tex[j][k] = min(3, int(sum(lum) / len(lum) / 256 * 4 * gain))
     return tex
 
 
@@ -153,7 +155,12 @@ def build(w, m, W):
         hp, pain = MONSTER.get(name, (0, 0))
         things.append((t.x, t.y, sec[0], names.index(name), min(max(sec[2], 0), 255) >> 3, c,
                        round(t.angle / 360 * 256) & 0xFF, hp, extra.get(name, 0), pain))
-    assert len(things) <= 128 and len(sprites) <= 64
+    missile = len(sprites)               # the imp's fireball: flight A B, bursting C D E (combatfar.asm)
+    for f in "ABCDE":
+        names.append("BAL1" + f + "0")
+        px, lo, to = patch(w, "BAL1" + f + "0")
+        sprites.append((quantise(px, pal, BALLGAIN[f > "B"]), lo, to, 8))
+    assert len(things) <= 128 - NMISSILE and len(sprites) <= 64
     ptr = DATA
     rom2, ptr2 = bytearray(0x4000), DATA
     lists = {}
@@ -169,8 +176,9 @@ def build(w, m, W):
         rom[ptr - 0x4000 + 1:ptr - 0x4000 + 1 + len(ids)] = bytes(ids)
         ptr += 1 + len(ids)
     nplaced = len(things)                # the rest, up to 128, are for dropped items (combatfar.asm,
-    clip = names.index(SPRITE[2007])     # Drop): at 0, 0, in no list, marked dropped (extra 1)
-    things += [(0, 0, 0, clip, 0, 0, 0, 0, 1, 0)] * (128 - nplaced)
+    clip = names.index(SPRITE[2007])     # Drop): at 0, 0, in no list, marked dropped (extra 1);
+    things += [(0, 0, 0, clip, 0, 0, 0, 0, 1, 0)] * (128 - NMISSILE - nplaced)   # the last
+    things += [(0, 0, 0, missile, 31, 0, 0, 0, 0, 0)] * NMISSILE           # NMISSILE: fireballs
     rom2[DATA - 0x4000:ptr - 0x4000] = rom[DATA - 0x4000:ptr - 0x4000]   # the lists, in both banks
     ptr2 = ptr                           # (Pickups reads them with the second bank mapped)
     for i, (x, y, fl, s, lr, c, ang, hp, ex, pain) in enumerate(things):
@@ -252,6 +260,7 @@ if __name__ == "__main__":
         for t in sorted(PICKUP | {3001}):        # pickups' and the imp's sprite numbers (255: none)
             f.write(f"DEF SPR_{SPRITE[t][:4]} EQU {names.index(SPRITE[t]) if SPRITE[t] in names else 255}\n")
         f.write(f"DEF NTHINGS EQU {len(things)}\nDEF FIRSTDROP EQU {nplaced}\nDEF NSPRITES EQU {len(sprites)}\n"
+                f"DEF FIRSTMISS EQU {len(things) - NMISSILE}\nDEF SPR_BAL1 EQU {names.index('BAL1A0')}\n"
                 f"DEF NITEMS EQU {sum(1 for t in things if sprites[t[3]][3] & 2)}\n"
                 f"DEF NSECRETS EQU {len(secrets)}\n")
     if len(sys.argv) > 4:
