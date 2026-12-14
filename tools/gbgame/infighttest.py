@@ -60,9 +60,11 @@ imp = next(i for i in range(FIRSTMISS) if rec(i)[15] == SPR_TROO and rec(i)[10]
 zom = next(i for i in range(FIRSTMISS) if rec(i)[10] and rec(i)[12] == 200 and rec(i)[15] != SPR_TROO)
 ix, iy = xy(imp)
 put(zom, ix, iy + 120)
+was = m[4, 0xD000 + 16 * zom + 13]
 m[4, 0xD000 + 16 * zom + 13] = 0x80                  # awake, shooting soon, at the imp
 m[4, 0xD000 + 16 * zom + 14] = 2
-m[0xB0CD] += 1
+if was in (0, 3):                                    # not thinking yet: onto the list (wActL)
+    m[4, 0xDD00 + m[0xB0CD]] = zom; m[0xB0CD] += 1
 m[4, WTGT + zom] = imp + 1
 hp0 = rec(imp)[10]
 turned = hurt = provoked = False

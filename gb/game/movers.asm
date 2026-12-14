@@ -789,11 +789,15 @@ LightRows:                      ; per slot, 32 x (ceiling shade, floor shade, di
 InitLights:
     ld a, THBANK                ; no monster has a monster target (combat.asm, TgtOn)
     ldh [rSVBK], a
-    ld hl, wTgt
-    ld b, NTHINGS
+    ld hl, wFaceD               ; ... and none has faced yet (combat.asm, FaceSome)
+    ASSERT wTgt == wFaceD + $100
+    ld bc, $100 + NTHINGS
     xor a
 .g: ld [hl+], a
-    dec b
+    dec bc
+    ld a, b
+    or c
+    ld a, 0
     jr nz, .g
     inc a
     ldh [rSVBK], a

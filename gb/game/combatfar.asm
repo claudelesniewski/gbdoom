@@ -195,9 +195,7 @@ DamageN:
     and a
     jr nz, .spr
 .act:
-    ld a, [wActN]
-    inc a
-    ld [wActN], a
+    call ActAddHL
 .spr:                           ; the hit sprite
     ld a, l
     and $F0
@@ -241,8 +239,7 @@ DamageN:
     ld [hl], b
     inc l
     ld [hl], 31                 ; T_LIGHT
-    ld hl, wActN
-    inc [hl]
+    call ActAddHL
     ld a, 1
     ld [wThChg], a
     jr .out
@@ -730,14 +727,14 @@ ImpAttack:
     ld h, HIGH(wThGone)
     ld l, c
     ld [hl], a                  ; drawn
+    ld a, c                     ; it thinks (C: MissRelist may not keep it)
+    call ActAdd
     call Link                   ; C = node, E = cell
     call Aim
     call MissRelist
     ld a, 1
     ld [wDrops], a              ; (ThingsBegin: drawn from the chains)
     ld [wThChg], a
-    ld hl, wActN
-    inc [hl]
     ret
 
 ; The fireball C (THBANK mapped) is listed in the chains of the cells its sprite reaches, as
@@ -963,9 +960,7 @@ Fly:
     FLD T_CELL
     ld e, [hl]
     call Unlink
-    ld hl, wActN
-    dec [hl]
-    ret
+    jp ActDel
 .tick:                          ; T_TIMER -= the ticks: carry when it runs out (HL = it)
     ld a, 1
     ld [wThChg], a
@@ -1229,9 +1224,7 @@ Barrel:
     ld l, a
     ld h, HIGH(wThGone)
     ld [hl], 1
-    ld hl, wActN
-    dec [hl]
-    ret
+    jp ActDel
 .sound:
     ld a, SFX_BOOM
     jp Sfx

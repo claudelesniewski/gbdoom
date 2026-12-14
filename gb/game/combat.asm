@@ -81,60 +81,79 @@ PlayerDied:
     jr nz, .w
     jp Start
 
-; Every monster awake, in pain or dying (wActN of them): Think.
+; Every thing that thinks (wActN of them, ids in wActL): Think, the last first, so a thing
+; that stops thinking (ActDel moves the last entry into its place) and one that starts
+; (ActAdd appends it, to think from the next pass) leave the rest in order.
+DEF wActL   EQU $DD00           ; (THBANK) ids of the things that think: awake, in pain, firing,
+                                ; dying, fireballs and bursting barrels
 ThingThink:
     ld a, THBANK
     ldh [rSVBK], a
-    ld hl, wThings + T_STATE    ; HL on each record's state in turn, four records a loop
-    ASSERT NTHINGS % 4 == 0
-    ld c, NTHINGS / 4
-    ld de, 16
-.t: ld a, [hl]
-    and a
-    jr nz, .act0
-.n0:add hl, de
+    ld a, [wActN]
+    ld c, a
+.t: dec c
+    ld l, c
+    ld h, HIGH(wActL)
     ld a, [hl]
-    and a
-    jr nz, .act1
-.n1:add hl, de
-    ld a, [hl]
-    and a
-    jr nz, .act2
-.n2:add hl, de
-    ld a, [hl]
-    and a
-    jr nz, .act3
-.n3:add hl, de
-    dec c
-    jr nz, .t
-    ld a, 1
-    ldh [rSVBK], a
-    ret
-.act0:
-    call .think
-    jr .n0
-.act1:
-    call .think
-    jr .n1
-.act2:
-    call .think
-    jr .n2
-.act3:
-    call .think
-    jr .n3
-.think:                         ; A = state, nonzero; keeps HL, C and DE = 16
-    cp TS_DEAD
-    ret z
-    ld a, l
-    and $F0
-    ld l, a
+    call ThingRec
     push bc
     call Think                  ; (keeps HL)
     pop bc
-    ld a, l
-    or T_STATE
+    ld a, c
+    and a
+    jr nz, .t
+    inc a
+    ldh [rSVBK], a
+    ret
+
+; A = id of a thing that starts to think (THBANK mapped): append it to wActL. Keeps BC, DE, HL.
+ActAdd:
+    push hl
+    push af
+    ld hl, wActN
+    ld a, [hl]
+    inc [hl]
     ld l, a
-    ld de, 16
+    ld h, HIGH(wActL)
+    pop af
+    ld [hl], a
+    pop hl
+    ret
+
+; HL in the record of a thing that starts to think (THBANK mapped). Keeps BC, DE, HL.
+ActAddHL:
+    push hl
+    ld a, l
+    swap a
+    and $0F
+    ld l, a
+    ld a, h
+    sub HIGH(wThings)
+    swap a
+    or l
+    pop hl
+    jr ActAdd
+
+; The thing at wTB stops thinking (THBANK mapped): the last entry of wActL takes its place.
+; Keeps BC, DE.
+ActDel:
+    call ThingId
+    push bc
+    ld b, a
+    ld hl, wActN
+    dec [hl]
+    ld c, [hl]                  ; the last entry's index
+    ld hl, wActL
+.f: ld a, [hl+]
+    cp b
+    jr nz, .f
+    dec l
+    ld b, l
+    ld l, c
+    ld a, [hl]
+    ld l, b
+    ld [hl], a
+    pop bc
     ret
 
 ; HL = record of a monster that is awake, in pain or dying (THBANK mapped). Keeps HL.
@@ -150,7 +169,7 @@ Think:
     bit 2, a                    ; TS_FLY, TS_BOOM: a fireball (combatfar.asm)
     jp nz, .fly
     bit 7, a
-    call nz, Face
+    call nz, FaceSome
     ld a, [wTSt]
     cp TS_AWAKE
     call z, Approach
@@ -200,8 +219,7 @@ Think:
     inc b                       ; the corpse
     FLD T_SPR
     ld [hl], b
-    ld hl, wActN
-    dec [hl]
+    call ActDel
     jr .done
 .fly:
     ld a, ASSETBANK
@@ -303,6 +321,36 @@ Cooldown:
     ld b, a
     FLD T_TIMER
     ld [hl], b
+    ret
+
+; Face on every other Think of this monster; in between, keep the facing and take the log
+; distance it found (wFaceD). Halves the VertexAngle calls. Leaves hVLdist + 1; keeps HL.
+DEF wFaceD  EQU $DB00           ; (THBANK) per thing: hVLdist + 1 at its last Face (0: none yet)
+DEF wFaceSk EQU $DB80           ; ... nonzero: the next Think skips Face
+FaceSome:
+    call ThingId
+    ld e, a
+    ld d, HIGH(wFaceD)
+    set 7, e
+    ld a, [de]
+    xor 1
+    ld [de], a
+    res 7, e
+    jr z, .face                 ; it was set: face now
+    ld a, [de]
+    and a
+    jr z, .face                 ; never faced
+    ldh [hVLdist + 1], a
+    ret
+.face:
+    push de
+    call Face
+    pop de
+    ldh a, [hVLdist + 1]
+    and a
+    jr nz, .s
+    inc a                       ; (0 means none yet)
+.s: ld [de], a
     ret
 
 ; Turn to face the player. Leaves hVLdist, the log distance.
@@ -485,8 +533,7 @@ Wake:
     and 15
     add 8
     ld [hl], a
-    ld hl, wActN
-    inc [hl]
+    call ActAddHL
     push bc
     ld a, SFX_SIGHT
     call Sfx
