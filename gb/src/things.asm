@@ -1424,6 +1424,10 @@ Pickups::
     bit 0, a
     jr z, .skip
     ld b, a
+IF DEF(PICKLEN)
+    call .want
+    jr nc, .skip
+ENDC
     ld a, 1
     ld [de], a                  ; gone
     ld a, [wPickS]              ; for the game: the sprite + 1
@@ -1464,5 +1468,36 @@ Pickups::
     ld a, c
     cp 63
     ret
+IF DEF(PICKLEN)
+.want:                          ; carry if the player can use sprite [wPickS] (game: PickTab)
+    ld a, [wPickS]
+    ld c, a
+    ld hl, PickTab
+.w: ld a, [hl+]
+    cp $FF
+    scf
+    ret z                       ; not listed: taken
+    cp c
+    jr z, .need
+    ld a, l
+    add PICKLEN - 1
+    ld l, a
+    jr nc, .w
+    inc h
+    jr .w
+.need:
+    push de
+    ld e, [hl]
+    ld d, HIGH(wHealth)
+    ld a, l
+    add PICKLEN - 2
+    ld l, a
+    jr nc, .n
+    inc h
+.n: ld a, [de]
+    cp [hl]
+    pop de
+    ret
+ENDC
 PickupsEnd:
     ASSERT PickupsEnd <= SprDataEnd, "Pickups would overwrite the mirrored code"

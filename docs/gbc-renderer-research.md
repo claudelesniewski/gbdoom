@@ -792,6 +792,16 @@ A hit turns the view's palette red for 10 VBlanks. The HUD's second row now show
 
   ![An imp in sector 74: seen, firing (full bright), in pain up close, and the lowered closet (PyBoy)](img/gbc-imps.png)
 
+**Ammunition and armour.** The player starts with 50 bullets, as in DOOM. A shot spends one (`Combat`, when it takes the shot), and the pistol does not fire with none left (DOOM would switch to the fist, which we do not have). Clips give 10 and boxes 50, up to 200. Green armour sets 100 % and class 1, blue 200 % and class 2, and an armour bonus adds 1 % up to 200 % (class 1 if there was none).
+
+* **Damage.** `PlayerHurtArmour` does what DOOM's `P_DamageMobj` does for the player: class 1 takes a third of each hit, class 2 half (rounded down), and if that is all the armour left, the armour and its class go. The damaging floors now go through it too, as they do in DOOM.
+* **What is taken.** `PickTab` (`combat.asm`) lists, per sprite, the variable a pickup adds to, its points and most, the armour class, and the value it must be below to be taken, as in DOOM's `P_TouchSpecialThing`. So a stimpack or medikit stays on the floor at 100 % health, green armour at 100 % armour, and bullets at 200. Shells and the shotgun are still taken and do nothing.
+* **HUD.** Four fields in two rows: health and ammunition, then armour and the frame rate. `E1M1` gave way; the level-end screen still shows it.
+* **A fix on the way.** The test found that since the second sprite bank, nothing was picked up: bank 53's runs started at `$4E00`, where bank 51 keeps the per-cell thing lists, and `Pickups` runs with bank 53 mapped. The lists are now in both banks (`mkthings.py`); the fix is on the imps' branch.
+* **Tests.** `tools/gbgame/ammotest.py` (PyBoy, all pass): 50 bullets and the HUD at the start, a shot spends one, no fire with none; a medikit stays at 100 % and is taken at 50 % (75 %); green armour; a clip (20 → 30) and a box (stays at 200, 180 → 200). On nukage (5 a second) with green armour and god mode off, the armour takes 1 of each 5 (health −16, armour −4 in 4 s), and the last point takes the class with it. Autoplay, `imptest.py` and `lifttest.py` still pass. The renderer is unchanged.
+
+  ![The HUD at the start, after a box of bullets and green armour, and on nukage with armour (PyBoy)](img/gbc-ammo.png)
+
 ![Three zombiemen leave their room and walk up to the player (left to right: 0.5, 2, 4 and 10 s)](img/gbc-walk.png)
 
 Reproduce with:
@@ -801,6 +811,7 @@ python3 tools/gbmodel/tcheck.py build/rtest.gbc build/rtest.sym build/tables bui
 python3 tools/gbmodel/rcheck.py build/rtest.gbc build/rtest.sym build/tables build/maps/E1M1.cells build/s_doors.csv 300 0 random
 python3 tools/gbgame/lifttest.py build/game.gbc build/game.sym build/maps/E1M1.cells    # moving floors
 python3 tools/gbgame/imptest.py build/game.gbc build/game.sym build/maps/E1M1.cells build/map/things.inc    # imps
+python3 tools/gbgame/ammotest.py build/game.gbc build/game.sym build/maps/E1M1.cells build/map/things.inc    # ammunition, armour
 python3 tools/gbmodel/tcheck.py build/rtest.gbc build/rtest.sym build/tables build/maps/E1M1.cells build/map/things.bin x 150 near
 GBMOVE=1 python3 tools/gbmodel/tcheck.py build/rtest.gbc build/rtest.sym build/tables build/maps/E1M1.cells build/map/things.bin x 100 near
 ```
@@ -1090,7 +1101,7 @@ Closing the gap to the §5.2 targets now depends on the heavy-tail work: fog, dy
    * Horizontal zoom by rewriting the BG map, so that tile columns repeat or drop out, moves in 8-pixel steps. At the zoom of one VBlank of walking (a few %), that would be a visible jump of one tile column.
    * One zoom is right for only one depth, so the pop when the true frame arrives stays, only smaller.
 5. ~~**Dynamic resolution.**~~ Done (§3.8): 40 columns as the governor's top level. The whole frame is 15–16 % cheaper. On the tour, frames of 8+ VBlanks fall from 3.1 % to 1.2 %. Interlaced columns and distance LOD were not tried.
-6. **Game:** (the weapon, shooting, monsters that wake, shoot back, walk, block and open doors, healing, nukage, the secrets count, sound effects, music, the moving floors and the imps are done, §5.4) attack frames (the second sprite bank has room); the imp's fireball as a projectile; CGB hues; procedural wall textures; a cycle-count regression check in CI (a local one exists: `cyclecheck.py`, §5.4). Known gaps: no armour or ammunition.
+6. **Game:** (the weapon, shooting, monsters that wake, shoot back, walk, block and open doors, healing, nukage, the secrets count, sound effects, music, the moving floors, the imps, ammunition and armour are done, §5.4) the shotgun (E1M1 has one, and 68 shells; the shotgun guys drop theirs); dropped clips (the zombiemen's); attack frames (the second sprite bank has room); the imp's fireball as a projectile; CGB hues; procedural wall textures; a cycle-count regression check in CI (a local one exists: `cyclecheck.py`, §5.4). Known gaps: no fist, so a player with no bullets cannot fight.
    * **E1M1's other specials.** ~~Two moving floors~~ Done (§5.4, *Moving floors*): the W1 fast floor (line 308) lowers the imp closet, sector 59, to −40, and the WR lift (line 195) moves sector 70 between 104 and −48, so sector 58 and the ledge (sector 62) can be reached. Light effects (one random blink, two glows, one strobe) are baked into ROM per piece, so they would cost a per-sector RAM offset in the hot loop and a new survey. The secrets counter is done (§5.4); with the lift, all 3 can be found.
 7. **Prune or merge cells.** Cells are cut from sector outlines (§5.7). What is left is real geometry, so pruning would have to drop cells that are actually seen. Low priority.
 8. **Low priority:** fair baselines for the optimisation log, and the view nudge at narrow corners (both in `optimization-log.md`).

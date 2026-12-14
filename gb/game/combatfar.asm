@@ -213,47 +213,58 @@ Nukage:
     ld a, [hl]
     and $1F
     ret z
-    ld b, a
-    ld a, [wHealth]
-    sub b
-    jr nc, .h
-    xor a
-.h: ld [wHealth], a             ; 0: Combat's PlayerDied
-    ld a, SFX_HURT
-    call Sfx
-    ld a, 10
-    ld [wRed], a
-    ld a, 1
-    ld [wThChg], a
-    ret
+    ld e, a
+    jp PlayerHurtArmour         ; health 0: Combat's PlayerDied
 
-; Pickups took sprite wPicked - 1: health bonus +1% up to 200%, stimpack +10% and medikit +25%
-; up to 100%.
+; Pickups took sprite wPicked - 1: its entry in PickTab adds points to a variable, up to a
+; most, and may set the armour class.
 PickEffect:
     ld a, [wPicked]
     dec a
     ld b, a
     xor a
     ld [wPicked], a
-    ld a, b
-    ld bc, (1 << 8) | 200
-    cp SPR_BON1
-    jr z, .heal
-    ld bc, (10 << 8) | 100
-    cp SPR_STIM
-    jr z, .heal
-    ld b, 25
-    cp SPR_MEDI
-    ret nz
-.heal:                          ; B = points, C = most
-    ld a, [wHealth]
-    cp c
-    ret nc
-    add b
-    cp c
-    jr c, .h
-    ld a, c
-.h: ld [wHealth], a
+    ld hl, PickTab
+.find:
+    ld a, [hl+]
+    cp $FF
+    ret z
+    cp b
+    jr z, .got
+    ld de, PICKLEN - 1
+    add hl, de
+    jr .find
+.got:
     ld a, 1
     ld [wThChg], a
+    ld e, [hl]                  ; the variable
+    inc hl
+    ld d, HIGH(wHealth)
+    ld a, [hl+]
+    ld b, a                     ; points
+    ld c, [hl]                  ; most
+    inc hl
+    ld a, [de]
+    cp c
+    jr nc, .class
+    add b
+    jr c, .most
+    cp c
+    jr c, .set
+.most:
+    ld a, c
+.set:
+    ld [de], a
+.class:
+    ld a, [hl]
+    and a
+    ret z
+    bit 7, a
+    jr z, .cls
+    ld a, [wArmT]               ; a bonus: green only if none
+    and a
+    ret nz
+    inc a
+.cls:
+    ld [wArmT], a
     ret

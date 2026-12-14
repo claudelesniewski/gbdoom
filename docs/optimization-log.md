@@ -81,6 +81,7 @@ For example, the first SM83 renderer (4116b82) and the per-piece cuts (66e7102) 
 | (this PR) | **feature** | Moving floors: E1M1's closet (line 308, W1) and lift (line 195, WR). The renderer reads their floors from RAM, the lines next to them are passable only at some heights, and the walk-over lines start them. `cyclecheck` +0.05 %, ROM0 260 bytes smaller (door code moved to the assets bank) |
 | (this PR) | **feature** | A monster straddling a portal is listed in the chains of the cells it reaches (`Relist`, up to 3 more), so it is clipped by the union of their windows as a fixed thing is, not cut off at a doorway (§5.4). About 1.5 k M-cycles a step; bit-exact; ROM0 about 120 bytes smaller (`Pickups` moved to the sprite bank) |
 | (this PR) | **feature** | Imps: E1M1's four imps, with a fireball of 3–24 points; the closet's imps go down with its floor (§5.4). A second sprite bank (bank 53, a `MIRROR` of bank 51 but for its runs) and 64 sprite slots make room. `cyclecheck` fixed views +0.44 % (imps now in view), baselines saved again |
+| (this PR) | **feature** | Ammunition and armour: 50 bullets to start, clips and boxes, green and blue armour and bonuses, armour taking 1/3 or 1/2 of each hit (also from nukage), pickups left lying when they would do nothing (§5.4). New HUD layout. Fixes pickups, broken by the second sprite bank. Renderer unchanged |
 
 **0. First survey** (9c90d27). The baseline: depth-first portal traversal, as in PR #5. Heavy views walk the same cells many times: 94 cell visits for 32 distinct cells.
 

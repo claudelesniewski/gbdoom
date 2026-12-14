@@ -64,6 +64,8 @@ DEF L_L EQU 247
 DEF L_E EQU 250
 DEF L_1 EQU 251
 DEF L_M EQU 249
+DEF L_O EQU 248
+DEF L_R EQU 255
 
 ; game variables, in cartridge RAM
 DEF wPosX   EQU $B000           ; 16.8 position (fraction, low, high)
@@ -109,7 +111,7 @@ DEF wFogLv    EQU $B03C         ; fog level 0 (off) .. FOGMAX, set by the frame-
 DEF wFogOn    EQU $B03D         ; Start toggles the governor
 DEF wRBuf     EQU $B03E         ; page of the buffer the next frame is rasterised into
 DEF wPendBuf  EQU $B03F         ; page of the buffer being copied
-DEF wHud    EQU $B040           ; HUD tiles: fps (4), health (4)
+DEF wHud    EQU $B040           ; HUD tiles: health (4), ammo (3), armour (4), fps (4)
 DEF wDoorSt   EQU $B050         ; per door: 0 closed, 1 opening, 2 open, 3 closing
 DEF wDoorTm   EQU $B058         ; per door: ticks left before it closes
 DEF wDoorPass EQU $B060         ; per door: 1 while high enough to walk through
@@ -154,6 +156,9 @@ DEF wTB       EQU $B0D5         ; Think: the record (2)
 DEF wTSt      EQU $B0D7         ; ... its state
 DEF wThr      EQU $B0D8         ; Attack: a bullet hits if a random byte is below this
 DEF wGod      EQU $B0D9         ; 1: the player takes no damage (tests)
+DEF wAmmo     EQU $B0DA         ; bullets, 0..200
+DEF wArmor    EQU $B0DB         ; armour points, 0..200
+DEF wArmT     EQU $B0DC         ; armour class: 0 none, 1 green (saves 1/3), 2 blue (1/2)
 DEF wStill    EQU $B080         ; 1 at rest: the fog steps out each frame (RestCheck)
 DEF wSame     EQU $B081         ; 1 if this frame's render pose is the last one rendered
 DEF wFogMv    EQU $B082         ; the governor's fog level when the player came to rest
@@ -324,6 +329,11 @@ Start:
     ld [wMvRR], a
     ld a, 100
     ld [wHealth], a
+    ld a, 50
+    ld [wAmmo], a
+    xor a
+    ld [wArmor], a
+    ld [wArmT], a
     xor a
     ld [wTimeT], a
     ld [wTimeS], a
@@ -364,7 +374,7 @@ Start:
     ld a, 1
     ld [wBack], a               ; bank 0 is shown first
     ld hl, wHud
-    ld b, 14
+    ld b, 16
     ld a, T_SPACE
 .hud:
     ld [hl+], a
@@ -957,10 +967,16 @@ VBlankISR:
     ld [wPend], a
     ldh [rVBK], a
     ld bc, wHud
-    ld hl, $9C00 + 2 * 32 + 5
+    ld hl, $9C00 + 2 * 32 + 7   ; health
     ld a, 4
     call .copy
-    ld l, LOW(4 * 32 + 8)
+    ld l, LOW(2 * 32 + 17)      ; ammo
+    ld a, 3
+    call .copy
+    ld l, LOW(4 * 32 + 7)       ; armour
+    ld a, 4
+    call .copy
+    ld l, LOW(4 * 32 + 16)      ; fps
     ld a, 4
     call .copy
     ld a, [wBack]
@@ -2446,7 +2462,7 @@ UpdateHud:
     add hl, de                  ; frames * 5 = fps * 10
     xor a
     ld [wFrames], a
-    ld de, wHud
+    ld de, wHud + 11
     ld bc, -100
     call DecDigit
     ld bc, -10
@@ -2458,10 +2474,25 @@ UpdateHud:
     add T_ZERO
     ld [de], a
 .pos:
-    ld de, wHud + 4             ; health: 3 digits, leading blanks, and %
-    ld a, [wHealth]
+    ld de, wHud                 ; health, ammo and armour: 3 digits with leading blanks,
+    ld a, [wHealth]             ; health and armour with %
+    call Num3
+    ld a, T_PCT
+    ld [de], a
+    inc de
+    ld a, [wAmmo]
+    call Num3
+    ld a, [wArmor]
+    call Num3
+    ld a, T_PCT
+    ld [de], a
+    ret
+
+; [DE..DE+2] = A in 3 digit tiles, leading zeros blank; DE += 3
+Num3:
     ld l, a
     ld h, 0
+    push de
     ld bc, -100
     call DecDigit
     ld bc, -10
@@ -2470,14 +2501,12 @@ UpdateHud:
     add T_ZERO
     ld [de], a
     inc de
-    ld a, T_PCT
-    ld [de], a
-    ld hl, wHud + 4
+    pop hl
     ld a, [hl]
     cp T_ZERO
     ret nz
     ld [hl], T_SPACE
-    inc l
+    inc hl
     ld a, [hl]
     cp T_ZERO
     ret nz
@@ -2720,19 +2749,24 @@ MACRO LABEL
     db \3
 ENDM
 Labels:
-    LABEL 2, 1, L_F
-    LABEL 2, 2, L_P
-    LABEL 2, 3, L_S
-    LABEL 2, 15, L_E
-    LABEL 2, 16, L_1
-    LABEL 2, 17, L_M
-    LABEL 2, 18, L_1
-    LABEL 4, 1, L_H
-    LABEL 4, 2, L_E
-    LABEL 4, 3, L_A
-    LABEL 4, 4, L_L
-    LABEL 4, 5, L_T
-    LABEL 4, 6, L_H
+    LABEL 2, 0, L_H
+    LABEL 2, 1, L_E
+    LABEL 2, 2, L_A
+    LABEL 2, 3, L_L
+    LABEL 2, 4, L_T
+    LABEL 2, 5, L_H
+    LABEL 2, 12, L_A
+    LABEL 2, 13, L_M
+    LABEL 2, 14, L_M
+    LABEL 2, 15, L_O
+    LABEL 4, 0, L_A
+    LABEL 4, 1, L_R
+    LABEL 4, 2, L_M
+    LABEL 4, 3, L_O
+    LABEL 4, 4, L_R
+    LABEL 4, 12, L_F
+    LABEL 4, 13, L_P
+    LABEL 4, 14, L_S
     dw $FFFF
 
 ; Level done: let the last frame finish showing, then put the result in the HUD and stop.
