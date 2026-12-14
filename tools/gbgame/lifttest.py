@@ -99,9 +99,11 @@ tele(3640, -3872, 180); run(10); show('on the ledge')
 check(until(lambda: st(1) == 2), 'lift down again, waiting')
 seen = []
 pb.button_press('up')
-for _ in range(10):
-    for _ in range(3): m[0xB0D9] = 3; pb.tick()
+for _ in range(20):                         # until in 58, at most 60 frames: how many frames the
+    for _ in range(3): m[0xB0D9] = 3; pb.tick()   # walk takes depends on the frames' timing
     seen.append(sec())
+    if seen[-1] == 58:
+        break
 pb.button_release('up')
 show('walked west off the ledge'); print('sectors', seen)
 check(70 in seen and seen[-1] == 58, 'stepped down onto the lift and off it into 58')
