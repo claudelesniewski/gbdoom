@@ -1,7 +1,7 @@
 """The game ROM's Relist (gb/game/relist.asm) against the model's mover_cells: random movers,
 and dropped items (DropRelist, nodes $E0 + d + 10 k), at random places, each relisted several times, so that unlinking is tested too. Checks the
 cells each node is linked in (wXCell) and that every chain holds exactly the nodes linked
-into it, then prints Relist's M-cycles.
+into it, then prints Relist's M-cycles. Half the places are in or near a cell's relist box (relbox.bin, next to COL.BIN), where CallRelist skips the scan.
 usage: relistcheck.py ROM SYM COL.BIN CELLS N"""
 import os
 import random
@@ -15,6 +15,7 @@ from gbrender import World, mover_cells  # noqa: E402
 
 FIRSTDROP, COLBANK = 115, 50
 WTHINGS, WMOVHEAD, WMOVNEXT, WXCELL, WMOVERS = 0xD000, 0xD800, 0xD900, 0xDA80, 0xB1C7
+WRLIN = 0xDC80                            # (bank 4) CallRelist: inside the relist box
 
 
 def main():
@@ -30,9 +31,18 @@ def main():
     ys = [y for y in W.vy]
     want = {}                                    # node -> cell
     bad, cyc, counts = 0, [], []
+    rel = open(os.path.join(os.path.dirname(sys.argv[3]), "relbox.bin"), "rb").read()
+    boxes = [[int.from_bytes(rel[512 * k + c:512 * k + 257 + c:256], "little", signed=True)
+              for k in range(4)] for c in range(len(W.cells))]
+    boxes = [(c, b) for c, b in enumerate(boxes) if b[0] <= b[2]]
+    inbox = 0
     for _ in range(n):
         while True:
-            x, y = rng.randint(min(xs), max(xs)), rng.randint(min(ys), max(ys))
+            if rng.random() < 0.5:               # in and around a cell's relist box (CallRelist)
+                bc, (x0, y0, x1, y1) = rng.choice(boxes)
+                x, y = rng.randint(x0 - 3, x1 + 3), rng.randint(y0 - 3, y1 + 3)
+            else:
+                x, y = rng.randint(min(xs), max(xs)), rng.randint(min(ys), max(ys))
             c = W.locate(x, y)
             if c >= 0:
                 break
@@ -53,6 +63,7 @@ def main():
             cpu.a = m
             cyc.append(cpu.call("CallRelist"))
         cpu.wram_bank = 4
+        inbox += not drop and cpu.rd(WRLIN) != 0
         exp = mover_cells(col, c, x, y)
         counts.append(len(exp))
         for k in range(3):
@@ -77,7 +88,8 @@ def main():
                       f"{'' if chains == exp_chains else ', chains differ'}")
     print(f"{n} relists, {bad} differ; other cells: "
           + ", ".join(f"{k}: {counts.count(k)}" for k in range(4)))
-    print(f"Relist M-cycles: mean {statistics.mean(cyc):.0f} max {max(cyc)}")
+    print(f"Relist M-cycles: mean {statistics.mean(cyc):.0f} max {max(cyc)}; "
+          f"{inbox} movers inside their relist box")
 
 
 if __name__ == "__main__":

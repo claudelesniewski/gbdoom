@@ -43,6 +43,11 @@ the doors and movers do: at least NEAR (by T) inside every plain portal, and RAD
 inside every other line, a wall or a line that can shut, so no line blocks, none is crossed and
 NudgeView would not move the point. TryAt tests it first and skips TryMove for a point inside.
 A cell with no room for one gets an empty box (x0 = $7FFF, x1 = $8000).
+Relist boxes (relbox.bin, the same layout): per cell, a box whose points reach no other cell
+for Relist (gbrender.mover_cells is empty): on the cell's side of every portal by MOVR (an
+axis-aligned one, whose test is its box grown by MOVR) or by the record's own MOVR |b - a| term
+(a sloped one), and inside its walls. CallRelist tests it and has Relist only unlink a mover
+inside.
 usage: mkmap.py TABLES CELLS OUTDIR
 """
 import math
@@ -50,7 +55,7 @@ import os
 import struct
 import sys
 
-from gbrender import LOG_CEIL_Z, LOG_FLOOR_Z, Tables, World
+from gbrender import LOG_CEIL_Z, LOG_FLOOR_Z, MOVR, Tables, World, mover_cells
 
 VX, SECT, CELLS, PIECES = 0x4000, 0x4C00, 0x4F00, 0x5300
 
@@ -383,14 +388,33 @@ def clear_box(lines, N=64):
     return best[1] if best else None
 
 
-def build_boxes(col, ncells):
+def relist_lines(col, c):
+    """Cell c's records as (ax, ay, dx, dy, T) for Relist: a point with cross + T <= 0 for all
+    is MOVR clear of every portal line's test (mover_cells), and inside the walls."""
+    n, _, ptr = struct.unpack_from("<BBH", col, 4 * c)
+    out = []
+    for i in range(n):
+        ax, ay, dx, dy, T, nbr, f = struct.unpack_from("<hhhhHBB", col, ptr - 0x4000 + 12 * i)
+        if nbr == 0xFF:
+            T = 0
+        elif f & 0x18:
+            assert dx == 0 or dy == 0
+            T = MOVR * (abs(dx) + abs(dy))
+        else:
+            T = 8 * T if f & 1 else T + (T >> 1)
+        out.append((ax, ay, dx, dy, T))
+    return out
+
+
+def build_boxes(col, ncells, lines=None):
+    lines = lines or clear_lines
     out = bytearray(8 * 256)
     for c in range(256):
-        b = clear_box(clear_lines(col, c)) if c < ncells else None
+        b = clear_box(lines(col, c)) if c < ncells else None
         if b is None:
             b = (0x7FFF, 0x7FFF, -0x8000, -0x8000)
         else:
-            assert box_ok(clear_lines(col, c), *b)
+            assert box_ok(lines(col, c), *b)
         for k, v in enumerate(b):
             out[512 * k + c], out[512 * k + 256 + c] = v & 0xFF, (v >> 8) & 0xFF
     return bytes(out)
@@ -406,6 +430,14 @@ if __name__ == "__main__":
     col, dyn = build_col(W, doors)
     open(os.path.join(sys.argv[3], "col.bin"), "wb").write(col)
     open(os.path.join(sys.argv[3], "boxes.bin"), "wb").write(build_boxes(col, len(W.cells)))
+    rel = build_boxes(col, len(W.cells), relist_lines)
+    for c in range(len(W.cells)):                  # (belt and braces: the corners and centre)
+        x0, y0, x1, y1 = (int.from_bytes(rel[512 * k + c:512 * k + 257 + c:256], "little", signed=True)
+                          for k in range(4))
+        if x0 <= x1:
+            for x, y in ((x0, y0), (x1, y0), (x0, y1), (x1, y1), ((x0 + x1) // 2, (y0 + y1) // 2)):
+                assert not mover_cells(col, c, x, y), (c, x, y)
+    open(os.path.join(sys.argv[3], "relbox.bin"), "wb").write(rel)
     with open(os.path.join(sys.argv[3], "map.inc"), "w") as f:
         f.write(f"DEF NVERTS EQU {len(W.vx)}\nDEF NCELLS EQU {len(W.cells)}\nDEF NSECTORS EQU {len(W.sectors)}\n")
         f.write(f"DEF NDOORS EQU {len(doors)}\n")
