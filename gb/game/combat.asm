@@ -21,6 +21,7 @@ DEF TS_DYING  EQU 2
 DEF TS_DEAD   EQU 3
 DEF TS_FLY    EQU 4             ; a fireball in flight (bit 2: Think hands it to Fly)
 DEF TS_BOOM   EQU 5             ; ... bursting
+DEF TS_BARREL EQU 6             ; a barrel exploding (combatfar.asm, Barrel)
 DEF PAINT     EQU 5             ; DOOM's 6 tics of pain
 DEF DYINGT    EQU 18            ; and 20 tics of falling, shown as the hit frame
 DEF FIRET     EQU 8             ; ticks of the firing flash (DOOM: 8 tics)
@@ -490,6 +491,11 @@ Wake:
     or T_HP
     ld l, a
     ld a, [hl]
+    and a
+    ret z
+    inc l
+    inc l
+    ld a, [hl]                  ; T_PAIN 0: a barrel, which does not wake
     and a
     ret z
     ld a, l

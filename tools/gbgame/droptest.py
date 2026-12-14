@@ -116,7 +116,7 @@ def kill(i, dist=96):
     return x + dx, y + dy, ang
 
 
-zombies = [i for i in range(FIRSTDROP) if rec(i)[10] == 20]
+zombies = [i for i in range(FIRSTDROP) if rec(i)[10] == 20 and rec(i)[12]]   # (barrels: pain 0)
 sgts = [i for i in range(FIRSTDROP) if rec(i)[10] == 30]
 check(len(zombies) == 9 and len(sgts) == 16 and NTHINGS == 128 and NDROP == 10,
       f"9 zombiemen, 16 shotgun guys, {NDROP} slots for drops")
