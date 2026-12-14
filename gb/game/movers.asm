@@ -498,7 +498,7 @@ MoverStep:
     ld [wThChg], a              ; moving: render again
     ld a, b
     cp 2
-    jp z, .wait
+    jp z, MoverWait
     ld a, [wDoorDt]
     add a
     add a                       ; MOVESPEED * ticks: at most 124
@@ -582,8 +582,97 @@ MoverStep:
     ld a, d
     xor $80
     ld [hl], a
+    ; fall through
+
+; The things in the cells of mover wMvK's sector take its floor (CellMov), so that the imps
+; in the closet go down with it. A thing that walks into such a cell later gets the floor
+; from ThingFloor.
+FollowFloor:
+    ld a, [wMvK]
+    call FloorPtr
+    ld c, [hl]
+    inc hl
+    ld b, [hl]                  ; BC = the floor
+    ld a, [wMvK]
+    inc a
+    ld e, a
+    ldh a, [rSVBK]
+    push af
+    ld a, THBANK
+    ldh [rSVBK], a
+    ld hl, wThings + T_CELL
+    ld d, NTHINGS
+.t: push hl
+    ld a, [hl]
+    add LOW(CellMov)
+    ld l, a
+    adc HIGH(CellMov)
+    sub l
+    ld h, a
+    ld a, [hl]
+    pop hl
+    cp e
+    jr nz, .n
+    ld a, l
+    sub T_CELL - 4
+    ld l, a
+    ld [hl], c                  ; 4: the floor
+    inc l
+    ld [hl], b
+    add T_CELL - 4 - 1 + 1
+    ld l, a
+.n: ld a, l
+    add 16
+    ld l, a
+    jr nc, .c
+    inc h
+.c: dec d
+    jr nz, .t
+    pop af
+    ldh [rSVBK], a
     ret
-.wait:
+
+; The thing at wTB (THBANK and ASSETBANK mapped) takes its cell's floor and light: from
+; CellInfo, or the moving floor's height in a cell of a moving floor (from Walk).
+ThingFloor:
+    FLD T_CELL
+    ld l, [hl]
+    ld h, 0
+    push hl
+    add hl, hl
+    add hl, hl
+    ld de, CellInfo
+    add hl, de
+    ld a, [hl+]
+    ld c, a
+    ld a, [hl+]
+    ld b, a
+    ld d, [hl]                  ; light row
+    pop hl
+    ld a, l
+    add LOW(CellMov)
+    ld l, a
+    adc HIGH(CellMov)
+    sub l
+    ld h, a
+    ld a, [hl]
+    and a
+    jr z, .rom
+    dec a
+    call FloorPtr
+    ld c, [hl]
+    inc hl
+    ld b, [hl]
+.rom:
+    FLD 4
+    ld [hl], c
+    inc l
+    ld [hl], b
+    inc l
+    inc l                       ; (6: the sprite)
+    ld [hl], d                  ; 7: light row
+    ret
+MoverWait:                      ; (MoverStep) at the bottom: count down, then rise
     ld a, [wMvK]
     add LOW(wMvTm)
     ld l, a

@@ -625,17 +625,21 @@ class Things:
             p = u16(0x4000 + 2 * c)
             if p:
                 self.lists[c] = list(rom[p - 0x4000 + 1:p - 0x4000 + 1 + rom[p - 0x4000]])
+        p2 = os.path.join(os.path.dirname(path), "things2.bin")   # the second sprite bank's data
+        d2 = open(p2, "rb").read() if os.path.exists(p2) else b""
+        rom2 = rom[:0xE00] + d2 + rom[0xE00 + len(d2):]           # (from $4E00; see mkthings.py)
         self.sprites = []
-        for s in range(32):
+        for s in range(64):
             a = 0x4C00 + 8 * s - 0x4000
             tw, th, lo = rom[a], rom[a + 1], rom[a + 2]
             if not tw:
                 break
             to, ctab = s16(u16(0x4C00 + 8 * s + 3)), u16(0x4C00 + 8 * s + 5)
+            b = rom2 if rom[a + 7] & 8 else rom
             cols = []
             for k in range(tw):
-                p = u16(ctab + 2 * k) - 0x4000
-                cols.append([tuple(rom[p + 1 + 3 * i:p + 4 + 3 * i]) for i in range(rom[p])])
+                p = (b[ctab - 0x4000 + 2 * k] | b[ctab - 0x4000 + 2 * k + 1] << 8) - 0x4000
+                cols.append([tuple(b[p + 1 + 3 * i:p + 4 + 3 * i]) for i in range(b[p])])
             self.sprites.append((tw, th, lo, to, cols, rom[a + 7]))
 
     gone = frozenset()                   # things picked up: never drawn
