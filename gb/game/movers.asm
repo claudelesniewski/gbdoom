@@ -439,8 +439,11 @@ Fire:
     ld a, SFX_DOOR
     jp Sfx
 
-; Every mover advances by wDoorDt ticks; then the dynamic lines.
+; Every mover advances by wDoorDt ticks; then the dynamic lines, unless every mover was
+; still before and after (only a moving one changes its floor: MoverStep).
 Movers:
+    call .any
+    push af
     xor a
 .m: ld [wMvK], a
     call MoverStep
@@ -448,7 +451,20 @@ Movers:
     inc a
     cp NMOVERS
     jr nz, .m
-    ; fall through
+    pop bc
+    call .any
+    or b
+    ret z
+    jr DynPass
+.any:                           ; A = the OR of the movers' states. Keeps B.
+    ld hl, wMvSt
+    ld c, NMOVERS
+    xor a
+.o: or [hl]
+    inc hl
+    dec c
+    jr nz, .o
+    ret
 
 ; Every dynamic line's pass byte: 1 if its mover's floor is in its range.
 DynPass:
