@@ -136,6 +136,12 @@ DEF wWEnd     EQU $B0C8         ; end of the objects written to the shadow last 
 DEF wWSv      EQU $B0C9         ; SVBK while the shadow is written
 DEF wWDty     EQU $B0CA         ; 1: write the shadow
 DEF wWDma     EQU $B0CB         ; 1: the shadow changed since the last OAM DMA
+DEF wShot     EQU $B0CC         ; 1: the pistol fired, the shot is not yet resolved (combat.asm)
+DEF wActN     EQU $B0CD         ; monsters in pain or dying
+DEF wThChg    EQU $B0CE         ; nonzero: a thing's sprite changed, render even at rest
+DEF wHitC     EQU $B0CF         ; Hitscan: first of the 4 crosshair columns
+DEF wHitId    EQU $B0D0         ; ... the thing being tested
+DEF wRnd      EQU $B0D1         ; Rand's state
 DEF wStill    EQU $B080         ; 1 at rest: the fog steps out each frame (RestCheck)
 DEF wSame     EQU $B081         ; 1 if this frame's render pose is the last one rendered
 DEF wFogMv    EQU $B082         ; the governor's fog level when the player came to rest
@@ -294,6 +300,11 @@ Start:
     call InitDoors
     call ThingsInit
     xor a
+    ld [wShot], a
+    ld [wActN], a
+    ld [wThChg], a
+    ld [wRnd], a
+    xor a
     ld [wTimeT], a
     ld [wTimeS], a
     ld [wTimeS + 1], a
@@ -396,6 +407,7 @@ MainLoop:
     call UpdatePlayer
     call Pickups
     call UpdateDoors
+    call Combat
     call LevelClock
     jp c, Complete
     call RestCheck              ; nothing changed and nothing left to refine: do not render
@@ -750,7 +762,10 @@ RestCheck:
     jr .render
 .go:
     call .moving
-.doors:                         ; nothing to refine: render only if a door changed
+.doors:                         ; nothing to refine: render only if a door or thing changed
+    ld a, [wThChg]
+    and a
+    jr nz, .render
     ld hl, wDoorSt
     ld de, wLastDoor
     ld b, NDOORS
@@ -771,6 +786,8 @@ RestCheck:
     ld [wSame], a
     call .moving
 .render:                        ; remember what is rendered
+    xor a
+    ld [wThChg], a
     ld hl, wLastPose
     ld c, LOW(hPX)
     ld b, 6
@@ -2930,6 +2947,7 @@ DoubleSpeed:
     ret
 
 INCLUDE "weapon.asm"
+INCLUDE "combat.asm"
 
 MACRO RGB
     dw (\1 >> 3) | ((\2 >> 3) << 5) | ((\3 >> 3) << 10)

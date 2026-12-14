@@ -123,6 +123,7 @@ WeaponStep:
     jr nz, .draw
     ld a, 12
     ld [wWFl], a
+    ld [wShot], a               ; (nonzero) the bullet: Hitscan in the main loop
     jr .draw
 .bob:
     ld a, [wVbl]                ; every other VBlank: under a pixel a step either way
