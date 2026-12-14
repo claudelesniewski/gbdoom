@@ -951,13 +951,20 @@ Closing the gap to the §5.2 targets now depends on the heavy-tail work: fog, dy
 **Open, in priority order** (re-prioritised 11 Dec 2026):
 
 1. ~~**Fog budget before rendering.**~~ Done (§5.3, *The fog budget table*): frames of 8+ VBlanks on the tour fall from 6.2 % to 3.1 %, and fog changes from 1.57 to 1.29 a second. What is left is mostly views where even the closest fog does not help.
-2. **Near/far split.** Re-render only the near cells every frame. Reuse the far part from an older full render: reproject its per-column span lists, which carry depth, so each column gets its own correct parallax.
-   Refresh the far part every few frames, so its traversal cost is spread out, and fill uncovered gaps from neighbouring spans. Prototype in the model first: how much is near, and how bad the reprojection error is. First number: in views over 200 k cycles, the part within 384 units is a median 58 % of the cost (`fogcost.csv`), so the split gains at most about 1.7× there, before the reprojection cost.
-3. **Smaller setup and traversal cuts.** Cache log|h| of the front sector's floor and ceiling per cell visit (about 80 cycles a range). A faster `GetVertex`/`VertexAngle`. Raster skipping of unchanged strips.
-4. **Timewarp for walking (experiment).**
-   * Vertical zoom about the horizon, at whole-pixel precision: change `SCY` at the few scanlines where the source row steps (LYC interrupts).
-   * Horizontal zoom by rewriting the BG map so that tile columns repeat or drop out, 8 px at a time.
-   * Flat shading should hide repeated tiles inside walls. The artefacts are at wall edges and at the pop when the true frame arrives.
+2. ~~**Near/far split.**~~ Measured and set aside. The idea: re-render only the near cells every frame, and reuse the far part from an older full render by reprojecting its per-column span lists.
+   * **How much is near.** From `fogcost.csv`, the part within 384 units costs a median 58 % (40–95 %) of views over 200 k cycles. So the split can gain at most the fog's own 1.7× there, before the reprojection cost.
+   * **Where the slow frames are.** In the views still over budget at 384 units (479 of the 11 363 samples measured at every level), almost all the cost is near. A profile of 32 of them at fog 384 (mean 253 k cycles): range setup 39 % (`DoPiece`, `MakeEdge`, `Exp24`, `LogSin`, `ColLogSin`, `EdgePtr`), column drawing 31 % (`DrawWall*`, `DrawPortal*`), vertices 8 %, things 7 %.
+   * **Conclusion.** The split would buy the fog's speed with reprojected far rooms instead of a backdrop: a quality gain, not a speed gain. The span lists carry no depth, so it would need a depth per column, a second set of buffers, and gap filling, and it does nothing for the slow frames left. Dynamic resolution (5) and cheaper range setup (3) address those.
+3. **Smaller setup and traversal cuts.** Measured; little is left. Per range, setup costs about 1.9 k cycles, and the ranges in near-bound views are narrow (6.6 columns on average), so setup outweighs drawing. But the setup is spread thin: `Exp24` 9 %, `DoPiece.shaded` 8 %, `MakeEdge` 25 % over many labels, `ColLogSin` 6 %, `LogSin` 9 %, `EdgePtr` 4 %.
+   * Caching log|h| of the front floor and ceiling per cell visit saves about 90 cycles per range, about 1 % of a frame (2 ranges per visit).
+   * Reusing a range's setup for the next collinear piece on the same line would cover only 7.5 % of ranges (94 of 1 247 in near-bound views, 152 of 2 185 in random ones).
+   * The rasteriser (30 k cycles a frame, 17 % of a median frame) already writes runs with `PUSH`.
+   * `GetVertex` and `VertexAngle` cost about 200 cycles per vertex, all table lookups.
+   * The one clear spike is `DrawThings` with a sprite close up: 140 of 7 952 poses spend over 60 k cycles on things, up to 164 k. Writing two 2-pixel columns at once where a magnified sprite gives them the same texel column would about halve that. Those poses are at about 6 fps, above the survey's p1, so this is low priority.
+4. **Timewarp for walking (experiment).** Deferred.
+   * Vertical zoom about the horizon would change `SCY` at the scanlines where the source row steps (LYC interrupts). But the rasteriser runs with interrupts off while `SP` writes a strip, about 1.5 k cycles, which is 6–7 scanlines in double speed. So the `SCY` writes would land up to 7 lines late, and moving the zoom would make them jitter. The rasteriser would have to give way between strips first.
+   * Horizontal zoom by rewriting the BG map, so that tile columns repeat or drop out, moves in 8-pixel steps. At the zoom of one VBlank of walking (a few %), that would be a visible jump of one tile column.
+   * One zoom is right for only one depth, so the pop when the true frame arrives stays, only smaller.
 5. **Dynamic resolution** (40 columns in heavy views, about 15 % on a median view by the cost model), interlaced columns, distance LOD.
 6. **Game:** monsters that wake, walk and shoot; a weapon on OAM sprites with bob; the lift; sound; CGB hues; procedural wall textures; a cycle-count regression check in CI.
 7. **Prune or merge cells.** Cells are cut from sector outlines (§5.7). What is left is real geometry, so pruning would have to drop cells that are actually seen. Low priority.
