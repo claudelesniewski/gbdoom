@@ -1,6 +1,6 @@
 /* Headless DOOM frame grabber for tools/doomref (build.sh compiles it against doomgeneric).
    Renders the 3D view (no status bar, weapon or messages) at each listed pose and writes PPMs.
-   usage: doomshot -iwad W -warp 1 1 -skill 3 -nosound -nomusic -poses FILE
+   usage: doomshot -iwad W -warp 1 1 -skill 4 -nosound -nomusic -poses FILE
           (FILE lines: x y angle_deg out.ppm) */
 #include <stdio.h>
 #include <stdlib.h>
