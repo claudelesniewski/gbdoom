@@ -240,6 +240,13 @@ A one-column range costs 1,205 cycles instead of 2,012, and `RenderView` falls b
 | 21. Wall lines (feature) | 4.7 | 5.6 | 6.3 | 8.1 | 12.1 | 61% | 39% |
 | 22. Colour (feature) | 4.5 | 5.4 | 6.0 | 7.7 | 11.5 | 58% | 34% |
 
+**23. Floor and ceiling grids (feature)** (`grid.asm`, `column.asm` `GridGate` calls, `raster.asm` runs in `MarkLines`). A line every 64 units on every floor and non-sky ceiling, liquids plain; B + Start toggles it in the game (research doc §5.10). A feature, and an expensive one: `cyclecheck` +75 % (`RenderView` +91 %, raster +37 %), 40 columns +55 %; the survey's median falls from 11.5 to 6.4 fps. Baselines re-saved. Also two game fixes that slower frames exposed (trigger boxes, pickups along the move), which change no surveyed cost.
+
+| Round | p1 | p5 | p10 | p25 | median | ≥ 10 fps | ≥ 15 fps |
+|---|---|---|---|---|---|---|---|
+| 22. Colour (feature) | 4.5 | 5.4 | 6.0 | 7.7 | 11.5 | 58% | 34% |
+| 23. Floor and ceiling grids (feature) | 3.0 | 3.4 | 3.9 | 4.8 | 6.4 | 20% | 6% |
+
 Where `RenderView` stands after rounds 11-18 (100 survey poses): `DoPiece` 23 %, `MakeEdge` 10 %, `ProjectThing` 6.6 %, `DrawWall` 6 %, `VertexAngleD` 6 %, `DrawWallS` 5 %; the rest is under 4 % each. The cuts left are a few cycles each; the next real gain needs a change of method (for example fewer pieces per frame, or cheaper column loops).
 
 **Not in the CDF** (they change no surveyed cost):
