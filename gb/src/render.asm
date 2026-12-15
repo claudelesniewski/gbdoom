@@ -154,6 +154,8 @@ RenderView::
     ld [rROMB0], a
     call ClearColumns
     call ThingsBegin
+    call GridBegin              ; (same bank)
+    call nz, GridLogs
     ld a, $FF
     ldh [hPVb + 1], a           ; no vertex remembered (indices are < $FF00)
     ld a, 2
@@ -330,6 +332,9 @@ RenderCell:
     ld a, h
     ldh [hPPtr + 1], a
     call LoadSector
+    ld a, GRIDBANK              ; (DoPiece maps MAPBANK again)
+    ld [rROMB0], a
+    call GridCtx
 .piece:
     ldh a, [hPCnt]
     and a
@@ -2074,7 +2079,7 @@ FogWall:
     pop de
     ld a, 1
     call MakeEdge               ; floor
-    jp DrawWallS
+    jp GridFogWall              ; DrawWallS, without the grid
 
 PortalTF:                       ; (in TEXCODE; entry 0 is never used)
     dw PortalTUF, PortalTUF, PortalTLF, PortalTULF

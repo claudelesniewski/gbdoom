@@ -1,7 +1,8 @@
 ; GB DOOM: walk around E1M1, rendered live on a Game Boy Color.
 ;
 ; Controls: Up/Down move, Left/Right turn, A + Left/Right strafe, hold B to run,
-; Select switches weapons, A + Select toggles timewarp, Start the fog, B + Select the music.
+; Select switches weapons, A + Select toggles timewarp, Start the fog, B + Select the music,
+; B + Start the floor and ceiling grids.
 ;
 ; Each frame: read the pad, move the player (with collision against the map's convex cells),
 ; RenderView (cell/portal traversal into per-column span lists), RasterFrame (span lists ->
@@ -74,6 +75,7 @@ DEF L_R EQU 255
 ; game variables, in cartridge RAM
 DEF wPosX   EQU $B000           ; 16.8 position (fraction, low, high)
 DEF wPosY   EQU $B003
+DEF wPickX  EQU $B0A7           ; Pickups' point: x, then y at +2 (movers.asm's wTrMid, free outside Triggers)
 DEF wNPX    EQU $B006           ; candidate position
 DEF wNPY    EQU $B009
 DEF wNX     EQU $B00C           ; TryMove input: integer candidate position
@@ -387,6 +389,7 @@ Start:
     ld [wRBuf], a
     xor a
     ld [wFogLv], a
+    ld [wGOff], a               ; floor and ceiling grids on
     ldh [hHalf], a
     dec a
     ldh [hFog], a               ; fog off
@@ -457,7 +460,7 @@ MainLoop:
     call UpdatePlayer
     ld a, SPR2BANK
     ld [rROMB0], a
-    call Pickups
+    call PickMove
     call UpdateDoors
     call Combat
     call LevelClock
@@ -1086,9 +1089,18 @@ VBlankISR:
 .nosel:
     bit 3, c                    ; Start (newly pressed) toggles the fog governor
     jr z, .nostart
+    bit 1, b                    ; (with B: the floor and ceiling grids, and a new frame)
+    jr nz, .grid
     ld a, [wFogOn]
     xor 1
     ld [wFogOn], a
+    jr .nostart
+.grid:
+    ld a, [wGOff]
+    xor 1
+    ld [wGOff], a
+    ld a, 1
+    ld [wThChg], a
 .nostart:
     ld a, b
     ld [wPadPrev], a
@@ -2156,6 +2168,7 @@ INCLUDE "vertex.asm"
 INCLUDE "column.asm"
 INCLUDE "raster.asm"
 INCLUDE "render.asm"
+INCLUDE "grid.asm"
 
 SECTION "bcd", ROM0[$3F00]
 BcdTab:                         ; n mod 100 in packed BCD, for Num3 (n < 100 is all it reads)

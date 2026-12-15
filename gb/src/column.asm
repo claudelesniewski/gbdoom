@@ -176,6 +176,9 @@ MACRO WALL_LOOP
     jr c, .yf_lo_ok\@
     ld b, a
 .yf_lo_ok\@:
+    ld a, [wGOn]                ; floor and ceiling grid lines (grid.asm)
+    and a
+    call nz, GridGate
     ld a, b
     ldh [hYF], a
     ; wall span [yc, yf] (B = yf)
@@ -289,6 +292,9 @@ MACRO PORTAL_LOOP
     jr c, .d\@
     ld b, a
 .d\@:
+    ld a, [wGOn]
+    and a
+    call nz, GridGate
     ld a, b
     ldh [hYF], a
     ; floor [yf+1, b]

@@ -259,6 +259,7 @@ def build_tex(W):
 
 
 RADIUS, STEP, HEIGHT, NEAR = 16, 24, 56, 3
+TRIGHALF = 52                   # half the longest move in one frame (game.asm: MAXTICKS x WALK x sqrt 2 / 2)
 
 
 STEPS = ((1, 0), (-1, 0), (0, 1), (0, -1))     # NudgeView's unit steps, by push code
@@ -475,6 +476,9 @@ if __name__ == "__main__":
             for c in (hues.HURT if hurt and k != 1 else hues.PALETTES[k]):
                 pal += hues.rgb555(c).to_bytes(2, "little")
     open(os.path.join(sys.argv[3], "palettes.bin"), "wb").write(pal)
+    # floor and ceiling grids (gb/src/grid.asm): per sector, World.gridoff (bit 0: no ceiling
+    # grid, the sky; bit 1: no floor grid, a liquid)
+    open(os.path.join(sys.argv[3], "gridoff.bin"), "wb").write(bytes(W.gridoff).ljust(256, b"\0"))
     tst, tsl = build_tex(W)
     open(os.path.join(sys.argv[3], "texlists.bin"), "wb").write(tst)
     open(os.path.join(sys.argv[3], "texslots.bin"), "wb").write(tsl)
@@ -509,11 +513,16 @@ if __name__ == "__main__":
         f.write("ENDM\n")
         f.write(f"DEF NTRIG EQU {len(W.triggers)}\n")
         f.write("MACRO TRIGTAB                  ; per trigger: ax ay dx dy, mover, repeat, 0, 0 (flags for\n"
-                "                               ; Cross), bounding box + RADIUS: x0 x1 y0 y1 (^ $8000)\n")
+                "                               ; Cross), bounding box + RADIUS (+ TRIGHALF across): x0 x1 y0 y1 (^ $8000)\n")
         for line, (ax, ay), (bx, by), k, rep in W.triggers:
+            # Across the line, the box reaches TRIGHALF further: the halfway point of a frame's
+            # move over it lies up to half that move from it (8 ticks of 9 units, diagonally).
+            ln = math.hypot(bx - ax, by - ay)
+            sx = RADIUS + round(TRIGHALF * abs(by - ay) / ln)
+            sy = RADIUS + round(TRIGHALF * abs(bx - ax) / ln)
             f.write(f"    dw {ax}, {ay}, {bx - ax}, {by - ay}   ; line {line}\n    db {k}, {int(rep)}, 0, 0\n"
-                    f"    dw {min(ax, bx) - RADIUS} ^ $8000, {max(ax, bx) + RADIUS} ^ $8000, "
-                    f"{min(ay, by) - RADIUS} ^ $8000, {max(ay, by) + RADIUS} ^ $8000\n")
+                    f"    dw {min(ax, bx) - sx} ^ $8000, {max(ax, bx) + sx} ^ $8000, "
+                    f"{min(ay, by) - sy} ^ $8000, {max(ay, by) + sy} ^ $8000\n")
         f.write("ENDM\n")
         ls = light_slots(W)
         f.write(f"DEF NLIGHTS EQU {len(ls)}\n")

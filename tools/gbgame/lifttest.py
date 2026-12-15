@@ -70,7 +70,15 @@ run(200); show('later'); check(floor(0) == -40 and st(0) == 0, 'closet at -40')
 tele(3420, -3400, 270); run(30)
 run(16, 'up'); show('walked into the closet'); check(sec() == 19, 'in the closet'); shot()
 px, py = pos()                  # aim at a point in 58 (a fixed heading can catch the wall)
-setang(math.degrees(math.atan2(-3617 - py, 3373 - px)) % 360); run(60, 'up'); show('on into 18'); check(sec() == 18, 'in 18')
+setang(math.degrees(math.atan2(-3617 - py, 3373 - px)) % 360)
+pb.button_press('up')
+for _ in range(20):                         # until in 18, at most 60 frames (past it lies 31)
+    for _ in range(3): m[0xB0D9] = 3; pb.tick()
+    if sec() == 18:
+        break
+pb.button_release('up')
+for _ in range(4): m[0xB0D9] = 3; pb.tick()
+show('on into 18'); check(sec() == 18, 'in 18')
 # 4. The lift 29, up: blocked from 18
 tele(3480, -3872, 0); run(30); show('18 west of the lift'); shot()
 run(60, 'up'); show('walk east'); check(sec() == 18, 'lift blocked while up')

@@ -134,6 +134,14 @@ def main(out):
         f.write(bytes(((v + 127) >> 8) & 0xFF for v in t["tan88"]))
     with open(os.path.join(out, "scol2.bin"), "wb") as f:    # ... in 40-column mode: the first even column
         f.write(bytes(((((v + 127) >> 8) & 0xFF) + 1) & 0xFE for v in t["tan88"]))
+    # floor and ceiling grids (gb/src/grid.asm): row offsets 2^(i / 64) for i < 512, capped at 48
+    # (a window is at most 48 rows from the horizon, so any larger offset acts the same), and
+    # log2(d) * 64 = the log table >> 5 for d < 1024 (lo bytes, then hi bytes)
+    with open(os.path.join(out, "gexpr.bin"), "wb") as f:
+        f.write(bytes(min(48, int(2 ** (i / 64))) for i in range(512)))
+    lg = [v >> 5 for v in t["log"][:1024]]
+    with open(os.path.join(out, "glog.bin"), "wb") as f:
+        f.write(bytes(v & 0xFF for v in lg) + bytes((v >> 8) & 0xFF for v in lg))
     for name, vals in t.items():
         with open(os.path.join(out, f"{name}_lo.bin"), "wb") as f:
             f.write(bytes(v & 0xFF for v in vals))

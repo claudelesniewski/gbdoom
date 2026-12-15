@@ -34,6 +34,20 @@ LDARK = 2                        # seams are this many shades darker (lighter on
 MAXM = 12                        # line marks per column (Frame.marks)
 TMULPG = 0x60                    # texture.inc: the MUL table's first page
 HUESH = 5                        # a span's shade byte: shade 0..6 | hue << HUESH (hues.py)
+GRID = 64                        # floor and ceiling grid: lines every GRID units in x and y
+LIQUIDS = ("NUKAGE", "FWATER", "LAVA", "BLOOD", "SLIME")   # flats without a floor grid
+GJ = 8                           # ... at most this many lines each way from the viewer
+MAXR = 7                         # grid runs per column (Frame.runs)
+GSH = 5                          # grid logs: log2 * 64 = the 5.11 logs >> GSH
+LOG375_64 = round(math.log2(3.75) * 64)   # LOD: a grid line is drawn while it is at least
+                                 # sqrt(3.75 H) rows from the horizon (H: the plane's height
+                                 # from the eye), where lines 64 units apart are 3 rows apart
+EXPR = [min(255, int(2 ** (i / 64))) for i in range(512)]   # row offsets: 2^(lo / 64)
+
+
+def expr(lo):
+    """The row offset 2^(lo / 64) (EXPR: 0 below lo = 0, 255 from 512 up)."""
+    return 0 if lo < 0 else 255 if lo >= 512 else EXPR[lo]
 
 
 def satadd(B, L):
@@ -205,6 +219,10 @@ class World:
         texstyle.piece_lists: a wall's mid texture, or a portal's upper and lower ones."""
         import hues
         self.shue = [(hues.name_hue(fl), hues.name_hue(ce)) for fl, ce in self.flats]
+        # Floor and ceiling grids (Frame.grid_ctx): per sector, bit 0 no ceiling grid (the sky),
+        # bit 1 no floor grid (a liquid: DOOM's nukage, water, lava, blood and slime are not tiled)
+        self.gridoff = [(2 if fl.startswith(LIQUIDS) else 0) | (1 if F[3] else 0)
+                        for (fl, _), F in zip(self.flats, self.sectors)]
         for _, ps in self.cells:
             for p in ps:
                 if p.tex is not None:
@@ -267,6 +285,8 @@ class Frame:
         self.bot = [[] for _ in range(NCOLS)]    # [row, shade] in append order (upwards)
         self.clip = [[YBIAS, YBIAS + NROWS - 1] for _ in range(NCOLS)]
         self.marks = [[] for _ in range(NCOLS)]  # wall line rows, drawn over the raster
+        self.runs = [[] for _ in range(NCOLS)]   # grid runs (first row, rows), drawn likewise
+        self.gcur = [[0, 0, 0, 0] for _ in range(NCOLS)]  # grid cursors: floor x, y, ceiling x, y
 
     def mark(self, x, r):
         if len(self.marks[x]) < MAXM:
@@ -313,7 +333,11 @@ class Frame:
         c to c - 1 (black to 1). In 40-column mode odd columns repeat the even ones' marks."""
         out = colour_image(self.image(half))
         for x in range(NCOLS):
-            for r in self.marks[x & ~1 if half else x]:
+            xs = x & ~1 if half else x
+            rows = list(self.marks[xs])
+            for r0, n in self.runs[xs]:
+                rows += range(r0, r0 + n)
+            for r in rows:
                 row = out[r - YBIAS]
                 for X in (2 * x, 2 * x + 1):
                     row[X] = (1, 0, 1, 2)[row[X]]
@@ -346,8 +370,9 @@ class Renderer:
         self.T, self.W = tables, world
 
     # ---- column loops (mirror of DrawWall / DrawPortal*)
-    def draw_wall(self, f, x1, x2, top, bot, sc, sw, sf, tl=None):
-        """tl: wall lines (part, dark shade): part = (line fractions, seam columns)."""
+    def draw_wall(self, f, x1, x2, top, bot, sc, sw, sf, tl=None, g=None):
+        """tl: wall lines (part, dark shade): part = (line fractions, seam columns). g: the
+        cell's grid context (grid_ctx), or None."""
         for x in range(x1, x2, self.stride):
             i = x - x1
             t, b = f.clip[x]
@@ -355,6 +380,8 @@ class Renderer:
                 continue
             yc = min(max(edge_row(top, i), t), b + 1)
             yf = max(min(edge_row(bot, i), b), t - 1)
+            if g is not None:
+                self.grid(f, x, g, t, yc - 1, yf + 1, b)
             if yc != t:
                 f.top_emit(x, t, sc)
             if yc <= yf:
@@ -387,9 +414,9 @@ class Renderer:
             if r >= y0:
                 f.mark(x, r)
 
-    def draw_portal(self, f, x1, x2, top, bot, btop, bbot, sc, sw, sf, tl=None, swl=None):
+    def draw_portal(self, f, x1, x2, top, bot, btop, bbot, sc, sw, sf, tl=None, swl=None, g=None):
         """sw, swl: the upper and lower walls' shades; tl: (upper lines, lower lines, their seam
-        shades)."""
+        shades); g as in draw_wall."""
         swl = sw if swl is None else swl
         first = last = None
         for x in range(x1, x2, self.stride):
@@ -399,6 +426,8 @@ class Renderer:
                 continue
             yc = min(max(edge_row(top, i), t), b + 1)
             yf = max(min(edge_row(bot, i), b), t - 1)
+            if g is not None:
+                self.grid(f, x, g, t, yc - 1, yf + 1, b)
             if yc != t:
                 f.top_emit(x, t, sc)
             if yf != b:
@@ -467,6 +496,8 @@ class Renderer:
                           visits=0, merges=0, arc_stops=0, arc_stops_wrapped=0, arc_skipped=0,
                           arc_viol=0, holes=0)
         f = Frame()
+        if self.gridon:
+            self.grid_frame()
         if self.things is not None:
             self.things.begin(self)
         if self.queued:
@@ -631,6 +662,87 @@ class Renderer:
                 out.append(col)
         return out
 
+    gridon = True                    # floor and ceiling grids
+    gstep = 1                        # ... on every gstep-th column
+
+    def grid_frame(self):
+        """Per frame: for each column, log2(80 |D|) * 64 for the x and y components D of its ray
+        (per unit of perpendicular depth: cos and sin of its angle over cos psi), with their
+        signs; for x and y, log2 * 64 of the distances to the next GJ grid lines either side."""
+        T = self.T
+        self.gcol = []
+        for x in range(NCOLS):
+            th = (self.view - T.psi[x]) & 0xFFFF
+            lc, sc_ = T.logcos(th)
+            ls, ss = T.logsin(th)
+            self.gcol.append((((L80 + lc - T.lcpsi[x]) >> GSH, sc_), ((L80 + ls - T.lcpsi[x]) >> GSH, ss)))
+        self.gdist = []
+        for P in (self.px, self.py):
+            up = [T.log[GRID * ((P >> 6) + 1 + j) - P] >> GSH for j in range(GJ)]
+            dn = [T.log[P - GRID * (((P - 1) >> 6) - j)] >> GSH for j in range(GJ)]
+            self.gdist.append((up, dn))
+
+    def grid_ctx(self, F, off):
+        """A cell's grid: for its floor and its ceiling (None: none, or off (World.gridoff: sky, liquid), or H not in 1..1023),
+        (log2 H * 64, the least row offset drawn): H is the plane's height from the eye."""
+        out = []
+        for h in (None if off & 2 else self.eye - F[0], None if off & 1 else F[1] - self.eye):
+            if h is None or not 0 < h < 1024:
+                out.append(None)
+                continue
+            lh = self.T.log[h] >> GSH
+            out.append((lh, expr((LOG375_64 + lh) >> 1)))
+        return out if out[0] or out[1] else None
+
+    def grid(self, f, x, g, c0, c1, f0, f1):
+        """Grid runs of column x in the cell's ceiling rows [c0, c1] and floor rows [f0, f1]
+        (gb/src/grid.asm GridCol). Each family (x = const and y = const lines) keeps a cursor
+        per column and plane into its lines, nearest first, which only moves on: a column's
+        cells are walked front to back, so a later window lies beyond every crossing already
+        passed. A crossing at row r gets the run from r towards the same line's row in the next
+        drawn column (one row at least), clipped to the window."""
+        xn = x + max(self.stride, self.gstep)
+        cur = f.gcur[x]
+        hor = 48 + YBIAS                          # rows from it: floor down, ceiling up
+        for k, (win0, win1, ctx) in enumerate(((f0, f1, g[0]), (c0, c1, g[1]))):
+            if ctx is None or win0 > win1:
+                continue
+            lh, omin = ctx
+            if (win1 - hor if k == 0 else hor - 1 - win0) < omin:
+                continue                          # the window's nearest row is beyond the LOD
+            for fam in (0, 1):
+                lc, sg = self.gcol[x][fam]
+                if not sg:
+                    continue
+                L = self.gdist[fam][0 if sg > 0 else 1]
+                base = lh + lc
+                nb = None
+                if xn < NCOLS:
+                    lc2, sg2 = self.gcol[xn][fam]
+                    if sg2 == sg:
+                        nb = lh + lc2
+                j = cur[2 * k + fam]
+                while j < GJ:
+                    o = expr(base - L[j])
+                    if o < omin:
+                        break                     # too dense from here on
+                    r = hor + o if k == 0 else hor - 1 - o
+                    if (r > win1) if k == 0 else (r < win0):
+                        j += 1                    # nearer than the window: hidden
+                        continue
+                    if (r < win0) if k == 0 else (r > win1):
+                        break                     # beyond it: for a later cell
+                    r2 = r
+                    if nb is not None:
+                        o2 = expr(nb - L[j])
+                        r2 = hor + o2 if k == 0 else hor - 1 - o2
+                    a, n = (r, max(r2 - r, 1)) if r2 >= r else (r2 + 1, r - r2)
+                    a0, a1 = max(a, win0), min(a + n - 1, win1)
+                    if len(f.runs[x]) < MAXR:
+                        f.runs[x].append((a0, a1 - a0 + 1))
+                    j += 1
+                cur[2 * k + fam] = j
+
     def vert(self, v):
         if v not in self.vcache:
             self.stats["verts"] += 1
@@ -652,6 +764,7 @@ class Renderer:
         st["maxdepth"] = max(st["maxdepth"], depth)
         sec_i, pieces = W.cells[c]
         F = W.sectors[sec_i]
+        g = self.grid_ctx(F, W.gridoff[sec_i]) if self.gridon else None
         if self.things is not None:
             self.things.visit(f, c, xl, xr)
         n = len(pieces)
@@ -751,7 +864,7 @@ class Renderer:
                 st["cols_wall"] += c2 - c1
                 lw = self.part_lines(p1, ctx, MAXL)  # (a closed door: its upper part)
                 tl = (lw, sd) if lw is not None else None
-                self.draw_wall(f, c1, c2, top, bot, sc, sw, sf, tl)
+                self.draw_wall(f, c1, c2, top, bot, sc, sw, sf, tl, g)
                 continue
             st["ranges_portal"] += 1
             st["cols_portal"] += c2 - c1
@@ -765,7 +878,7 @@ class Renderer:
             lb = self.part_lines(p2, ctx, MAXL - len(lu[0]) if lu else MAXL) \
                 if bbot is not None and Bs[1] > Bs[0] else None
             tl = (lu, lb, sd, sdl) if lu or lb else None
-            first, last = self.draw_portal(f, c1, c2, top, bot, btop, bbot, sc, sw, sf, tl, swl)
+            first, last = self.draw_portal(f, c1, c2, top, bot, btop, bbot, sc, sw, sf, tl, swl, g)
             if (self.fogged(A, B, p, logc) if self.fogseg else logc > self.fog):
                 if self.backdrop and first is not None:
                     self.fog_wall(f, c1, c2, Bs, p, sec_i)

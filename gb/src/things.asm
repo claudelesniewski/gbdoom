@@ -1431,15 +1431,104 @@ SECTION "pickups", ROMX, BANK[SPR2BANK]   ; after the second bank's runs, where 
                                 ; bank has runs of its own (not the mirrored code)
 ; Pick up the things listed for the player's cell that the player touches (centres
 ; within 31 units on both axes) and that can be picked up. Counts bonuses in wItems.
-; The game passes the player's real position (its render position may be a predicted one).
+; The game passes the point in wPickX (game.asm PickMove: halfway along the frame's move, then
+; the player's real position; its render position may be a predicted one).
 ; In SPR2BANK, whose tables are SPRBANK's: the caller maps it.
-IF DEF(wPosX)
-DEF PICK_X EQU wPosX + 1
-DEF PICK_Y EQU wPosY + 1
+IF DEF(wPickX)
+DEF PICK_X EQU wPickX
+DEF PICK_Y EQU wPickX + 2
 ELSE
 DEF PICK_X EQU hPX
 DEF PICK_Y EQU hPY
 ENDC
+; Pickups at the point halfway along this frame's move (from wTrOld, where Triggers left the
+; player last frame), then at the player's position: a slow frame moves up to MAXTICKS x WALK
+; units, more than an item's reach (31 each way), and could step over it. The halfway point is
+; tried in the cell of the last render (wSimCell) as well as hCell. A move of 128 units
+; or more on an axis (a respawn) skips the halfway point; so does a frame without a move,
+; harmlessly. One pickup a frame (wPicked): the position is tried again next frame.
+; In SPR2BANK, with Pickups: the caller maps it.
+IF DEF(wPickX)
+PickMove::
+    ld a, [wTrOld]
+    ld e, a
+    ld a, [wTrOld + 1]
+    ld d, a
+    ld a, [wPosX + 1]
+    ld l, a
+    ld a, [wPosX + 2]
+    ld h, a
+    call .mid
+    jr nz, .pos
+    ld a, l
+    ld [wPickX], a
+    ld a, h
+    ld [wPickX + 1], a
+    ld a, [wTrOld + 2]
+    ld e, a
+    ld a, [wTrOld + 3]
+    ld d, a
+    ld a, [wPosY + 1]
+    ld l, a
+    ld a, [wPosY + 2]
+    ld h, a
+    call .mid
+    jr nz, .pos
+    ld a, l
+    ld [wPickX + 2], a
+    ld a, h
+    ld [wPickX + 3], a
+    ld a, [wSimCell]            ; in the cell of the last render too, if the move left it
+    ld b, a
+    ldh a, [hCell]
+    cp b
+    jr z, .here
+    push af
+    ld a, b
+    ldh [hCell], a
+    call Pickups
+    pop af
+    ldh [hCell], a
+    ld a, [wPicked]
+    and a
+    ret nz
+.here:
+    call Pickups
+    ld a, [wPicked]
+    and a
+    ret nz
+.pos:
+    ld hl, wPickX
+    ld a, [wPosX + 1]
+    ld [hl+], a
+    ld a, [wPosX + 2]
+    ld [hl+], a
+    ld a, [wPosY + 1]
+    ld [hl+], a
+    ld a, [wPosY + 2]
+    ld [hl], a
+    jp Pickups
+.mid:                           ; HL = new, DE = old -> HL = (new + old) / 2; Z if new - old
+    push hl                     ; is within -128..127
+    ld a, l
+    sub e
+    ld c, a
+    ld a, h
+    sbc d
+    ld b, a
+    ld a, c
+    rlca
+    ld a, b
+    adc 0
+    pop hl
+    push af
+    add hl, de
+    sra h
+    rr l
+    pop af
+    ret
+ENDC
+
 Pickups::
     ldh a, [hCell]
     ld l, a
