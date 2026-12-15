@@ -199,7 +199,7 @@ z = zombies[0]
 tele(*place(z, 100)); run(20)
 for _ in range(10):                      # (wThSlot is rebuilt by each render: a read can land in one)
     sl = m[WTHSLOT + z]
-    x0, x1 = (m[(0xB2 + sl) * 256 + 0xA4], m[(0xB2 + sl) * 256 + 0xA5]) if sl < NVIS else (0, 0)
+    x0, x1 = (m[(0xA1 + sl) * 256 + 0xA4], m[(0xA1 + sl) * 256 + 0xA5]) if sl < NVIS else (0, 0)
     if sl < NVIS:
         break
     run(5)

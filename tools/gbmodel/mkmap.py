@@ -213,6 +213,48 @@ def build(T, W, doors=()):
     return bytes(rom), ptr
 
 
+TLISTS, TSETUP = 0x4000, 0x4C00
+
+
+def build_tex(W):
+    """Wall line and seam lists and per-piece texture slots for TEXBANK (gb/src/texture.asm):
+    the lists from TLISTS (shared where equal), the slots at the pieces' own addresses."""
+    import gbrender
+    body, index = bytearray(), {}
+
+    def put(key, data):
+        if not key[1]:
+            return 0
+        if key not in index:
+            index[key] = TLISTS + len(body)
+            body.extend(data)
+        return index[key]
+
+    slots = bytearray()
+    for c, (sec, ps) in enumerate(W.cells):
+        for p in ps:
+            rec = bytearray(10)
+            for k, part in enumerate(p.tx):
+                if part is None:
+                    continue
+                L, S = part
+                ln = bytearray()
+                for f, t in L:
+                    ln += bytes([gbrender.TMULPG + f, t])
+                sm = bytearray()
+                for d, t in S:
+                    assert d < 0xFF00
+                    sm += bytes([d & 0xFF, d >> 8, t])
+                a1 = put(("l", tuple(L)), ln + b"\0")
+                a2 = put(("s", tuple(S)), sm + b"\xff\xff")
+                rec[4 * k:4 * k + 4] = a1.to_bytes(2, "little") + a2.to_bytes(2, "little")
+            rec[8] = int(any(rec[:8]))
+            slots += rec
+    assert TLISTS + len(body) <= TSETUP, hex(len(body))
+    assert PIECES + len(slots) <= 0x8000
+    return bytes(body), bytes(slots)
+
+
 RADIUS, STEP, HEIGHT, NEAR = 16, 24, 56, 3
 
 
@@ -423,6 +465,9 @@ if __name__ == "__main__":
     rom, end = build(T, W, doors)
     os.makedirs(sys.argv[3], exist_ok=True)
     open(os.path.join(sys.argv[3], "map.bin"), "wb").write(rom)
+    tst, tsl = build_tex(W)
+    open(os.path.join(sys.argv[3], "texlists.bin"), "wb").write(tst)
+    open(os.path.join(sys.argv[3], "texslots.bin"), "wb").write(tsl)
     col, dyn = build_col(W, doors)
     open(os.path.join(sys.argv[3], "col.bin"), "wb").write(col)
     open(os.path.join(sys.argv[3], "boxes.bin"), "wb").write(build_boxes(col, len(W.cells)))

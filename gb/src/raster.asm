@@ -14,7 +14,81 @@
 DEF PATBANK EQU 44
 SECTION "pattab", ROMX[$4000], BANK[PATBANK]
 PatTab:
-    INCBIN "pattab.bin"
+    INCBIN "pattab.bin", 0, $3700   ; pages $40 + 8 s0 + s1, s0 and s1 <= 6
+
+; Wall line marks (texture.inc) over the rastered frame: each darkens the two pixels of its
+; column at its row, colour c to c - 1 (black to 1): plane 0 flips, plane 1 keeps a pixel's
+; bit only where plane 0's was set. In 40-column mode odd columns repeat the even ones' marks.
+SECTION "marklines", ROMX[$7700], BANK[PATBANK]
+
+; Column \1 (0..3) of the strip whose first byte is DE; C = MKOFS + its column.
+MACRO MARKCOL
+IF \1 % 2
+    ldh a, [hHalf]
+    and a
+    jr z, .f\@
+    dec c
+.f\@:
+ENDC
+    ld h, MKN
+    ld l, c
+    ld a, [hl]
+    cp MKR
+    jr z, .none\@
+    ld b, a
+.m\@:
+    dec b
+    ld a, [bc]                  ; 2 (r - YBIAS)
+    add e
+    ld l, a
+    adc d
+    sub l
+    ld h, a
+    ld a, [hl+]
+    or $FF ^ ($C0 >> (2 * \1))
+    and [hl]
+    ld [hl-], a
+    ld a, [hl]
+    xor $C0 >> (2 * \1)
+    ld [hl], a
+    ld a, b
+    cp MKR
+    jr nz, .m\@
+.none\@:
+IF \1 % 2
+    ldh a, [hHalf]
+    and a
+    jr z, .g\@
+    inc c
+.g\@:
+ENDC
+    inc c
+ENDM
+
+MarkLines:
+IF DEF(STRIPS_HRAM)
+    ldh a, [hStripHi]
+    ld d, a
+    ld e, 0
+ELSE
+    ld de, wStrips
+ENDC
+    ld c, MKOFS
+.strip:
+    MARKCOL 0
+    MARKCOL 1
+    MARKCOL 2
+    MARKCOL 3
+    ld a, e
+    add 192
+    ld e, a
+    jr nc, .nc
+    inc d
+.nc:
+    ld a, c
+    cp MKOFS + NCOLS
+    jp nz, .strip
+    ret
 
 SECTION "raster", ROM0
 
@@ -235,4 +309,4 @@ RasterFrameEI::
     ldh a, [hX]
     sub 1
     jr nc, .s
-    ret
+    jp MarkLines

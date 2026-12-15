@@ -65,7 +65,7 @@ HitOne:
     ld l, a
     ld h, HIGH(wOrder)
     ld a, [hl]
-    add HIGH(wThSlot) + 1
+    add HIGH(wTSlot)
     ld d, a                     ; D = the slot's page
     ld e, P_ID
     ld a, [de]

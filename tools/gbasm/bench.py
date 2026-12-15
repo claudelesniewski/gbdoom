@@ -15,7 +15,7 @@ import sys
 from sm83 import SM83, load_sym
 
 YBIAS, NROWS, NCOLS = 64, 96, 80
-LP0, NE, WPTR, WCLIP, WSTRIPS = 0xC1, 13, 0xCE00, 0xC000, 0xD000
+LP0, NE, WPTR, WCLIP, WSTRIPS = 0xB3, 27, 0xCE00, 0xB200, 0xD000
 
 
 def s16(v):

@@ -439,7 +439,7 @@ WakeSeen:
     ld l, a
     ld h, HIGH(wOrder)
     ld a, [hl]
-    add HIGH(wThSlot) + 1
+    add HIGH(wTSlot)
     ld h, a
     ld l, P_ID
     ld a, [hl]

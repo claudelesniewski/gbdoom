@@ -16,7 +16,7 @@ import math
 import os
 import struct
 
-YBIAS, NROWS, NCOLS, NE = 64, 96, 80, 13
+YBIAS, NROWS, NCOLS, NE = 64, 96, 80, 27
 EYE = 41
 L80 = round(math.log2(80) * 2048)
 L40 = round(math.log2(40) * 2048)
@@ -28,6 +28,11 @@ LOGC_MIN = -16384                # line distances below 1/256 unit are clamped
 MAXDEPTH = 28                    # recursion limit (stack space on the GBC)
 MAXVISITS = 200                  # cell walks per frame (queued traversal)
 MAXPEND = 32                     # queued windows (a window that does not fit stays dark)
+MAXL = 8                         # wall lines: at most this many per piece (texstyle.py)
+NSEAM = 8                        # ... and seams per wall part
+LDARK = 2                        # seams are this many shades darker (lighter on walls darker than it)
+MAXM = 12                        # line marks per column (Frame.marks)
+TMULPG = 0x60                    # texture.inc: the MUL table's first page
 
 
 def satadd(B, L):
@@ -120,7 +125,7 @@ class Tables:
 
 
 class Piece:
-    __slots__ = ("va", "vb", "phi", "kind", "nbr", "back", "isseg", "axis", "rev")
+    __slots__ = ("va", "vb", "phi", "kind", "nbr", "back", "isseg", "axis", "rev", "tex", "parts", "length", "tx")
 
 
 class World:
@@ -148,6 +153,8 @@ class World:
                 p.phi = round(math.atan2(by - ay, bx - ax) / (2 * math.pi) * 65536) & 0xFFFF
                 p.kind, p.nbr, front, p.back, p.isseg = int(f[4]), int(f[5]), int(f[6]), int(f[7]), int(f[8])
                 p.axis = 16 if ax == bx else (-16 if ay == by else 0)
+                p.tex, p.parts, p.tx = None, (None, None, None, 0), (None, None)
+                p.length = round(math.hypot(bx - ax, by - ay))
                 ps.append(p)
             self.cells.append((int(sec), ps))
         self.movers, self.triggers, self.lights, self.exit, self.start = [], [], [], None, None
@@ -166,9 +173,27 @@ class World:
                         self.exit = ((v[0], v[1]), (v[2], v[3]))
                     elif f[0] == "start":
                         self.start = tuple(v)
+            elif line.startswith("walltex "):
+                pieces = [p for _, ps in self.cells for p in ps]
+                assert int(line.split()[1]) == len(pieces)
+                for p in pieces:
+                    f = next(it).split()
+                    if f[1:3] != ["-", "-"] or f[0] != "-":
+                        p.tex = (f[0], f[1], f[2], int(f[3]), int(f[4]), int(f[5]))
         self.link_reverse()
+        self.texture()
         if doors:
             self.open_doors()
+
+    def texture(self, styles=None):
+        """Wall line styles of the pieces (texstyle.parts; none without a walltex section)."""
+        import texstyle
+        if styles is None:
+            styles = texstyle.load()
+        for _, ps in self.cells:
+            for p in ps:
+                p.parts = texstyle.parts(styles, p.tex)
+        texstyle.piece_lists(self)
 
     def convex(self, c):
         """Is cell c still convex with its vertices rounded to integers (no left turn)?"""
@@ -225,6 +250,11 @@ class Frame:
         self.top = [[] for _ in range(NCOLS)]    # [row, shade] in append order (downwards)
         self.bot = [[] for _ in range(NCOLS)]    # [row, shade] in append order (upwards)
         self.clip = [[YBIAS, YBIAS + NROWS - 1] for _ in range(NCOLS)]
+        self.marks = [[] for _ in range(NCOLS)]  # wall line rows, drawn over the raster
+
+    def mark(self, x, r):
+        if len(self.marks[x]) < MAXM:
+            self.marks[x].append(r)
 
     def top_emit(self, x, row, sh):
         t, b = self.top[x], self.bot[x]
@@ -253,10 +283,38 @@ class Frame:
                 end = min(end, row)
         return img
 
+    def cimage(self, half=False):
+        """160 x 96 colour indices: image() with the raster's dither, then the line marks
+        (gb/src/raster.asm MarkLines): each darkens its column's two pixels at its row, colour
+        c to c - 1 (black to 1). In 40-column mode odd columns repeat the even ones' marks."""
+        out = colour_image(self.image(half))
+        for x in range(NCOLS):
+            for r in self.marks[x & ~1 if half else x]:
+                row = out[r - YBIAS]
+                for X in (2 * x, 2 * x + 1):
+                    row[X] = (1, 0, 1, 2)[row[X]]
+        return out
+
 
 def edge_row(e, i):
     start, step = e
     return min(max((start + i * step) >> 8, 0), 255)
+
+
+def raw_row(e, i):
+    """The edge's row, not clamped (the ROM's 16-bit row; the fast path's byte)."""
+    start, step = e
+    return (start + i * step) >> 8
+
+
+def line_rows(fr, yt, yb):
+    """Rows of wall lines at fractions fr (/32 of the wall, top down) between the top and
+    bottom edge rows: yt + round(f d / 32), d = yb - yt (none if d < 0). For d >= 256 this is
+    8 f (d >> 8) + MUL[f][d & 255], exactly: the ROM's table (texture.asm)."""
+    d = yb - yt
+    if d < 0:
+        return []
+    return [yt + 8 * f * (d >> 8) + ((f * (d & 255) + 16) >> 5) for f in fr]
 
 
 class Renderer:
@@ -264,7 +322,8 @@ class Renderer:
         self.T, self.W = tables, world
 
     # ---- column loops (mirror of DrawWall / DrawPortal*)
-    def draw_wall(self, f, x1, x2, top, bot, sc, sw, sf):
+    def draw_wall(self, f, x1, x2, top, bot, sc, sw, sf, tl=None):
+        """tl: wall lines (part, dark shade): part = (line fractions, seam columns)."""
         for x in range(x1, x2, self.stride):
             i = x - x1
             t, b = f.clip[x]
@@ -275,12 +334,36 @@ class Renderer:
             if yc != t:
                 f.top_emit(x, t, sc)
             if yc <= yf:
-                f.top_emit(x, yc, sw)
+                self.wall_top(f, x, i, yc, yf, sw, tl and tl[0], tl and tl[1], top, bot)
             if yf != b:
                 f.bot_emit(x, yf + 1, sf)
             f.clip[x] = [0xFF, 0]
 
-    def draw_portal(self, f, x1, x2, top, bot, btop, bbot, sc, sw, sf):
+    def wall_top(self, f, x, i, y0, y1, sw, part, sd, et=None, eb=None):
+        """A wall span [y0, y1] in the top list: its seam, or the wall and the marks of its lines.
+        et, eb: the edges of the part's top and bottom."""
+        self.wall_span(f.top_emit, f, x, i, y0, y1, sw, part, sd, et, eb)
+
+    def wall_bot(self, f, x, i, y0, y1, sw, part, sd, et=None, eb=None):
+        """The same in the bottom list."""
+        self.wall_span(f.bot_emit, f, x, i, y0, y1, sw, part, sd, et, eb)
+
+    def wall_span(self, emit, f, x, i, y0, y1, sw, part, sd, et, eb):
+        if part is None:
+            emit(x, y0, sw)
+            return
+        lines, seams = part
+        if x in seams:
+            emit(x, y0, sd)
+            return
+        emit(x, y0, sw)
+        for r in line_rows(lines, raw_row(et, i), raw_row(eb, i)):
+            if r > y1:
+                break
+            if r >= y0:
+                f.mark(x, r)
+
+    def draw_portal(self, f, x1, x2, top, bot, btop, bbot, sc, sw, sf, tl=None):
         first = last = None
         for x in range(x1, x2, self.stride):
             i = x - x1
@@ -297,12 +380,12 @@ class Renderer:
             if btop is not None:
                 ybc = min(max(edge_row(btop, i), nt), nb + 1)
                 if ybc != nt:
-                    f.top_emit(x, nt, sw)
+                    self.wall_top(f, x, i, nt, ybc - 1, sw, tl and tl[0], tl and tl[2], top, btop)
                     nt = ybc
             if bbot is not None:
                 ybf = max(min(edge_row(bbot, i), nb), nt - 1)
                 if ybf != nb:
-                    f.bot_emit(x, ybf + 1, sw)
+                    self.wall_bot(f, x, i, ybf + 1, nb, sw, tl and tl[1], tl and tl[2], bbot, bot)
                     nb = ybf
             f.clip[x] = [nt, nb]
             if nt <= nb:
@@ -312,7 +395,8 @@ class Renderer:
 
     # ---- range setup (mirrors the saturating log arithmetic of render.asm)
     def edge(self, h, BA1, s1, BA2, s2, top):
-        """16.8 biased edge (start at the range's first column, step) for height h."""
+        """16.8 biased edge (start at the range's first column, step) for height h. top: True
+        rounds rows up, False down."""
         rnd = 255 if top else 0
         if h == 0:
             return ((48 + YBIAS) * 256 + rnd, 0)
@@ -467,6 +551,57 @@ class Renderer:
         c2 = min(self.col(self.T.screen_x(lo)), xr)
         return c1 < c2
 
+    lines = True                     # False: walls flat, no lines (the renderer before texstyle)
+
+    def part_lines(self, part, ctx, cap):
+        """A wall part's lists (texstyle.piece_lists: [(f, thr)], [(d, thr)]) at this depth:
+        (line fractions, seam columns), or None. Lines: those with thr >= bucket, top down, at
+        most cap."""
+        if part is None:
+            return None
+        L, S = part
+        bucket = ctx[2]
+        fr = [f for f, t in L if t >= bucket][:max(cap, 0)]
+        seams = self.part_seams(S, ctx)
+        return (fr, seams) if fr or seams else None
+
+    def part_seams(self, S, ctx):
+        """Columns in [c1, c2) of the part's seams kept at this depth, left to right, at most
+        NSEAM. A seam at distance d along the piece: its angle from the viewer comes from its
+        along-line coordinate s_a + d (s_a: the start's, from the perpendicular foot) and the
+        line's distance c."""
+        F, B, bucket, BA1, s1, BA2, s2, A, p, logc, c1, c2, u0 = ctx
+        T = self.T
+        out = []
+        S = [d for d, t in S if t >= bucket]
+        if not S:
+            return out
+        lc, sg = T.logcos(A[0] - p.phi)
+        sa = 0 if not sg else sg * ((T.exp24(satadd(0x8000 + A[1], lc)) + 128) >> 8)
+        for d in S:
+            if len(out) >= NSEAM:
+                break
+            sq = s16(sa + d)
+            if sq == 0:
+                al = 0
+            else:
+                diff = logc - T.log[abs(sq)]
+                al = T.atan[min(diff, 0x7FFF)] if diff >= 0 else 0x4000 - T.atan[min(-diff, 0x7FFF)]
+            th = (p.phi + 0x4000 - (al if sq > 0 else -al)) & 0xFFFF
+            a = s16(th - self.view)
+            if a >= 8192:
+                continue
+            if a < -8192:
+                break
+            col = self.col(T.screen_x(a))
+            if col < c1:
+                continue
+            if col >= c2:
+                break
+            if not out or out[-1] != col:
+                out.append(col)
+        return out
+
     def vert(self, v):
         if v not in self.vcache:
             self.stats["verts"] += 1
@@ -573,10 +708,17 @@ class Renderer:
             sf = self.shade(sec_i, F[2] + (48 if F[4] == 1 else 0), LOG_FLOOR_Z >> 7)
             top = self.edge(fceil - self.eye, BA1, s1, BA2, s2, True)
             bot = self.edge(F[0] - self.eye, BA1, s1, BA2, s2, False)
+            p1, p2 = p.tx if self.lines else (None, None)
+            u0 = 0
+            B0 = W.sectors[p.back] if p.kind == 1 else None
+            sd = sw - LDARK if sw >= LDARK else sw + LDARK
+            ctx = (F, B0, bucket, BA1, s1, BA2, s2, A, p, logc, c1, c2, u0)
             if Bs is None:
                 st["ranges_wall"] += 1
                 st["cols_wall"] += c2 - c1
-                self.draw_wall(f, c1, c2, top, bot, sc, sw, sf)
+                lw = self.part_lines(p1, ctx, MAXL)  # (a closed door: its upper part)
+                tl = (lw, sd) if lw is not None else None
+                self.draw_wall(f, c1, c2, top, bot, sc, sw, sf, tl)
                 continue
             st["ranges_portal"] += 1
             st["cols_portal"] += c2 - c1
@@ -585,7 +727,12 @@ class Renderer:
             if Bs[1] <= Bs[0]:                       # closed door: the back is never visible
                 btop = ((48 + YBIAS) * 256, 0) if btop is None else btop
                 bbot = (-(1 << 20), 0)
-            first, last = self.draw_portal(f, c1, c2, top, bot, btop, bbot, sc, sw, sf)
+            lu = self.part_lines(p1, ctx, MAXL) if btop is not None and Bs[1] > Bs[0] else None
+                                                     # (closed door: no upper part)
+            lb = self.part_lines(p2, ctx, MAXL - len(lu[0]) if lu else MAXL) \
+                if bbot is not None and Bs[1] > Bs[0] else None
+            tl = (lu, lb, sd) if lu or lb else None
+            first, last = self.draw_portal(f, c1, c2, top, bot, btop, bbot, sc, sw, sf, tl)
             if (self.fogged(A, B, p, logc) if self.fogseg else logc > self.fog):
                 if self.backdrop and first is not None:
                     self.fog_wall(f, c1, c2, Bs, p, sec_i)
@@ -800,7 +947,7 @@ if __name__ == "__main__":
     if len(sys.argv) > 7:
         R.things = Things(T, sys.argv[7])
     f = R.render(round(x), round(y), round(a / 360 * 65536))
-    cimg = colour_image(f.image())
+    cimg = f.cimage()
     if R.things is not None:
         R.things.draw(cimg)
     write_colour_ppm(cimg, sys.argv[6])

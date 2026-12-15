@@ -7,6 +7,7 @@
 ; Memory: map data in ROM bank MAPBANK (tools/gbmodel/mkmap.py); vertex cache in WRAMX
 ; bank 2 (selected while traversing); span lists and clip windows in WRAM0.
 INCLUDE "consts.inc"
+INCLUDE "texture.inc"
 
 DEF MAPBANK   EQU 46
 DEF MAXDEPTH  EQU 28
@@ -1071,6 +1072,7 @@ MACRO SHADE_FROM_LS
     ld a, h
     rla                         ; A = ((HL - $8000) >> 7) & $FF
 .bucket\@:
+    ld [wBucket], a
     ld l, a
     ldh a, [hPLight]
     add HIGH(ShadeTab)
@@ -1754,6 +1756,8 @@ DoPiece:
     ldh a, [hPFlags]
     and $FC
     ldh [hPFlags], a
+    ld a, 4                     ; (a closed door: its wall lines are its upper texture's)
+    ld [wVar], a
     jp .heights
 .open:
     ldh a, [hPFlags]
@@ -1819,6 +1823,7 @@ DoPiece:
     ld d, a
     ld a, 1
     call MakeEdge
+    call TexHook                ; wall lines (texture.asm): wTexd = 1 if any
     ; fast path when every edge stays well inside 0..255 at both ends of the range (and the
     ; range is wider than SLOWW columns: below that the test costs more than it saves)
     ldh a, [hWm1]
@@ -1855,9 +1860,13 @@ DoPiece:
     ld b, a
     EDGE_FAST 0
     EDGE_FAST 1
+    ld a, [wTexd]
+    and a
+    jp nz, .texfast
     ldh a, [hPFlags]
     and 3
     jp z, DrawWall
+.fport:
     bit 0, b
     jr z, .f1
     EDGE_FAST 2
@@ -1874,6 +1883,9 @@ DoPiece:
     jr .portal
 .slow:
     ld b, a
+    ld a, [wTexd]
+    and a
+    jp nz, .texslow
     ldh a, [hPFlags]
     and 3
     jp z, DrawWallS
@@ -1888,6 +1900,7 @@ DoPiece:
     ld h, [hl]
     ld l, a
     rst $00                     ; call HL (rst $00 = jp hl)
+.drawn:
     ldh a, [hFirst]
     cp $FF
     ret z
@@ -1906,6 +1919,42 @@ DoPiece:
     ld c, a
     ldh a, [hPNbr]
     jp Enqueue
+
+.texfast:                       ; wall lines: the column loops in TEXCODE
+    ld a, TEXCODE
+    ld [rROMB0], a
+    ldh a, [hPFlags]
+    and 3
+    jp z, WallTF
+    bit 0, b
+    jr z, .t1
+    EDGE_FAST 2
+.t1:
+    bit 1, b
+    jr z, .t2
+    EDGE_FAST 3
+.t2:
+    ld hl, PortalTF
+    jr .tport
+.texslow:
+    ld a, TEXCODE
+    ld [rROMB0], a
+    ldh a, [hPFlags]
+    and 3
+    jp z, WallTS
+    ld hl, PortalTS
+.tport:
+    ld a, b
+    and 3
+    add a
+    ld e, a
+    ld d, 0
+    add hl, de
+    ld a, [hl+]
+    ld h, [hl]
+    ld l, a
+    rst $00
+    jp .drawn
 
 .mfloor:                        ; HL = the back sector's current floor (DoorCeil)
     ld a, [hl+]
@@ -1994,11 +2043,16 @@ FogWall:
     call MakeEdge               ; floor
     jp DrawWallS
 
+PortalTF:                       ; (in TEXCODE; entry 0 is never used)
+    dw PortalTUF, PortalTUF, PortalTLF, PortalTULF
+PortalTS:
+    dw PortalTUS, PortalTUS, PortalTLS, PortalTULS
 PortalFast:
     dw DrawPortal, DrawPortalU, DrawPortalL, DrawPortalUL
 PortalSlow:
     dw DrawPortalS, DrawPortalUS, DrawPortalLS, DrawPortalULS
 
+INCLUDE "texture.asm"
 INCLUDE "things.asm"
 
 SECTION "rst00", ROM0[$0000]
@@ -2012,6 +2066,11 @@ SECTION "render far", ROMX, BANK[SHADEBANK]
 ; interrupt's pushes land only on bytes not written yet. wClip's first 16 columns are stored
 ; plainly, so that SP stays 32 bytes above cartridge RAM (as RasterFrameEI's buffers).
 ClearColumns::
+    ld hl, MKN << 8 | MKOFS     ; no line marks (texture.inc)
+    ld a, MKR
+    REPT NCOLS
+    ld [hl+], a
+    ENDR
     ld [hSPSave], sp
     ld sp, wPtr + 2 * NCOLS
     ld bc, (LP0 + NE) << 8 | LP0

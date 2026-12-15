@@ -327,6 +327,23 @@ def export(m, cells, path):
         f.write(f"specials {len(sp)}\n")
         for r in sp:
             f.write(" ".join(map(str, r)) + "\n")
+        tx = [walltex(m, p) for c in cells for p in c.pieces]
+        f.write(f"walltex {len(tx)}\n")
+        for r in tx:
+            f.write(" ".join(map(str, r)) + "\n")
+
+
+def walltex(m, p):
+    """A piece's wall textures (upper, mid, lower; - for none), the texture column at its
+    start (DOOM's: distance from the side's first vertex plus the sidedef's x offset), the
+    sidedef's y offset and the linedef's flags (pegging, bits 3 and 4)."""
+    if p.seg is None:
+        return ("-", "-", "-", 0, 0, 0)
+    ld = m.linedefs[p.seg.linedef]
+    sd = m.sidedefs[ld.left if p.seg.side else ld.right]
+    v = m.vertexes[ld.v2 if p.seg.side else ld.v1]
+    u0 = round(math.hypot(p.a[0] - v.x, p.a[1] - v.y)) + sd.xoff
+    return (sd.upper or "-", sd.mid or "-", sd.lower or "-", u0, sd.yoff, ld.flags)
 
 
 MOVERLINES = {36: (0, 0), 88: (1, 1)}   # line special: (mover kind, works again)
