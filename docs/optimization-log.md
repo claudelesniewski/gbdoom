@@ -254,6 +254,8 @@ A one-column range costs 1,205 cycles instead of 2,012, and `RenderView` falls b
 | 23. Floor and ceiling grids (feature) | 3.0 | 3.4 | 3.9 | 4.8 | 6.4 | 20% | 6% |
 | 24. Grid in every other column | 3.5 | 4.2 | 4.7 | 5.8 | 8.1 | 34% | 13% |
 
+**Colours from the WAD** (not a round: `hues.py`, `World.colour`). Palettes and hue assignments from the WAD's mean texel colours, and a light offset for very dark or light wall textures, folded into each piece's light row at map build (research doc §5.9). `cyclecheck` −0.04 % (40 columns −0.03 %), so no survey. Baselines re-saved.
+
 Where `RenderView` stands after rounds 11-18 (100 survey poses): `DoPiece` 23 %, `MakeEdge` 10 %, `ProjectThing` 6.6 %, `DrawWall` 6 %, `VertexAngleD` 6 %, `DrawWallS` 5 %; the rest is under 4 % each. The cuts left are a few cycles each; the next real gain needs a change of method (for example fewer pieces per frame, or cheaper column loops).
 
 **Not in the CDF** (they change no surveyed cost):

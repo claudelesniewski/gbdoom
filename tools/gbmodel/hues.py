@@ -10,39 +10,55 @@ the tile's hue, and a wall seen in a monster's tile only changes tint.
 
 GREY, TAN, BROWN, OLIVE, GREEN, BLUE, RED = 0, 2, 3, 4, 5, 6, 7
 
+import colorsys
+
+# Each hue's (degrees, saturation) is the usage-weighted mean of its surfaces' texels in the WAD
+# (PLAYPAL; walls by length, flats by sector), with the saturation lifted (x 1.25 + 0.05, at most
+# 0.7) so a tint survives the GBC's 15-bit colour and dithering. The ramps keep one lightness
+# per index (LRAMP) whatever the hue, so a shade reads the same in every palette.
+WADHUE = {GREY: (40, 0.0), TAN: (29, 0.13), BROWN: (32, 0.33), OLIVE: (68, 0.07),
+          GREEN: (92, 0.45), BLUE: (232, 0.33), RED: (6, 0.6)}
+LRAMP = (0.06, 0.30, 0.54, 0.78)
+
+
+def ramp(h, s):
+    s = min(0.7, 1.25 * s + 0.05) if s else 0.0
+    out = []
+    for i, l in enumerate(LRAMP):
+        si = s * (0.8 if i == 0 else 1.0)
+        out.append(tuple(round(255 * v) for v in colorsys.hls_to_rgb(h / 360, l, si)))
+    return out
+
+
 # palette number -> 4 colours (RGB, 0-255), dark to light
-PALETTES = {
-    GREY:  [(14, 14, 18), (78, 80, 86), (146, 148, 152), (218, 218, 214)],
-    1:     [(12, 8, 8), (12, 8, 8), (150, 40, 24), (240, 196, 72)],      # the HUD (game.asm)
-    TAN:   [(16, 12, 8), (98, 76, 52), (172, 146, 108), (238, 218, 178)],
-    BROWN: [(18, 10, 6), (88, 54, 30), (152, 106, 66), (214, 172, 124)],
-    OLIVE: [(12, 14, 10), (68, 76, 52), (132, 142, 106), (200, 208, 170)],
-    GREEN: [(6, 14, 6), (34, 74, 30), (86, 136, 60), (170, 208, 126)],
-    BLUE:  [(8, 10, 26), (44, 62, 124), (100, 130, 200), (190, 210, 246)],
-    RED:   [(22, 6, 6), (112, 28, 22), (194, 70, 46), (248, 166, 124)],
-}
+PALETTES = {k: ramp(*v) for k, v in WADHUE.items()}
+PALETTES[1] = [(12, 8, 8), (12, 8, 8), (150, 40, 24), (240, 196, 72)]     # the HUD (game.asm)
 HURT = [(72, 8, 4), (150, 40, 24), (210, 92, 64), (250, 176, 144)]   # every view palette when hit
 
-# flats and wall textures (DOOM names; the console set's too) -> hue; others by prefix, then GREY
+# flats and wall textures (DOOM names; the console set's too) -> hue; others by prefix, then GREY.
+# The computer panels and the sky are grey in the WAD (dark panels with a few lights; an overcast
+# sky over brown hills).
 NAMES = {
-    "F_SKY1": BLUE, "FLAT14": BLUE, "COMPTALL": BLUE, "COMTAL02": BLUE, "COMPUTE2": BLUE,
-    "FLOOR5_4": BROWN, "FLOOR7_1": BROWN, "STEP6": BROWN, "BROWN1": BROWN, "BROWN96": BROWN,
-    "BROWNGRN": GREEN, "NUKE24": GREEN, "NUKAGE1": GREEN, "NUKAGE2": GREEN, "NUKAGE3": GREEN,
-    "STWAR01": TAN, "STARTAN3": TAN, "STARTAN2": TAN, "SW1STRTN": TAN, "EXITDOOR": TAN,
-    "TLITE6_4": TAN, "TLITE6_5": TAN, "TLITE6_6": TAN,
-    "STWAR02": OLIVE, "STARG3": OLIVE, "STARGR1": OLIVE, "STARG2": OLIVE,
-    "EXITSIGN": RED,
+    "FLAT14": BLUE, "STEP6": BROWN, "BROWN1": BROWN, "BROWN96": BROWN, "TLITE6_4": BROWN,
+    "TLITE6_5": BROWN, "TLITE6_6": BROWN, "BROWNGRN": GREEN, "NUKE24": GREEN,
+    "STWAR01": TAN, "SW1STRTN": TAN, "EXITDOOR": TAN, "STWAR02": OLIVE, "EXITSIGN": RED,
 }
 PREFIX = (("NUKAGE", GREEN), ("STARTAN", TAN), ("STARG", OLIVE), ("BROWN", BROWN),
-          ("FLOOR5", BROWN), ("FLOOR7", BROWN), ("COMP", BLUE))
+          ("FLOOR5", BROWN), ("FLOOR7", BROWN))
 
-# DOOM thing sprites (mkthings.SPRITE's lump prefixes) -> hue
+# Wall textures much darker or lighter than the WAD's typical wall (median texel luminance about
+# 95): light offset of the pieces they cover (World.colour), about 48 log2(lum / 95), clamped
+ALBEDO = {"COMPTALL": -32, "COMTAL02": -32, "COMPSPAN": -32, "COMPUTE2": -24, "NUKE24": -24,
+          "BROWNGRN": -32, "DOORTRAK": -16, "LITE5": 24}
+
+# DOOM thing sprites (mkthings.SPRITE's lump prefixes) -> hue, from their mean colours in the WAD
+# (medikits, stimpacks and shell boxes keep red for their crosses and shells)
 SPRITES = {
-    "POSS": OLIVE, "SPOS": GREY, "TROO": BROWN, "BAR1": GREEN, "BEXP": RED, "BAL1": RED,
-    "BON1": BLUE, "BON2": GREEN, "STIM": RED, "MEDI": RED, "CLIP": TAN, "SHEL": RED,
-    "ARM1": GREEN, "ARM2": BLUE, "SHOT": BROWN, "MGUN": GREY, "LAUN": GREEN, "BROK": BROWN,
-    "AMMO": OLIVE, "SBOX": RED, "COLU": GREY, "ELEC": GREY, "CBRA": GREY, "POL5": RED,
-    "PLAY": RED,
+    "POSS": TAN, "SPOS": GREY, "TROO": BROWN, "BAR1": OLIVE, "BEXP": RED, "BAL1": RED,
+    "BON1": BLUE, "BON2": GREEN, "STIM": RED, "MEDI": RED, "CLIP": GREY, "SHEL": RED,
+    "ARM1": GREEN, "ARM2": BLUE, "SHOT": BROWN, "MGUN": GREY, "LAUN": GREY, "BROK": BROWN,
+    "AMMO": OLIVE, "SBOX": RED, "COLU": GREY, "ELEC": GREY, "CBRA": BROWN, "POL5": RED,
+    "PLAY": OLIVE,
 }
 
 
@@ -54,6 +70,10 @@ def name_hue(name):
         if name.startswith(p):
             return h
     return GREY
+
+
+def albedo(name):
+    return ALBEDO.get((name or "-").upper(), 0)
 
 
 def sprite_hue(lump):
