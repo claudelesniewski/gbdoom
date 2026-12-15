@@ -1,0 +1,17 @@
+# cut directions of E1M1's sectors (repart.DIRS), chosen by choose.py over 9784 poses, power 1; sectors not listed: y
+0 g
+6 x
+13 g
+16 x
+21 x
+32 a
+37 b
+43 b
+48 a
+61 b
+63 x
+64 g
+66 x
+67 x
+75 x
+76 x

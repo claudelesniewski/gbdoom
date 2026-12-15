@@ -201,12 +201,9 @@ DEF MAXTICKS  EQU 8             ; most ticks moved in one frame
 DEF PSLACK    EQU 69            ; pacing: flip once the target is this close (half a VBlank, 1/256 tick)
 DEF LATEMA    EQU 1             ; latency estimate: moves 1/2^LATEMA of the way to each new one (0: the last)
 DEF PACE      EQU 0             ; hold an early frame until its predicted time
-; The exit switch (E1M1 linedef 330, x = 2912, y -4800..-4736, facing east): touching it ends
-; the level. The player's centre stays RADIUS away, so this box is "pressed against it".
-DEF EXIT_X0 EQU 2913
-DEF EXIT_W  EQU 32
-DEF EXIT_Y0 EQU -4800
-DEF EXIT_H  EQU 64
+; The exit switch (EXIT_X0, EXIT_W, EXIT_Y0, EXIT_H in map.inc, from the map's exit line):
+; touching it ends the level. The player's centre stays RADIUS away, so the box is "pressed
+; against it".
 DEF DOORSPEED EQU 2             ; units per tick (DOOM: 2 per 1/35 s)
 DEF DOORWAIT  EQU 137           ; ticks a door stays open (DOOM: 150/35 s)
 

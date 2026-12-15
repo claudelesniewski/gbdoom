@@ -1,6 +1,7 @@
 # Checks on every push: build from the WAD, tcheck, relistcheck, cyclecheck and the game tests
-# (tools/ci.sh). The WAD is never committed: the job downloads the shareware DOOM1.WAD v1.9 from
-# a public mirror and checks its SHA-1, so another copy of the same file works as well.
+# (tools/ci.sh). The WADs are never committed: the job downloads the shareware DOOM1.WAD v1.9 from
+# a public mirror and the console E1M1 (squashware's levels/e1m1.wad, CC0) from a fixed commit,
+# and checks their SHA-1, so other copies of the same files work as well.
 name: check
 on:
   push:
@@ -14,6 +15,7 @@ jobs:
     timeout-minutes: 20
     env:
       WAD_URL: https://github.com/nneonneo/universal-doom/raw/refs/heads/main/DOOM1.WAD
+      MAP_URL: https://raw.githubusercontent.com/fragglet/squashware/00c55cf6c253f3f4befb7c0f173604373933ab50/levels/e1m1.wad
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -21,10 +23,12 @@ jobs:
           python-version: "3.13"
       - name: Install PyBoy (for the game tests)
         run: pip install pyboy==2.9.0 pillow   # PyBoy needs Pillow for the screen
-      - name: Fetch the WAD
+      - name: Fetch the WADs
         run: |
           mkdir -p wad
           curl -fsSL "$WAD_URL" -o wad/DOOM1.WAD
           echo "5b2e249b9c5133ec987b3ea77596381dc0d6bc1d  wad/DOOM1.WAD" | sha1sum -c
+          curl -fsSL "$MAP_URL" -o wad/e1m1.wad
+          echo "b4069317574d3700f07f6be3796e92e5d5dca765  wad/e1m1.wad" | sha1sum -c
       - name: Build and check
         run: sh tools/ci.sh

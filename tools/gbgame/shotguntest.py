@@ -135,10 +135,15 @@ walk_onto(*xy(gun))
 check(m[WHAVE] == 1 and m[WSHELLS] == 12 and m[WGONE + gun] == 1, f"the shotgun: taken, 4 + 8 shells ({m[WSHELLS]})")
 settle()
 check(m[WWEAP] == 1 and m[WWSW] == 0 and m[WWLO] == 0, "the shotgun is up")
+for _ in range(60):              # UpdateHud runs at the end of a main-loop pass
+    if hud(2, 17, 3) == digits(12):
+        break
+    m[WGOD] = 3
+    pb.tick()
 check(hud(2, 17, 3) == digits(12), "HUD: 12 shells")
 
 # 3. One shot at an imp 112 units away: several pellets hit (more than a pistol bullet's 15)
-imp = next(i for i in range(NTHINGS) if rec(i)[15] == SPR["TROO"] and W.cells[W.locate(*xy(i))][0] == 74)
+imp = next(i for i in range(NTHINGS) if rec(i)[15] == SPR["TROO"] and W.cells[W.locate(*xy(i))][0] == 6)
 x, y = xy(imp)
 tele(x, y + 112, 270); run(20)
 hp0 = rec(imp)[10]

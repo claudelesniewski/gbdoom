@@ -56,6 +56,8 @@ EXTRA = {"POSS": ("H0", "L0", "F1"), "SPOS": ("H0", "L0", "F1"),   # hit (pain, 
                                          # a monster fires facing the player; second bank)
 BANK2 = {"TROO"}                         # sprites in the second sprite bank
 NMISSILE = 3                             # thing slots for fireballs in flight
+NDROP = 10                               # ... for dropped items (their chain nodes $E0 + d + 10 k,
+                                         # gb/src/things.asm, allow 10)
 GAIN = 1.7                               # luminance -> colour: sprites are dark, lift them
 BALLGAIN = (3.2, 4.5)                    # the fireball is full bright: lift it more (flight, burst)
 
@@ -183,9 +185,10 @@ def build(w, m, W):
         rom[ptr - 0x4000] = len(ids)
         rom[ptr - 0x4000 + 1:ptr - 0x4000 + 1 + len(ids)] = bytes(ids)
         ptr += 1 + len(ids)
-    nplaced = len(things)                # the rest, up to 128, are for dropped items (combatfar.asm,
-    clip = names.index(SPRITE[2007])     # Drop): at 0, 0, in no list, marked dropped (extra 1);
-    things += [(0, 0, 0, clip, 0, 0, 0, 0, 1, 0)] * (128 - NMISSILE - nplaced)   # the last
+    nplaced = len(things)                # NDROP slots before the fireballs are for dropped items
+    clip = names.index(SPRITE[2007])     # (combatfar.asm, Drop): at 0, 0, in no list, marked
+    assert nplaced <= 128 - NMISSILE - NDROP   # dropped (extra 1), as are the spare slots before
+    things += [(0, 0, 0, clip, 0, 0, 0, 0, 1, 0)] * (128 - NMISSILE - nplaced)   # them; the last
     things += [(0, 0, 0, missile, 31, 0, 0, 0, 0, 0)] * NMISSILE           # NMISSILE: fireballs
     rom2[DATA - 0x4000:ptr - 0x4000] = rom[DATA - 0x4000:ptr - 0x4000]   # the lists, in both banks
     ptr2 = ptr                           # (Pickups reads them with the second bank mapped)
@@ -268,7 +271,7 @@ if __name__ == "__main__":
     with open(os.path.join(sys.argv[3], "things.inc"), "w") as f:
         for t in sorted(PICKUP | {3001}):        # pickups' and the imp's sprite numbers (255: none)
             f.write(f"DEF SPR_{SPRITE[t][:4]} EQU {names.index(SPRITE[t]) if SPRITE[t] in names else 255}\n")
-        f.write(f"DEF NTHINGS EQU {len(things)}\nDEF FIRSTDROP EQU {nplaced}\nDEF NSPRITES EQU {len(sprites)}\n"
+        f.write(f"DEF NTHINGS EQU {len(things)}\nDEF FIRSTDROP EQU {len(things) - NMISSILE - NDROP}\nDEF NSPRITES EQU {len(sprites)}\n"
                 f"DEF FIRSTMISS EQU {len(things) - NMISSILE}\nDEF SPR_BAL1 EQU {names.index('BAL1A0')}\n"
                 f"DEF NITEMS EQU {sum(1 for t in things if sprites[t[3]][3] & 2)}\n"
                 f"DEF NSECRETS EQU {len(secrets)}\n"

@@ -289,6 +289,49 @@ def export(m, cells, path):
         f.write(f"things {len(m.things)}\n")
         for t in m.things:
             f.write(f"{t.x} {t.y} {t.angle} {t.type} {t.flags}\n")
+        sp = specials(m)
+        f.write(f"specials {len(sp)}\n")
+        for r in sp:
+            f.write(" ".join(map(str, r)) + "\n")
+
+
+MOVERLINES = {36: (0, 0), 88: (1, 1)}   # line special: (mover kind, works again)
+LIGHTKINDS = {1: 0, 8: 1, 12: 2}        # sector special: light kind
+
+
+def specials(m):
+    """What the game hard-codes per map, from the WAD (gbrender.World reads it back):
+    mover SECTOR KIND: moving floors, kind 0 lowers once (line special 36, W1 turbo lower),
+    kind 1 is a platform (88, WR down-wait-up); in kind, then sector order.
+    trigger LINE AX AY BX BY MOVER REPEAT: the walk-over lines that start them.
+    light SECTOR KIND: light effects, kind 0 blinks (sector special 1), 1 glows (8), 2 strobes (12).
+    exit AX AY BX BY: the exit switch (line special 11). start X Y ANGLE: player 1's start."""
+    out, mv, trig = [], [], []
+    for i, ld in enumerate(m.linedefs):
+        if ld.special in MOVERLINES:
+            kind, rep = MOVERLINES[ld.special]
+            for s, sec in enumerate(m.sectors):
+                if sec.tag == ld.tag and (s, kind) not in mv:
+                    mv.append((s, kind))
+            trig.append((i, ld, kind, rep))
+    mv.sort(key=lambda t: (t[1], t[0]))
+    out += [("mover", s, kind) for s, kind in mv]
+    tr = []
+    for i, ld, kind, rep in trig:
+        a, b = m.vertexes[ld.v1], m.vertexes[ld.v2]
+        for k, (s, kd) in enumerate(mv):
+            if kd == kind and m.sectors[s].tag == ld.tag:
+                tr.append(("trigger", i, a.x, a.y, b.x, b.y, k, rep))
+    out += sorted(tr, key=lambda t: (t[6], t[1]))     # in mover order
+    out += [("light", s, LIGHTKINDS[sec.special]) for s, sec in enumerate(m.sectors)
+            if sec.special in LIGHTKINDS]
+    for ld in m.linedefs:
+        if ld.special == 11:
+            a, b = m.vertexes[ld.v1], m.vertexes[ld.v2]
+            out.append(("exit", a.x, a.y, b.x, b.y))
+    t = next(t for t in m.things if t.type == 1)
+    out.append(("start", t.x, t.y, t.angle))
+    return out
 
 
 def _flatcolor(name):

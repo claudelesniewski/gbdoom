@@ -150,6 +150,22 @@ class World:
                 p.axis = 16 if ax == bx else (-16 if ay == by else 0)
                 ps.append(p)
             self.cells.append((int(sec), ps))
+        self.movers, self.triggers, self.lights, self.exit, self.start = [], [], [], None, None
+        for line in it:                          # the map's specials (mapcomp cells.specials)
+            if line.startswith("specials "):
+                for _ in range(int(line.split()[1])):
+                    f = next(it).split()
+                    v = list(map(int, f[1:]))
+                    if f[0] == "mover":
+                        self.movers.append(tuple(v))
+                    elif f[0] == "trigger":
+                        self.triggers.append((v[0], (v[1], v[2]), (v[3], v[4]), v[5], bool(v[6])))
+                    elif f[0] == "light":
+                        self.lights.append(tuple(v))
+                    elif f[0] == "exit":
+                        self.exit = ((v[0], v[1]), (v[2], v[3]))
+                    elif f[0] == "start":
+                        self.start = tuple(v)
         self.link_reverse()
         if doors:
             self.open_doors()

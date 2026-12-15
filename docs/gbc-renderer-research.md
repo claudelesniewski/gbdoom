@@ -321,7 +321,7 @@ Everything here is reproducible with the tools in this repo:
 
 ```
 python3 tools/mapcomp/stats.py wad/DOOM1.WAD E1M1
-python3 tools/mapcomp/build.py wad/DOOM1.WAD E1M1 build/maps          # cells, portals, SVG
+python3 tools/mapcomp/build.py wad/DOOM1.WAD E1M1 build/maps          # cells, portals, SVG (the game now uses tools/mapcomp/map.sh, §5.7)
 gcc -O2 -o build/ref tools/refrender/ref.c -lm
 build/ref build/maps/E1M1.cells verify 5000 1                          # vs brute-force raycaster
 build/ref build/maps/E1M1.cells sample 4000 7 build/s.csv -doors       # cost statistics
@@ -642,11 +642,11 @@ The game sets the distance with a governor. The levels are off, 1536, 1024, 768,
 
 **The fog budget table.** `tools/gbmodel/fogtable.py` measures `RenderView` in the simulator. It renders up to 8 standable points per cell, at 16 facings and every level: 20 768 points and facings, about 40 minutes on 4 cores. Level 6 is fog at 384 units in 40-column mode (§3.8).
 An octant takes its centre facing and both edge facings. Each sample needs the lowest level whose cost is within the budget (now 170 k cycles), or within 5 % of the least any level gives, because in some views the cost is in the near walls and fog cannot help. The table holds the 90th percentile of those needs.
-Cells with no standable point take the highest level of their neighbours. The table is 4 bytes a cell (nibbles), 760 bytes in ROM0, committed as `gb/game/fogbudget.inc`. Rerun it after a renderer change:
+Cells with no standable point take the highest level of their neighbours. The table is 4 bytes a cell (nibbles), 760 bytes in ROM0, committed per map as `gb/game/fogbudget_console.inc` and `fogbudget_shareware.inc` (`map.sh` copies the map's to `build/maps/fogbudget.inc`). Rerun it after a renderer change:
 
 ```
 python3 tools/gbmodel/fogtable.py measure build/rtest.gbc build/rtest.sym build/tables build/maps/E1M1.cells build/map/things.bin build/fogcost.csv
-python3 tools/gbmodel/fogtable.py table build/maps/E1M1.cells build/fogcost.csv 170000 gb/game/fogbudget.inc
+python3 tools/gbmodel/fogtable.py table build/maps/E1M1.cells build/fogcost.csv 170000 gb/game/fogbudget_console.inc
 ```
 
 Even in views costing over 200 k cycles, fog at 384 units still leaves a median 58 % of the cost (range 40–95 %), because most of the cost is near.
@@ -926,7 +926,7 @@ python3 tools/gbmodel/cyclecheck.py --half --save docs/data/cycles-baseline-half
 ### 5.5 Frame rate by pose
 
 How much does the frame rate depend on where you stand and which way you face? `tools/gbmodel/posesurvey.py` measures it on the ROM.
-It renders every point of a 64-unit grid over E1M1 where the player can stand (994 positions) at 8 facings, in the cycle-counting simulator.
+It renders every point of a 64-unit grid over E1M1 where the player can stand at 8 facings, in the cycle-counting simulator: 994 positions on the shareware map, 1013 on the console map (since round 19).
 A point counts if its cell is tall enough and the game's collision test accepts it. Before round 4, the survey also took 1016 poses inside walls or within the player's radius of one, which often see almost nothing; the tables below compare on standable poses only.
 Each render is `RenderView`, `RasterFrame` and `DrawThings`, with doors open, things in place and no fog.
 fps here is 2²¹ / (those cycles + 15 k for the game), capped at the 19.9 fps of the 3-VBlank copy.
@@ -950,24 +950,25 @@ For one routine's exact cost, `REPLAY=TryAt,Face,... autoplay.py …` copies PyB
 
 ![fps by position: mean over facings, and the worst facing with its direction](img/gbc-pose-fps.png)
 
-The map shows the current renderer. Each table gives the first survey (depth-first traversal, BSP cells) → the current one (queued traversal, visible-arc walk, outline cells, cheaper narrow ranges), both on the standable poses. `optimization-log.md` has every round's CDF.
+The map shows the current renderer on the console E1M1. Each table gives the first survey (depth-first traversal, BSP cells, shareware map) → the current one (queued traversal, visible-arc walk, outline cells, cheaper narrow ranges, console map), both on the standable poses. `optimization-log.md` has every round's CDF.
 
 | | median | p10 | p1 | worst |
 |---|---|---|---|---|
-| all poses (7936 → 7960) | 12.2 → 14.4 | 4.6 → 6.7 | 3.0 → 4.9 | 1.9 → 3.4 |
-| worst facing at each position | 5.0 → 7.1 | 3.2 → 5.1 | | |
+| all poses (7936 → 8104) | 12.2 → 15.7 | 4.6 → 7.8 | 3.0 → 5.6 | 1.9 → 3.7 |
+| worst facing at each position | 5.0 → 8.2 | 3.2 → 6.0 | | |
 | best facing at each position | 19.9 (capped) | | | |
 
 | Facing | E | NE | N | NW | W | SW | S | SE |
 |---|---|---|---|---|---|---|---|---|
-| median fps | 10.2 → 12.5 | 12.2 → 14.1 | 15.0 → 17.3 | 11.2 → 13.4 | 9.4 → 12.5 | 12.4 → 14.4 | 14.7 → 17.0 | 12.2 → 13.9 |
-| p10 fps | 4.4 → 6.8 | 4.9 → 7.4 | 6.5 → 8.0 | 4.5 → 6.3 | 3.9 → 6.2 | 4.2 → 6.3 | 6.1 → 7.7 | 4.7 → 6.5 |
+| median fps | 10.2 → 13.6 | 12.2 → 15.6 | 15.0 → 19.7 | 11.2 → 15.1 | 9.4 → 13.4 | 12.4 → 15.1 | 14.7 → 17.8 | 12.2 → 14.8 |
+| p10 fps | 4.4 → 7.9 | 4.9 → 8.6 | 6.5 → 9.7 | 4.5 → 7.4 | 3.9 → 7.4 | 4.2 → 7.0 | 6.1 → 8.6 | 4.7 → 7.2 |
 
+Round 19 switches the game to the console E1M1 (§5.7), with the round 18 renderer. Over the survey's poses `RenderView` falls from 113.6 k to 101.1 k M-cycles on average (p90 236.6 k → 204.9 k), `DrawThings` from 8.9 k to 5.3 k and the raster from 30.4 k to 29.6 k: median 14.4 → 15.7 fps, p10 6.7 → 7.8, p1 4.9 → 5.6, the worst pose 3.4 → 3.7. The best/worst facing ratio at a position falls from 2.6× to 2.3× (max 5.1× → 5.0×). The pose sets differ a little (7960 → 8104), since the console map's outlines are not the same.
 Round 18 (`VertexAngleD`'s clamp test and degenerate exit) takes `RenderView` from 113.66 k to 113.59 k M-cycles on average (−0.06 %); the survey's median rounds to 14.4 fps. Round 17 (`VertexAngleD` composes the octant from a table) takes `RenderView` from 113.9 k to 113.7 k M-cycles on average (−0.2 %); facing W, p10 6.1 → 6.2 fps. Round 16 (`ColLogSin` falls into `LogSin`) takes `RenderView` from 114.0 k to 113.9 k M-cycles on average (−0.1 %). Round 15 (`DoPiece`'s range stores through HL) takes `RenderView` from 114.2 k to 114.0 k M-cycles on average (−0.15 %); the table rows move by at most 0.1 fps. Round 14 (`DoPiece`'s vertex stores through HL) takes `RenderView` from 114.6 k to 114.2 k M-cycles on average (−0.3 %); p5 5.8 → 5.9 fps, 69 % of poses at 10 fps or more, the worst pose 3.3 → 3.4 fps. Round 13 (`SATADD` and `MakeEdge`'s step sign) takes `RenderView` from 114.9 k to 114.6 k M-cycles on average (−0.2 %); the median reaches 14.3 fps. Round 12 (`MakeEdge`'s edge start in one 24-bit pass) takes `RenderView` from 115.3 k to 114.9 k M-cycles on average (−0.4 %); p25 8.8 → 8.9 fps, the rest within 0.05 fps. Round 11 (`ProjectThing`'s row loop, 4 rows a pass with K2 in BC) takes `RenderView` from 115.8 k to 115.3 k M-cycles on average (−0.5 %): p1 4.8 → 4.9, p10 6.6 → 6.7 fps, the median stays at 14.2. Round 10 (sprite column cuts) leaves these figures as they were; `DrawThings` falls from 9.08 k to 8.93 k M-cycles on average and from 107 k to 105 k at worst. Round 9 (small vertex cuts, §5.3) moves the median to 14.2 fps and leaves the tail within 0.05 fps. Round 8 (screen columns from a table, §5.3) adds about 1 % more: median 14.0 → 14.1, p5 5.7 → 5.8, p10 6.5 → 6.6, the worst pose 3.2 → 3.3 fps. Round 7 (vertex and exponent calls, §5.3) adds about 1 %: median 13.9 → 14.0, p10 6.4 → 6.5, p1 4.7 → 4.8 fps; the worst pose stays at 3.2. Round 6 (fewer round trips, §5.3) lifts the whole distribution by 3–5 %: median 13.4 → 13.9, p10 6.2 → 6.4, p1 4.5 → 4.7, the worst pose 3.1 → 3.2 fps. Round 5 (cheaper sprite drawing, `DrawThings` close up and run setup) leaves these figures within 0.1 fps: things are a small share of most poses. Its gain is in the things' own tail. Against an earlier survey of the same poses, `DrawThings` falls from 10.3 k to 8.9 k M-cycles on average and from 164 k to 110 k at worst.
 
-The rounds help the heavy tail most: p1 rises by 60 % and the worst pose by 74 %, the median by 16 %. The best/worst facing ratio at a position falls from 3.6× to 2.6× (max 8.7× → 5.2×).
+The rounds help the heavy tail most: p1 rises by 87 % and the worst pose by 95 %, the median by 29 %. The best/worst facing ratio at a position falls from 3.6× to 2.3× (max 8.7× → 5.0×).
 
-* **Facing matters more than position.** At a typical position the best facing renders 2.7× faster than the worst (p90 4.0×, max 5.4×; first survey 3.6×, 6.0×, 8.7×).
+* **Facing matters more than position.** At a typical position the best facing renders 2.3× faster than the worst (p90 3.2×, max 5.0×; first survey 3.6×, 6.0×, 8.7×).
   Nearly every position has a facing at the 19.9 fps cap, usually into a nearby wall, and one below 6 fps.
 * **The slow facings run along the map's long east–west axis.** Looking east or west down the chain of rooms through the central hall sees the most cells and portals.
   North and south look into nearby walls and run about 50 % faster.
@@ -1106,12 +1107,18 @@ What did not help:
 
 What is left in the heavy views is mostly real geometry: pillars, steps and doorways between different sectors.
 
-Reproduce:
+Reproduce (with the console map, below, the WAD to give is `build/maps/E1M1.wad`, which `map.sh` writes):
 
 ```
-python3 tools/mapcomp/choose.py wad/DOOM1.WAD E1M1 build/tables tools/mapcomp/plan_E1M1.txt 64   # ~25 min on 4 cores
-python3 tools/mapcomp/build.py wad/DOOM1.WAD E1M1 build/maps                                       # uses plan_E1M1.txt
+python3 tools/mapcomp/choose.py build/maps/E1M1.wad E1M1 build/tables tools/mapcomp/plan_console.txt 64   # ~25 min on 4 cores
+sh tools/mapcomp/map.sh                                                                                # uses plan_console.txt
 ```
+
+**The console E1M1 (since 14 Dec 2026).** The game now uses the E1M1 of [squashware](https://github.com/fragglet/squashware) (`levels/e1m1.wad`, CC0, the map named `MAP01`), the simpler layout of the console ports, with the shareware WAD's sprites and everything else. It measured 10–17 % faster across the pose survey (to-do item 5). Put it in `wad/e1m1.wad` next to `wad/DOOM1.WAD` (CI fetches it from a fixed commit and checks its SHA-1). `tools/mapcomp/map.sh` writes `build/maps/E1M1.wad`, DOOM1.WAD with the console map's lumps in place of E1M1's (`wadswap.py`), and compiles it: 174 cells, 882 pieces, 204 implicit portals, with its own cut plan, `plan_console.txt` (16 sectors not cut horizontally).
+* **Either map.** `sh tools/mapcomp/map.sh shareware` builds the original E1M1 instead (`plan_shareware.txt`, `fogbudget_shareware.inc`); then `build.sh` as usual. The game tests and the cycle baselines are the console map's, so CI uses only that one.
+* **Specials from the WAD.** The map compiler writes a `specials` section at the end of the cells file: the moving floors (sectors tagged by line specials 36 and 88) and their trigger lines, the light effects (sector specials 1, 8, 12), the exit switch (line special 11) and player 1's start. `gbrender.World` reads it, and `mkmap.py` builds its tables and `map.inc` (`START_*`, `EXIT_*`) from it, instead of E1M1's sector and line numbers. Built from the original E1M1 this way, the game ROM is byte-identical to before.
+* **The console map's numbers.** The closet is sector 19 (line 278 lowers it), the lift 29 (line 178), the blinking light 65 and the strobe 8; it has no glowing sectors. 79 things against 138, so `mkthings.py` now keeps the 10 drop slots just before the fireballs whatever the map holds (`FIRSTDROP` 115): a drop's chain nodes `$E0 + d + 10 k` allow no more.
+* **Tests.** The game tests use the new sector numbers. `imptest` lowers the closet first, while its imps sleep (here, once awake, they walk out as it lowers), and shoots the walking imp from a fixed spot. `lighttest` checks the slots by kind and the glow only if the map has one. `shotguntest` waits for the HUD's next pass.
 
 ---
 
@@ -1197,7 +1204,7 @@ Closing the gap to the §5.2 targets now depends on the heavy-tail work: fog, dy
 6. ~~**Fog backdrop.**~~ Done (§3.7): a fogged portal shows a flat wall in the far room's colours, not black.
 7. ~~**Turning jump-back.**~~ Done (§3.6): the timewarp shift had the wrong scale for the centre of the view.
 
-**Open, in priority order** (re-prioritised 14 Dec 2026, after the whole stack was merged; re-ordered the same day). Since item 2's cuts, the order of work is 6, 5, 7, then the rest of 3: slow frames matter most, and game logic is about 20 k of a 313 k pass at p10.
+**Open, in priority order** (re-prioritised 14 Dec 2026, after the whole stack was merged; re-ordered the same day). Since item 2's cuts, the order of work is 6, 5, 5b, 7, then the rest of 3: slow frames matter most, and game logic is about 20 k of a 313 k pass at p10.
 
 Where things stand: E1M1 is playable from start to exit with the pistol, shotgun and fist, every E1M1 monster type, infighting, barrels, doors, both moving floors, light effects, secrets, sound and music. Over the survey's 7 960 poses, the median is 14.3 fps, p10 6.7, p1 4.9, the worst pose 3.4 (§5.5). Rounds 11–18 (small `RenderView` cuts) moved the median by only 0.15 fps in total, so they are done. On the autopilot's run (`LOOPPROF=1 autoplay.py`), a main-loop pass costs 145 k M-cycles: `RenderView` 72 k, the rasteriser 28 k, `DrawThings` 7.6 k, and game logic about 37 k (`UpdatePlayer` 11.7 k, `ThingThink` 9.4 k, `MoveSome` 8.1 k, the rest 7.4 k).
 
@@ -1208,7 +1215,7 @@ Where things stand: E1M1 is playable from start to exit with the pistol, shotgun
    * Approximate from the map: precompute rough vertical information per cell and octant (where the ceiling, wall band and floor fall, and their shades) and paint the bar from it.
    * Over-render speculatively: render a guard band in the direction of the turn. It costs columns, so it slows every turning frame; measure last.
 4. ~~**Keep vertex angles while turning.**~~ Done (vertex-keep). `RenderView` keeps the frame stamp, and so every cached θ and log distance, while `hPX` and `hPY` match the last render (`wVPos`, bank 2). Turning in place with doors open: `RenderView` 115.3 k to 108.0 k M-cycles a view (−6.4 %); cold views cost 0.04 % more for the compare.
-5. **The console E1M1** from [squashware](https://github.com/fragglet/squashware) (CC0 changes on top of the shareware WAD): measured (14 Dec), **10–17 % faster across the distribution, most in the slow tail**. To adopt it or not is a design decision (a simpler layout, 79 things against 138), so it is not switched on.
+5. ~~**The console E1M1**~~ Done (14 Dec): the game now uses it (§5.7, *The console E1M1*). From [squashware](https://github.com/fragglet/squashware) (CC0 changes on top of the shareware WAD), measured **10–17 % faster across the distribution, most in the slow tail**.
    * **Build.** `tools/mapcomp/wadswap.py wad/DOOM1.WAD squashware/levels/e1m1.wad MAP01 OUT` writes a DOOM1.WAD whose E1M1 lumps are the console map's, so the rest of the build is unchanged. `choose.py` then picks the cut directions (16 sectors not horizontal). The map compiles to 174 cells and 882 pieces, against 190 and 978. `mkmap.py`'s specials are E1M1's sector and line numbers; for the console map they become movers 19 and 29 (triggers on lines 278 and 178, at the same coordinates), the blinking light 65 and the strobe 8 (it has no glowing sectors). Both the game ROM and `rtest` build.
    * **Pose survey** (the survey's grid on each map, so 8104 poses against 7960; current renderer, round 18):
 
@@ -1222,7 +1229,14 @@ Where things stand: E1M1 is playable from start to exit with the pistol, shotgun
    * **Seen from the same poses** the two maps look nearly alike: the console map drops small details such as walkway edges and some steps (top E1M1, bottom the console map; model renders):
 
      ![E1M1 and the console E1M1 from the same poses](img/squashware-compare.png)
-   * **To adopt it:** derive the specials (movers, their triggers, lights) from the WAD instead of `mkmap.py`'s constants; move the E1M1-specific tests (`lifttest`, `imptest`, `lighttest`, the autopilot's route) to the new numbers; rebuild the fog budget table; and have CI fetch squashware's `levels/e1m1.wad` (CC0) next to the shareware WAD.
+   * **Adopted:** the specials come from the WAD, the tests use the new numbers, the fog budget table is rebuilt, and CI fetches squashware's `levels/e1m1.wad` next to the shareware WAD.
+5b. **Squash the map further** (next, 14 Dec). The console map showed that a simpler world buys more than the small renderer cuts did, and players hardly see it. Ideas, each to be measured in the model with `choose.py`'s fitted cost (pieces, vertices, ranges, columns) over the survey grid before building it:
+   * **Merge sectors that render alike.** Two neighbouring sectors with the same floor, ceiling and flats whose lights fall in the same shade row (`light >> 3`), or close enough, draw identically, so the portal between them costs a range for nothing. Earlier only exact matches were looked for (none in E1M1). A tolerance of one shade row, and on steps of 8 units or less, should find some.
+   * **Simplify outlines.** Drop wall jogs, trims and alcoves shallower than a few units (a Douglas–Peucker pass on each sector's outline with an area bound), keeping every walkable path and the things' places. Each jog is 2–3 pieces, a vertex or two and, seen at a slant, a column or two of range setup.
+   * **Fewer steps.** Stairs of 8-unit steps cost a portal range per step; pairs of steps can merge into 16-unit ones (still under the 24-unit step limit). Lifts and doors stay as they are.
+   * **Merge collinear pieces** that the cutting leaves on one line (same front and back), and snap near-collinear vertices.
+   * **Distant detail per cell:** a second, coarser version of far geometry (pillars and steps beyond a distance drawn as their bounding walls), picked by the fog table's levels.
+   * **Decoration things:** lamps and columns far from the player could be dropped, or listed in fewer cells.
 6. ~~**A change of method for range setup.**~~ Measured and set aside (14 Dec). On 50 poses drawn from the survey's slowest 10 % (358 k M-cycles a view in `RenderView`, the rasteriser and `DrawThings`), `DoPiece` and what it calls cost 226 k a view:
    * **Drawing** (`DrawWall*`, `DrawPortal*`): 82 k.
    * **Range setup** (the line's distance, the per-column log sines, the shade, the edges): 76 k. It costs 1.05 k for a one-column range and 1.5–1.75 k for a wider one.
@@ -1230,7 +1244,7 @@ Where things stand: E1M1 is playable from start to exit with the pistol, shotgun
    * **Narrow ranges.** 14 of the 51 drawn ranges are one column wide, 9 of them because the piece itself is (far, short lines), and 8 more are two wide.
 
    Neither idea from the list pays. Reusing setup across frames while turning saves only the line's distance, since BA1, BA2 and the edges move with the view; turning frames are not the slow ones either. A one-column range already skips the slope, so a flat fill saves nothing more. With a one-column range at about 1 k of setup against 2 k in all, what is left would come from fewer ranges (simpler far geometry, item 5) rather than a cheaper method.
-7. **Cheap in-between frames below 20 fps.** Between full renders, show a coarser update of the current pose: interleaved (odd columns one frame, even the next) or focused on the edges, where the eye sees motion. The catch, measured: half resolution (§3.8) saves only 17 % of the renderer (cycle baselines 6.89 M against 8.35 M), since geometry and range setup do not shrink with the columns. So an in-between frame needs cheaper geometry first (item 4; item 6 found no cheaper method of range setup): reuse the last frame's vertex and range setup, shifted, and redraw only part of the columns.
+7. **Cheap in-between frames below 20 fps.** Between full renders, show a coarser update of the current pose: interleaved (odd columns one frame, even the next) or focused on the edges, where the eye sees motion. The catch, measured: half resolution (§3.8) saves only 17 % of the renderer (cycle baselines 6.89 M against 8.35 M), since geometry and range setup do not shrink with the columns. So an in-between frame needs cheaper geometry first (item 4; item 6 found no cheaper method of range setup): reuse the last frame's vertex and range setup, shifted, and redraw only part of the columns. Mock-up (model, 14 Dec): redrawing only the 12 outer columns a side costs 42 % of a full frame on the slowest poses (20 a side: 55 %). The seams where new edges meet the old centre are slight (dither would hide more), but the picture undulates, because the centre stays at the old pose while the edges move. Warping the centre toward the new pose would suppress that: turning is the timewarp's free shift (§3.6), and forward motion is a zoom about the horizon, which could be done by scaling the last frame's per-column span lists (run ends about the horizon row, columns picked nearest) and rasterising them again, about 30 k cycles, before drawing the new edges. One zoom fits one depth only, so near and far parts would still slide a little.
 8. **DOOM's own music as an option.** DOOM1.WAD holds `D_E1M1` (a 17 KB MUS lump, 96 s: two guitar parts, bass and drums). A build-time converter to the music driver's step format would put the bass or the lower guitar note on channel 3 and the drums on the noise channel, like the current riff, with the lead on pulse 2 yielding to effects. To check: the converted size against WRAMX bank 5 (the VBlank handler cannot switch ROM banks), and how the two guitar parts fold onto one channel. Squashware's shortened `d_e1m1.mus` (8.5 KB) is a fallback if it does not fit. Keep the original riff behind a toggle.
 9. **CGB hues** (Phase 7): a palette per material and floor shade bands, once the hues are chosen. Costs nothing per frame; the attribute map is written once per cell layout.
 10. **Procedural wall textures:** stripes and panels from the wall u coordinate (§6, Phase 7). Measure the cost per column in the model first.

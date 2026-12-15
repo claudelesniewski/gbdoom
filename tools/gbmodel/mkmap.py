@@ -65,29 +65,26 @@ def door_slots(Wc):
     return [s for s, sec in enumerate(Wc.sectors) if sec[1] <= sec[0]]
 
 
-# Moving floors (E1M1's specials; linuxdoom p_floor.c, p_plats.c). The kind 0 lowers once to the
-# highest neighbouring floor + 8 (special 36, turboLower); kind 1 is a platform that lowers to the
-# lowest neighbouring floor (or its own), waits 3 s and returns (special 88, downWaitUpStay). Both
-# move 4 units per tic. Triggers: walk-over lines (WAD line, its ends), the mover they start, and
+# Moving floors (linuxdoom p_floor.c, p_plats.c), from the map's specials (World.movers, made by
+# mapcomp's cells.specials): the kind 0 lowers once to the highest neighbouring floor + 8
+# (special 36, turboLower); kind 1 is a platform that lowers to the lowest neighbouring floor (or
+# its own), waits 3 s and returns (special 88, downWaitUpStay). Both move 4 units per tic.
+# Triggers (World.triggers): walk-over lines (WAD line, its ends), the mover they start, and
 # whether they work again (WR) or once (W1).
-MOVERS = ((59, 0), (70, 1))
-TRIGGERS = ((308, (2912, -4160), (3104, -4160), 0, False),
-            (195, (2752, -3048), (3048, -2880), 1, True))
 
 
-# Sector light effects (E1M1's specials; linuxdoom p_lights.c): the kind 0 blinks at random
+# Sector light effects (linuxdoom p_lights.c; World.lights, from the map's specials): the kind 0 blinks at random
 # (special 1, P_SpawnLightFlash), 1 glows (special 8, P_SpawnGlowingLight), 2 strobes slowly in
 # sync (special 12, P_SpawnStrobeFlash(SLOWDARK, 1)). Sectors with the same kind and lights share
 # a light slot (k + 1). The renderer dims every light row of a slot's sectors by
 # max >> 3 - light >> 3, the current light, never below row 0.
-LIGHTS = ((40, 0), (44, 1), (45, 1), (72, 2))
 WLIGHT = 0xCEC0
 
 
 def light_slots(W):
     """[(kind, max light, min light, [sectors])] in slot order (slot k + 1)."""
     out = []
-    for s, kind in LIGHTS:
+    for s, kind in W.lights:
         mx = W.sectors[s][2]
         mn = min([mx] + [W.sectors[n][2] for n in neighbours(W, s)])
         if kind == 2 and mn == mx:
@@ -148,7 +145,7 @@ def neighbours(W, s):
 def movers(W):
     """Per mover: (sector, slot + 1, kind, low, high, start)."""
     out = []
-    for k, (s, kind) in enumerate(MOVERS):
+    for k, (s, kind) in enumerate(W.movers):
         f = W.sectors[s][0]
         nf = [W.sectors[b][0] for b in neighbours(W, s)]
         if kind == 0:
@@ -182,7 +179,7 @@ def build(T, W, doors=()):
     slot1.update({m[0]: m[1] for m in movers(W)})
     assert len(doors) <= 4 and not set(doors) & {m[0] for m in movers(W)}
     lslot = {s: k + 1 for k, sl in enumerate(light_slots(W)) for s in sl[3]}
-    assert len(lslot) == len(LIGHTS)
+    assert len(lslot) == len(W.lights)
     for s, (fl, ce, light, sky, fmat, cmat) in enumerate(W.sectors):
         sc = 5 if sky else T.shade(light, LOG_CEIL_Z >> 7)
         sf = T.shade(light + (48 if fmat == 1 else 0), LOG_FLOOR_Z >> 7)
@@ -217,7 +214,6 @@ def build(T, W, doors=()):
 
 
 RADIUS, STEP, HEIGHT, NEAR = 16, 24, 56, 3
-START = (1056, -3616, 0x4000)
 
 
 STEPS = ((1, 0), (-1, 0), (0, 1), (0, -1))     # NudgeView's unit steps, by push code
@@ -456,10 +452,10 @@ if __name__ == "__main__":
         for i, k, lo, hi in dyn:
             f.write(f"    db $C0 + {i}, {k}\n    dw {lo} ^ $8000, {hi} ^ $8000\n")
         f.write("ENDM\n")
-        f.write(f"DEF NTRIG EQU {len(TRIGGERS)}\n")
+        f.write(f"DEF NTRIG EQU {len(W.triggers)}\n")
         f.write("MACRO TRIGTAB                  ; per trigger: ax ay dx dy, mover, repeat, 0, 0 (flags for\n"
                 "                               ; Cross), bounding box + RADIUS: x0 x1 y0 y1 (^ $8000)\n")
-        for line, (ax, ay), (bx, by), k, rep in TRIGGERS:
+        for line, (ax, ay), (bx, by), k, rep in W.triggers:
             f.write(f"    dw {ax}, {ay}, {bx - ax}, {by - ay}   ; line {line}\n    db {k}, {int(rep)}, 0, 0\n"
                     f"    dw {min(ax, bx) - RADIUS} ^ $8000, {max(ax, bx) + RADIUS} ^ $8000, "
                     f"{min(ay, by) - RADIUS} ^ $8000, {max(ay, by) + RADIUS} ^ $8000\n")
@@ -475,8 +471,14 @@ if __name__ == "__main__":
             for r in light_rows(T, W, sl):
                 f.write(f"    db {r[0]}, {r[1]}, {r[2]}\n")
         f.write("ENDM\n")
-        sx, sy, sa = START                       # E1M1 player 1 start
+        sx, sy, sa = W.start                     # player 1's start (angle in degrees)
+        sa = round(sa * 65536 / 360) & 0xFFFF
         f.write(f"DEF START_X EQU {sx}\nDEF START_Y EQU {sy}\nDEF START_ANG EQU {sa}\n"
                 f"DEF START_CELL EQU {W.locate(sx, sy)}\n")
+        (ax, ay), (bx, by) = W.exit              # the exit switch: a box pressed against its
+        assert ax == bx, "a vertical exit line"  # front (right) side, as deep as the player's
+        x0 = ax + 1 if by > ay else ax - 32      # centre can come (RADIUS) plus slack
+        f.write(f"DEF EXIT_X0 EQU {x0}\nDEF EXIT_W EQU 32\nDEF EXIT_Y0 EQU {min(ay, by)}\n"
+                f"DEF EXIT_H EQU {abs(by - ay)}\n")
     print(f"{len(W.vx)} vertices, {len(W.cells)} cells, {sum(len(p) for _, p in W.cells)} pieces; "
           f"bank used up to ${end:04X}")
