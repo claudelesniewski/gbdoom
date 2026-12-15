@@ -28,6 +28,7 @@ DEF hMY0     EQU hR             ; a span's first row - 1
 DEF hMY1     EQU hR + 1         ; ... its last row
 DEF hMP      EQU hR + 2         ; the column's next free mark page
 DEF hShD     EQU hR + 3         ; the seams' shade
+DEF hShDL    EQU hP + 2         ; ... on a portal's lower wall
 DEF hNS1     EQU hP             ; part 1's next seam column (2 x)
 DEF hNS2     EQU hP + 1
 

@@ -88,6 +88,83 @@ ENDC
     ld a, c
     cp MKOFS + NCOLS
     jp nz, .strip
+    ; fall through
+
+; Tile palettes (gbrender.Frame.attrs): wAttr[12t + k] = the hue (bits 5-7 of the shade byte) of
+; the span at row 8k + 4 of render column 4t + 2, from its lists bottom up: a span from row r covers
+; the tile rows from (r - 61) / 8 up to the last one not yet filled. Rows no span covers: hue 0.
+AttrPass:
+    ld hl, wAttr + 11           ; strip 0, tile row 11
+    ld e, 2 * 2                 ; the list offset of column 4t + 2
+.strip:
+    ld d, HIGH(wPtr)
+    ld a, [de]
+    ldh [hYC], a                ; one past the bottom list's last page
+    inc e
+    ld a, [de]
+    ldh [hYF], a                ; the top list's first page
+    dec e
+    ld b, 11                    ; the next tile row to fill
+    ld d, LP0
+    ldh a, [hYC]
+    cp d
+    jr nz, .ent
+.totop:
+    ldh a, [hYF]
+    ld d, a
+    cp LP0 + NE
+    jr z, .rest
+.ent:                           ; DE = the entry
+    ld a, [de]                  ; r
+    sub YBIAS - 3
+    rrca
+    rrca
+    rrca
+    and $1F                     ; its first tile row, (r - 61) / 8
+    ld c, a
+    ld a, b
+    sub c
+    jr c, .adv                  ; none
+    ld c, a
+    ld a, b
+    sub c
+    dec a
+    ld b, a                     ; the next row to fill ($FF: none)
+    inc c                       ; tiles
+    inc e
+    ld a, [de]
+    dec e
+    rlca
+    rlca
+    rlca
+    and 7                       ; the hue
+.s: ld [hl-], a
+    dec c
+    jr nz, .s
+    bit 7, b
+    jr nz, .sdone
+.adv:
+    inc d
+    ldh a, [hYC]
+    cp d
+    jr z, .totop
+    ld a, d
+    cp LP0 + NE
+    jr nz, .ent
+.rest:
+    inc b
+    xor a
+.r: ld [hl-], a
+    dec b
+    jr nz, .r
+.sdone:
+    ld bc, 24                   ; HL = 12t - 1: the next strip's row 11
+    add hl, bc
+    ld a, e
+    add 8
+    ld e, a
+    cp 2 * NCOLS + 4
+    jp nz, .strip
     ret
 
 SECTION "raster", ROM0
@@ -127,9 +204,11 @@ ENDC
     ldh [hR + \1], a
     ld a, [hl]
 IF \1 % 2 == 0
+    add a                   ; (8 x: the hue in bits 5-7, for the tile palettes, goes)
     add a
     add a
-    add a
+ELSE
+    and 7                   ; the shade
 ENDC
     ldh [hS + \1], a
 ENDM
@@ -156,9 +235,11 @@ MACRO ADVANCE
     ldh [hR + \1], a
     ld a, [hl]
 IF \1 % 2 == 0
+    add a                   ; (8 x: the hue in bits 5-7, for the tile palettes, goes)
     add a
     add a
-    add a
+ELSE
+    and 7                   ; the shade
 ENDC
     ldh [hS + \1], a
 .skip\@:

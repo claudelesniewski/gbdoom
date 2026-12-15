@@ -149,6 +149,9 @@ def run_view(cpu, sym):
     return a, b, c
 
 
+WATTR = 0xAF00                       # gb/src/layout.inc wAttr: the tile palettes
+
+
 def main():
     rom = open(sys.argv[1], "rb").read()
     sym = load_sym(sys.argv[2])
@@ -176,12 +179,15 @@ def main():
             move_things(cpu, sym, R.things, W, col, orig, rng_m, x, y)
         f = R.render(x, y, ang, cell)
         cimg = f.cimage(R.half)
-        R.things.draw(cimg)
+        attrs = f.attrs(R.half)
+        R.things.draw(cimg, attrs)
         c = run_view(cpu, sym)[2]
         cyc.append(c)
         nvis.append(len(R.things.vis))
         got = strips_image(cpu)
         diff = [(yy, xx) for yy in range(96) for xx in range(160) if got[yy][xx] != cimg[yy][xx]]
+        gat = [[cpu.rd(WATTR + 12 * tt + k) for tt in range(20)] for k in range(12)]
+        diff += [("attr", k, tt) for k in range(12) for tt in range(20) if gat[k][tt] != attrs[k][tt]]
         if diff:
             bad += 1
             if bad <= 5:

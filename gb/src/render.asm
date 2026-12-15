@@ -397,24 +397,54 @@ LoadSector:
     ldh [hFH + 1], a
     ret
 
-; A = light slot (1..) -> hSC, hSF from wLight; A = the dim. Keeps BC, DE, HL.
+; A = light slot (1..), HL = the sector record + 7 -> hSC, hSF from wLight with the record's
+; hues; A = the dim. Keeps BC, DE, HL.
 LightSlot:
     push hl
-    call SlotAddr
-    ld a, [hl+]
-    ldh [hSC], a
-    ld a, [hl+]
+    push bc
+    ld b, a
+    dec l                       ; (records are 8-aligned)
+    dec l
+    ld a, [hl-]
+    and $E0
     ldh [hSF], a
     ld a, [hl]
+    and $E0
+    ldh [hSC], a
+    ld a, b
+    call SlotAddr
+    ldh a, [hSC]
+    or [hl]
+    ldh [hSC], a
+    inc l
+    ldh a, [hSF]
+    or [hl]
+    ldh [hSF], a
+    inc l
+    ld a, [hl]
+    pop bc
     pop hl
     ret
 
-; A = light slot -> hShadeC, hShadeF from wLight
+; A = light slot, HL = the sector record + 6 -> hShadeC, hShadeF from wLight with the
+; record's hues
 FogSlot:
-    call SlotAddr
-    ld a, [hl+]
-    ldh [hShadeC], a
+    ld b, a
+    dec l
+    ld a, [hl-]
+    and $E0
+    ldh [hShadeF], a
     ld a, [hl]
+    and $E0
+    ldh [hShadeC], a
+    ld a, b
+    call SlotAddr
+    ldh a, [hShadeC]
+    or [hl]
+    ldh [hShadeC], a
+    inc l
+    ldh a, [hShadeF]
+    or [hl]
     ldh [hShadeF], a
     ret
 
@@ -2033,7 +2063,10 @@ FogWall:
     ld h, a
     ld a, SHADEBANK
     ld [rROMB0], a
-    ld a, [hl]
+    ld b, [hl]
+    ldh a, [hShadeF]            ; the floor's hue
+    and $E0
+    or b
     ldh [hShadeW], a
     pop de
     xor a

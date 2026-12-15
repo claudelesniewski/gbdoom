@@ -26,7 +26,7 @@ hBBotF::    ds 2    ; portals: 8.8 row of the back sector's floor edge
 hBBotS::    ds 2
 hFirst::    ds 1    ; portals: first and last column (2x) left open, $FF = none
 hLast::     ds 1
-hShadeC::   ds 1    ; shade*4 of ceiling, wall, floor
+hShadeC::   ds 1    ; shades of ceiling, wall, floor (0..6 | hue << 5, hues.py)
 hShadeW::   ds 1
 hShadeF::   ds 1
 ; raster state
@@ -34,6 +34,7 @@ hCur::      ds 1
 hR::        ds 4    ; per column: top row of current span
 hP::        ds 4    ; per column: page of the current entry
 hE::        ds 4    ; per column: page one past the last bottom-list entry
+DEF hShadeL EQU hE  ; (during RenderView) a portal's lower wall shade: its own hue (TexHook)
 hT::        ds 4    ; per column: page of the first (lowest) top-list entry
 hS::        ds 4    ; per column: shade of current span (x8 for columns 0 and 2)
 hL::        ds 4    ; per column: 2*x, the entry offset within a list page

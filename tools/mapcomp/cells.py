@@ -331,6 +331,9 @@ def export(m, cells, path):
         f.write(f"walltex {len(tx)}\n")
         for r in tx:
             f.write(" ".join(map(str, r)) + "\n")
+        f.write(f"flats {len(m.sectors)}\n")       # each sector's floor and ceiling flat
+        for s in m.sectors:
+            f.write(f"{s.floorpic} {s.ceilpic}\n")
 
 
 def walltex(m, p):

@@ -15,7 +15,7 @@ Layout (bank-relative addresses, bank mapped at $4000):
         units above the floor), pointer to the column table (2), kind: bit 0 picked up when
         touched, bit 1 counted in the level's items tally, bit 2 rotates: the next 4 sprites
         are its rotations 2-5 (DOOM's A2A8, A3A7, A4A6, A5; 6-8 are 4-2 mirrored), bit 3 its
-        column table and runs are in the second sprite bank
+        column table and runs are in the second sprite bank, bits 4-6 its hue (hues.py)
   $4E00 thing lists: count, thing ids; column tables: per texel column a pointer to its
         runs: count, then (first texel row + RUN_J, end texel row + RUN_J, 2 colour + RUN_C)
         per run: offsets of the row table and of the colour's row writer in the slot page
@@ -34,6 +34,7 @@ import sys
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "mapcomp"))
 import wad as wadlib                     # noqa: E402
 from gbrender import World, RUN_J, RUN_C  # noqa: E402
+import hues                              # noqa: E402
 
 CELLTAB, THINGS, SPRITES, DATA = 0x4000, 0x4400, 0x4C00, 0x4E00
 ROTATIONS = ("A1", "A2A8", "A3A7", "A4A6", "A5")
@@ -213,7 +214,8 @@ def build(w, m, W):
             ptr2 = p
         else:
             ptr = p
-        struct.pack_into("<BBBhHB", rom, SPRITES - 0x4000 + 8 * s, tw, th, lo, to, ctab, kind)
+        struct.pack_into("<BBBhHB", rom, SPRITES - 0x4000 + 8 * s, tw, th, lo, to, ctab,
+                         kind | hues.sprite_hue(names[s]) << 4)
     assert ptr <= 0x8000 and ptr2 <= ptr, (hex(ptr), hex(ptr2))   # (bank 2 ends first: MIRROR)
     return bytes(rom), ptr, names, sprites, things, lists, bytes(rom2[DATA - 0x4000:ptr2 - 0x4000]), nplaced
 

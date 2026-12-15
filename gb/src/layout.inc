@@ -24,5 +24,8 @@ DEF wRange    EQU $B2A0   ; range-setup temporaries, up to $B2CA
 DEF wTexV     EQU $B2CC   ; wall line variables (texture.inc), up to $B2FF
 DEF wDoorC    EQU $CEA0   ; current ceiling of door slot i at +2i (8 slots), read by the renderer
 DEF wMisc     EQU $CEB0   ; $CEB0-$CEBF free for demos (the game: music stub, wSfxId); stack grows down from $D000 to $CEC9
+DEF wAttr     EQU $AF00   ; per 8x8 tile of the view (row k, strip t at 12t + k): its BG palette,
+                          ; the hue at its sample pixel (AttrPass, then DrawThings; hues.py)
+DEF wAttrC    EQU $D000   ; (WRAMX bank 7, QBANK) the tile palettes as sent to VRAM (game: AttrCopy)
 DEF wLight    EQU $CEC0   ; light slot k (1-3) at +3(k-1): ceiling shade, floor shade, dim (rows)
     ASSERT LP0 - 1 == HIGH(wClip) && LOW(wClip) == 0 && LP0 + NE == HIGH(wPtr)
