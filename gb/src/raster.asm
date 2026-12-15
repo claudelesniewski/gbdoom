@@ -18,7 +18,8 @@ PatTab:
 
 ; Wall line marks (texture.inc) over the rastered frame: each darkens the two pixels of its
 ; column at its row, colour c to c - 1 (black to 1): plane 0 flips, plane 1 keeps a pixel's
-; bit only where plane 0's was set. In 40-column mode odd columns repeat the even ones' marks.
+; bit only where plane 0's was set. The grid's runs (grid.asm) likewise, row by row, from the
+; even columns over 2 columns (GSTEP). In 40-column mode odd columns repeat the even ones' marks.
 SECTION "marklines", ROMX[$7700], BANK[PATBANK]
 
 ; Column \1 (0..3) of the strip whose first byte is DE; C = MKOFS + its column.
@@ -55,6 +56,56 @@ ENDC
     cp MKR
     jr nz, .m\@
 .none\@:
+IF \1 % 2 == 0                  ; the grid's runs: in the even columns, over 2 columns (GSTEP)
+    ld h, GCN                   ; the grid's runs (grid.asm), in WRAMX bank GBANK
+    ld l, c
+    ld a, [hl]
+    and 15
+    jr z, .nor\@
+    rrca
+    ld b, a
+    ld a, c
+    sub MKOFS
+    swap a
+    ld l, a
+    and $0F
+    add HIGH(GRUNS)
+    ld h, a
+    ld a, l
+    and $F0
+    ld l, a
+.r\@:
+    push bc
+    ld a, GBANK
+    ldh [rSVBK], a
+    ld a, [hl+]                 ; 2 (first row - YBIAS)
+    ld b, [hl]                  ; rows
+    inc l
+    push hl
+    add e
+    ld l, a
+    adc d
+    sub l
+    ld h, a
+    ld a, [wGBk]
+    ldh [rSVBK], a
+.row\@:
+    ld a, [hl+]
+    or $FF ^ ($F0 >> (2 * \1))
+    and [hl]
+    ld [hl-], a
+    ld a, [hl]
+    xor $F0 >> (2 * \1)
+    ld [hl+], a
+    inc hl
+    dec b
+    jr nz, .row\@
+    pop hl
+    pop bc
+    dec b
+    jr nz, .r\@
+.nor\@:
+ENDC
 IF \1 % 2
     ldh a, [hHalf]
     and a
@@ -66,6 +117,8 @@ ENDC
 ENDM
 
 MarkLines:
+    ldh a, [rSVBK]
+    ld [wGBk], a
 IF DEF(STRIPS_HRAM)
     ldh a, [hStripHi]
     ld d, a

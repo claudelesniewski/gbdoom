@@ -222,10 +222,11 @@ for kind_imp in (False, True):
     bx, by = xy(b)
     tx, ty = bx, by + 50                      # in its path, towards the player
     put(t, tx, ty)
-    for k in range(10 * 60):
-        m[WGOD] = 0
+    py = ty + 60 if W.locate(ix, ty + 60) >= 0 else iy + 170   # the player well behind it: the
+    for k in range(10 * 60):                  # ball's step can land within his reach and the
+        m[WGOD] = 0                           # blocker's at once (he is tested first)
         if k % 8 == 0:
-            put(t, tx, ty); tele1(ix, iy + 170, 270)
+            put(t, tx, ty); tele1(ix, max(py, iy + 170), 270)
         pb.tick()
         if rec(b)[13] != 4:
             break

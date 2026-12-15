@@ -21,6 +21,7 @@ INCLUDE "vertex.asm"
 INCLUDE "column.asm"
 INCLUDE "raster.asm"
 INCLUDE "render.asm"
+INCLUDE "grid.asm"
 
 SECTION "map", ROMX[$4000], BANK[MAPBANK]
     INCBIN "map.bin"

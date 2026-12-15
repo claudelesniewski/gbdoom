@@ -29,3 +29,26 @@ DEF wAttr     EQU $AF00   ; per 8x8 tile of the view (row k, strip t at 12t + k)
 DEF wAttrC    EQU $D000   ; (WRAMX bank 7, QBANK) the tile palettes as sent to VRAM (game: AttrCopy)
 DEF wLight    EQU $CEC0   ; light slot k (1-3) at +3(k-1): ceiling shade, floor shade, dim (rows)
     ASSERT LP0 - 1 == HIGH(wClip) && LOW(wClip) == 0 && LP0 + NE == HIGH(wPtr)
+
+; Floor and ceiling grids (gb/src/grid.asm). Per column x, at offset $A0 + x in the free tops
+; of WRAM0 pages $C1..$CD:
+DEF GLCX      EQU $C1     ; 2 pages (lo, hi): log2(80 |Dx|) * 64, Dx per unit of perpendicular depth
+DEF GLCY      EQU $C3     ; ... |Dy|
+DEF GKX       EQU $C5     ; 2 pages: the next drawn column's log less this one's, if its Dx has the
+                          ; same sign (else 0)
+DEF GKY       EQU $C7
+DEF GCFX      EQU $C9     ; floor cursors: LOW of the x family's next line in its list (bit 3: none)
+DEF GCFY      EQU $CA     ; ... the y family's
+DEF GCCX      EQU $CB     ; ceiling cursors
+DEF GCCY      EQU $CC
+DEF GCN       EQU $CD     ; LOW of its next run (GRUNS + 16 x + 2 n)
+DEF wGOn      EQU $C0F0   ; nonzero: the current cell has a grid
+DEF wGRF      EQU $C0F1   ; 112 + its floor's least row offset ($FF: none): a column's floor is tried if b >= it
+DEF wGRC      EQU $C0F2   ; 111 - its ceiling's (0: none): ... a column's ceiling if t <= it
+DEF wGBk      EQU $C0F3   ; the raster's WRAMX bank (MarkLines)
+DEF wGOff     EQU $C0F4   ; nonzero: no grid (the game: B + Start)
+DEF GBANK     EQU 7       ; WRAMX bank (QBANK) of the runs, tables and code:
+DEF GRUNS     EQU $D200   ; column x's runs at +16x: (2 (first row - YBIAS), rows), MAXR of them;
+                          ; at +14, +15 its cursors' start (GridLogs)
+DEF MAXR      EQU 7
+DEF GSTEP     EQU 2       ; the grid is found in every other column; MarkLines draws a run 2 columns wide

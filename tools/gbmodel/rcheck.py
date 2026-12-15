@@ -34,6 +34,16 @@ def marks(cpu, col):
     return [cpu.rd((MKN + 1 + j) * 256 + MKOFS + col) // 2 + YBIAS for j in range(n)]
 
 
+GCN, GRUNS = 0xCD, 0x200               # grid runs (gb/src/layout.inc): counts, and in WRAMX bank 7
+
+
+def runs(cpu, col):
+    """Column col's grid runs (gb/src/grid.asm): (first row, rows), in order."""
+    n = (cpu.rd(GCN * 256 + MKOFS + col) & 15) // 2
+    w = cpu.wram[7]
+    return [(w[GRUNS + 16 * col + 2 * j] // 2 + YBIAS, w[GRUNS + 16 * col + 2 * j + 1]) for j in range(n)]
+
+
 def main():
     rom = open(sys.argv[1], "rb").read()
     sym = load_sym(sys.argv[2])
@@ -94,7 +104,7 @@ def main():
             continue
         cyc.append(c)
         diff = [col for col in range(NCOLS) if lists(cpu, col) != (f.top[col], f.bot[col])
-                or marks(cpu, col) != f.marks[col]]
+                or marks(cpu, col) != f.marks[col] or runs(cpu, col) != f.runs[col]]
         if diff:
             bad += 1
             if bad <= 5:
@@ -103,6 +113,7 @@ def main():
                 print("   gb   ", lists(cpu, col))
                 print("   model", (f.top[col], f.bot[col]))
                 print("   marks", marks(cpu, col), f.marks[col])
+                print("   runs ", runs(cpu, col), f.runs[col])
     n = len(cyc)
     print(f"{len(rows)} views, {bad} differ")
     if cyc:

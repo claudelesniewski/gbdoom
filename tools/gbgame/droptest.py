@@ -90,7 +90,14 @@ def walk_onto(x, y):
         if W.locate(x + dx, y + dy) >= 0:
             break
     tele(x + dx, y + dy, ang)
-    run(12, key)
+    pb.button_press(key)                 # until 48 units walked, at most 60 frames: a slow
+    for _ in range(60):                  # frame can outlast a fixed hold
+        m[WGOD] = 3
+        pb.tick()
+        px, py = s16(m[0xB001] | m[0xB002] << 8), s16(m[0xB004] | m[0xB005] << 8)
+        if abs(px - x - dx) + abs(py - y - dy) >= 48:
+            break
+    pb.button_release(key)
     run(10)
 
 

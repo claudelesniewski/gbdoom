@@ -240,6 +240,20 @@ A one-column range costs 1,205 cycles instead of 2,012, and `RenderView` falls b
 | 21. Wall lines (feature) | 4.7 | 5.6 | 6.3 | 8.1 | 12.1 | 61% | 39% |
 | 22. Colour (feature) | 4.5 | 5.4 | 6.0 | 7.7 | 11.5 | 58% | 34% |
 
+**23. Floor and ceiling grids (feature)** (`grid.asm`, `column.asm` `GridGate` calls, `raster.asm` runs in `MarkLines`). A line every 64 units on every floor and non-sky ceiling, liquids plain; B + Start toggles it in the game (research doc §5.10). A feature, and an expensive one: `cyclecheck` +75 % (`RenderView` +91 %, raster +37 %), 40 columns +55 %; the survey's median falls from 11.5 to 6.4 fps. Baselines re-saved. Also two game fixes that slower frames exposed (trigger boxes, pickups along the move), which change no surveyed cost.
+
+| Round | p1 | p5 | p10 | p25 | median | ≥ 10 fps | ≥ 15 fps |
+|---|---|---|---|---|---|---|---|
+| 22. Colour (feature) | 4.5 | 5.4 | 6.0 | 7.7 | 11.5 | 58% | 34% |
+| 23. Floor and ceiling grids (feature) | 3.0 | 3.4 | 3.9 | 4.8 | 6.4 | 20% | 6% |
+
+**24. Grid in every other column** (`grid.asm` `GridGate`, `GridLogs`, `GridCursors`; `raster.asm` `MARKCOL`; `GSTEP` in `layout.inc`). The grid is found only in the even columns, and `MarkLines` draws each even column's runs over the odd one too (4 pixels wide). Lines stay connected but step in 4-pixel units; a run can reach a pixel past a wall edge. `cyclecheck` −20.1 % (`RenderView` −22.3 %, raster −12.6 %), 40 columns −3.8 % (it already drew only even columns). In the game, walking from the start, 7.9 → 9.6 fps with the grid (11.9 without). Baselines re-saved. Tried and dropped: every 4th column (stairs 8 pixels wide, too blocky); stepping 80 Dx linearly across the view instead of a log-cosine per column (bit-exact, but the 24-bit step and log lookup cost more than `LogCos`, +1.2 %); a coarser level of detail (`LOG375` 165 or 192: −2.1 % or −3.9 %, losing the far lines that show the recession). A checkerboard instead of lines was mocked in the model: finding the crossings costs the same, and filling the areas between them costs more raster than the line runs, so it is a look, not a saving.
+
+| Round | p1 | p5 | p10 | p25 | median | ≥ 10 fps | ≥ 15 fps |
+|---|---|---|---|---|---|---|---|
+| 23. Floor and ceiling grids (feature) | 3.0 | 3.4 | 3.9 | 4.8 | 6.4 | 20% | 6% |
+| 24. Grid in every other column | 3.5 | 4.2 | 4.7 | 5.8 | 8.1 | 34% | 13% |
+
 Where `RenderView` stands after rounds 11-18 (100 survey poses): `DoPiece` 23 %, `MakeEdge` 10 %, `ProjectThing` 6.6 %, `DrawWall` 6 %, `VertexAngleD` 6 %, `DrawWallS` 5 %; the rest is under 4 % each. The cuts left are a few cycles each; the next real gain needs a change of method (for example fewer pieces per frame, or cheaper column loops).
 
 **Not in the CDF** (they change no surveyed cost):

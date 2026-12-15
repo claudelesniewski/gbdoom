@@ -311,9 +311,9 @@ DoorTab:
 ; (DynTab, wDynPass, read by DoorShut in TryMove).
 
 ; Walk-over lines: crossing one (its side changes between two frames, and the point halfway
-; between the player's positions in those frames is within its ends' box + RADIUS) starts its
-; mover, if still; a W1 line works only once. (The halfway point: a slow frame can move the
-; player more than RADIUS past the line.)
+; between the player's positions in those frames is within its ends' box + RADIUS, and across the
+; line + TRIGHALF more, mkmap.py) starts its mover, if still; a W1 line works only once. (The
+; halfway point lies up to half a frame's move from the line: up to MAXTICKS x WALK diagonally.)
 DEF wTrOld EQU $B0A3            ; the player's x, y in the last frame
 DEF wTrMid EQU $B0A7            ; halfway from there to here
 MACRO HALF                      ; x (\1 = 0) or y (2)

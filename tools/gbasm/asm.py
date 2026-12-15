@@ -234,7 +234,7 @@ class Assembler:
     def cur_addr(self):
         if self.cur is None:
             raise AsmError("no SECTION active")
-        return self.cur["org"] + len(self.cur["data"])
+        return self.cur.get("load", self.cur["org"]) + len(self.cur["data"])
 
     def emit(self, bs, cycles=None, text=None):
         if self.cur is None:
@@ -621,16 +621,16 @@ class Assembler:
             self.sym_section[name] = self.cur["name"]
 
     def section(self, spec):
-        m = re.match(r'^"([^"]+)"\s*,\s*([A-Z0-9]+)(?:\[([^\]]+)\])?(?:\s*,\s*BANK\[([^\]]+)\])?(?:\s*,\s*ALIGN\[([^\]]+)\])?\s*$', spec, re.I)
+        m = re.match(r'^"([^"]+)"\s*,\s*([A-Z0-9]+)(?:\[([^\]]+)\])?(?:\s*,\s*BANK\[([^\]]+)\])?(?:\s*,\s*ALIGN\[([^\]]+)\])?(?:\s*,\s*LOAD\[([^\]]+)\])?\s*$', spec, re.I)
         if not m:
             raise AsmError(f"bad SECTION: {spec}")
-        name, region, org, bank, align = m.groups()
+        name, region, org, bank, align, load = m.groups()
         region = region.upper()
         bank = self.eval(bank) if bank else (1 if region in ("ROMX", "WRAMX") else 0)
         defaults = {"ROM0": 0x0000, "ROMX": 0x4000, "WRAM0": 0xC000, "WRAMX": 0xD000,
                     "HRAM": 0xFF80, "VRAM": 0x8000, "SRAM": 0xA000}
         if self.cur is not None:
-            self.region_ptr[(self.cur["region"], self.cur["bank"])] = self.cur_addr()
+            self.region_ptr[(self.cur["region"], self.cur["bank"])] = self.cur["org"] + len(self.cur["data"])
         key = (region, bank)
         if org is not None:
             org = self.eval(org)
@@ -644,6 +644,8 @@ class Assembler:
                                    "data": bytearray(), "listing": []}
         s = self.sections[name]
         s.update(region=region, bank=bank, org=org)
+        if load is not None:          # stored here, but run at the LOAD address (labels, jr, @)
+            s["load"] = self.eval(load)
         if self.pass_no in (1, 2) and len(s["data"]):
             raise AsmError(f"section {name} defined twice")
         self.cur = s
