@@ -2,6 +2,7 @@
 its floor; one that is seen is drawn, wakes, shows its firing frame and hurts the player (god
 mode off); the pistol kills it. Prints PASS or FAIL per step and ALL PASS at the end.
 usage: imptest.py ROM SYM CELLS THINGS.INC [OUT.png]"""
+import math
 import os
 import re
 import sys
@@ -88,11 +89,26 @@ def check(c, t):
 imps = [i for i in range(128) if rec(i)[15] == SPR_TROO and rec(i)[10]]
 print("imps", [(i, xy(i), rec(i)[10]) for i in imps])
 check(len(imps) == 4 and all(rec(i)[10] == 60 for i in imps), "4 imps, 60 health each")
-closet = [i for i in imps if W.cells[W.locate(*xy(i))][0] == 59]
+closet = [i for i in imps if W.cells[W.locate(*xy(i))][0] == 19]
 check(len(closet) == 2 and all(floor_of(i) == 96 for i in closet), "2 imps in the closet, at 96")
+imp = next(i for i in imps if W.cells[W.locate(*xy(i))][0] == 6)   # (picked now: step 1 can wake it)
 
-# 1. The imp in sector 74, seen from 72: drawn
-imp = next(i for i in imps if W.cells[W.locate(*xy(i))][0] == 74)
+# 1. Line 278 lowers the closet: its imps go down with it (first, while they sleep: once awake,
+# they walk out as it lowers)
+tele(3008, -4100, 270); run(30)
+run(25, "up")
+for _ in range(400):             # until the closet is down (wDoorC slot 5), before the imps,
+    if s16(m[0xCEAA] | m[0xCEAB] << 8) == -40:   # which may wake, walk out
+        break
+    m[WGOD] = 3
+    pb.tick()
+print("closet imps' floors", [floor_of(i) for i in closet])
+check(all(floor_of(i) == -40 for i in closet), "closet imps at -40")
+tele(3420, -3400, 270); run(16, "up")
+shots.append(pb.screen.image.convert("RGB"))
+
+
+# 2. The imp in sector 6, seen from 8: drawn
 x, y = xy(imp)
 tele(x, y + 170, 270); run(20)
 shots.append(pb.screen.image.convert("RGB"))
@@ -100,9 +116,9 @@ for _ in range(8):               # $FD, $FE: met or projected later in a pass th
     if m[WTHSLOT + imp] < 0xFD:
         break
     pb.tick()
-check(m[WTHSLOT + imp] < NVIS, "the imp in 74 is drawn")
+check(m[WTHSLOT + imp] < NVIS, "the imp in 6 is drawn")
 
-# 2. Awake and god mode off: it hurts the player
+# 3. Awake and god mode off: it hurts the player
 m[WHEALTH] = 100
 was = m[4, 0xD000 + 16 * imp + 13]; m[4, 0xD000 + 16 * imp + 13] = 0x80; m[4, 0xD000 + 16 * imp + 14] = 2
 if was in (0, 3):                                    # not thinking yet: onto the list (wActL)
@@ -125,10 +141,11 @@ print("health", m[WHEALTH], "imp state", hex(rec(imp)[13]))
 check(m[WHEALTH] < 100, "the imp hurts the player")
 check(fired is not None, "firing: its firing frame (extra + 2)")
 
-# 3. The pistol kills it
-for k in range(60):
+# 4. The pistol kills it (with bullets to spare: it is awake and moving, so shots miss)
+m[0xB0DA] = 200                  # wAmmo
+for k in range(60):                # from step 3's spot, aimed at the imp, which walks up
     ix, iy = xy(imp)
-    tele1(ix, iy + 170, 270)
+    tele1(x, y + 170, math.degrees(math.atan2(iy - y - 170, ix - x)) % 360)
     run(20, "a")
     if rec(imp)[10] == 0:
         break
@@ -136,14 +153,6 @@ run(60)
 shots.append(pb.screen.image.convert("RGB"))
 print("imp health", rec(imp)[10], "state", rec(imp)[13], "sprite", rec(imp)[6], "extra", rec(imp)[11])
 check(rec(imp)[10] == 0 and rec(imp)[13] == 3 and rec(imp)[6] == rec(imp)[11] + 1, "the pistol kills it: dead sprite")
-
-# 4. Line 308 lowers the closet: its imps go down with it
-tele(3008, -4100, 270); run(30)
-run(25, "up"); run(200)
-print("closet imps' floors", [floor_of(i) for i in closet])
-check(all(floor_of(i) == -40 for i in closet), "closet imps at -40")
-tele(3420, -3400, 270); run(16, "up")
-shots.append(pb.screen.image.convert("RGB"))
 
 if len(sys.argv) > 5 and shots:
     from PIL import Image

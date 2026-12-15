@@ -1,5 +1,5 @@
-"""Test E1M1's moving floors in PyBoy: the closet that line 308 lowers, the lift that line 195
-starts, and the lines next to them (passable only at some heights). The player is teleported
+"""Test the moving floors of the console E1M1 in PyBoy: the closet that line 278 lowers, the lift
+that line 178 starts, and the lines next to them (passable only at some heights). The player is teleported
 between the steps; the test prints PASS or FAIL per step and ALL PASS at the end.
 usage: lifttest.py ROM SYM CELLS [OUT.png]"""
 import math
@@ -59,37 +59,37 @@ def check(c, t):
     print(('PASS ' if c else 'FAIL ') + t)
     ok &= bool(c)
 
-# 1. The closet 59: shut from the nukage 57 before line 308 is crossed
+# 1. The closet 19: shut from the nukage 17 before line 278 is crossed
 tele(3420, -3400, 270); run(30); show('in 57, facing the closet')
-run(60, 'up'); show('walked south'); check(sec() == 57, 'closet blocked before the trigger')
-# 2. Cross line 308 (73 -> 72): the closet lowers to -40
+run(60, 'up'); show('walked south'); check(sec() == 17, 'closet blocked before the trigger')
+# 2. Cross line 278 (11 -> 8): the closet lowers to -40
 tele(3008, -4100, 270); run(30); show('in 73'); check(st(0) == 0 and floor(0) == 96, 'closet still')
-run(25, 'up'); show('crossed 308'); check(sec() == 72 and st(0) == 1, 'closet lowering')
+run(25, 'up'); show('crossed 278'); check(sec() == 8 and st(0) == 1, 'closet lowering')
 run(200); show('later'); check(floor(0) == -40 and st(0) == 0, 'closet at -40')
-# 3. Into the closet from 57, and on into 58
+# 3. Into the closet from 17, and on into 18
 tele(3420, -3400, 270); run(30)
-run(16, 'up'); show('walked into the closet'); check(sec() == 59, 'in the closet'); shot()
+run(16, 'up'); show('walked into the closet'); check(sec() == 19, 'in the closet'); shot()
 px, py = pos()                  # aim at a point in 58 (a fixed heading can catch the wall)
-setang(math.degrees(math.atan2(-3617 - py, 3373 - px)) % 360); run(60, 'up'); show('on into 58'); check(sec() == 58, 'in 58')
-# 4. The lift 70, up: blocked from 58
-tele(3480, -3872, 0); run(30); show('58 west of the lift'); shot()
-run(60, 'up'); show('walk east'); check(sec() == 58, 'lift blocked while up')
-# 5. Cross line 195 (60 -> 71): the lift lowers
-tele(2950, -3040, 120); run(30); show('in 60 by line 195'); check(st(1) == 0, 'lift still')
+setang(math.degrees(math.atan2(-3617 - py, 3373 - px)) % 360); run(60, 'up'); show('on into 18'); check(sec() == 18, 'in 18')
+# 4. The lift 29, up: blocked from 18
+tele(3480, -3872, 0); run(30); show('18 west of the lift'); shot()
+run(60, 'up'); show('walk east'); check(sec() == 18, 'lift blocked while up')
+# 5. Cross line 178 (20 -> 13): the lift lowers
+tele(2950, -3040, 120); run(30); show('in 20 by line 178'); check(st(1) == 0, 'lift still')
 pb.button_press('up')            # walk until over the line (a fixed count is marginal: the distance
 for _ in range(40):              # walked in n frames shifts with frame timing)
     m[0xB0D9] = 3; pb.tick()
-    if sec() != 60: break
+    if sec() != 20: break
 pb.button_release('up')
-run(0); show('crossed 195'); check(st(1) == 1, 'lift lowering')
+run(0); show('crossed 178'); check(st(1) == 1, 'lift lowering')
 tele(3480, -3872, 0); run(60); show('back by the lift'); check(floor(1) == -48 and st(1) == 2, 'lift down, waiting')
 shot()
-run(25, 'up'); show('onto the lift'); check(sec() == 70, 'on the lift'); e0 = eye()
-run(300); show('ridden up'); check(floor(1) == 104 and st(1) == 0 and sec() == 70 and eye() == e0 + 152, 'ridden up to 104')
+run(25, 'up'); show('onto the lift'); check(sec() == 29, 'on the lift'); e0 = eye()
+run(300); show('ridden up'); check(floor(1) == 104 and st(1) == 0 and sec() == 29 and eye() == e0 + 152, 'ridden up to 104')
 shot()
-run(40, 'up'); show('east onto the ledge'); check(sec() == 62, 'on the ledge 62'); shot()
-# 6. WR: again; standing on the ledge, the lift goes down without us; 70 -> 62 blocked from below
-tele(2950, -3040, 120); run(30); run(20, 'up'); check(st(1) == 1, 'line 195 works again')
+run(40, 'up'); show('east onto the ledge'); check(sec() == 22, 'on the ledge 22'); shot()
+# 6. WR: again; standing on the ledge, the lift goes down without us; 29 -> 22 blocked from below
+tele(2950, -3040, 120); run(30); run(20, 'up'); check(st(1) == 1, 'line 178 works again')
 def until(f, n=600):
     for _ in range(n):
         if f(): return True
@@ -99,18 +99,18 @@ tele(3640, -3872, 180); run(10); show('on the ledge')
 check(until(lambda: st(1) == 2), 'lift down again, waiting')
 seen = []
 pb.button_press('up')
-for _ in range(20):                         # until in 58, at most 60 frames: how many frames the
+for _ in range(20):                         # until in 18, at most 60 frames: how many frames the
     for _ in range(3): m[0xB0D9] = 3; pb.tick()   # walk takes depends on the frames' timing
     seen.append(sec())
-    if seen[-1] == 58:
+    if seen[-1] == 18:
         break
 pb.button_release('up')
 show('walked west off the ledge'); print('sectors', seen)
-check(70 in seen and seen[-1] == 58, 'stepped down onto the lift and off it into 58')
+check(29 in seen and seen[-1] == 18, 'stepped down onto the lift and off it into 18')
 until(lambda: st(1) == 0)
-tele(2950, -3040, 120); run(30); run(20, 'up'); check(st(1) == 1, 'line 195 again')
+tele(2950, -3040, 120); run(30); run(20, 'up'); check(st(1) == 1, 'line 178 again')
 tele(3561, -3872, 0); run(10); check(until(lambda: st(1) == 2), 'lift down')
-run(30, 'up'); show('walk east at the bottom'); check(sec() == 70, 'ledge blocked from the bottom')
+run(30, 'up'); show('walk east at the bottom'); check(sec() == 29, 'ledge blocked from the bottom')
 print('ALL PASS' if ok else 'SOME FAIL')
 if len(sys.argv) > 4:
     from PIL import Image

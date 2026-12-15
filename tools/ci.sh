@@ -1,14 +1,14 @@
 #!/bin/sh
-# Build everything from wad/DOOM1.WAD on a fresh clone, then check the renderer: tcheck
-# compares the ROM's frames with the model pixel for pixel (walls, floors and things, also
-# with moved things and drops), relistcheck the game's Relist with mover_cells, and
-# boxcheck TryAt's clear boxes against TryMove,
+# Build everything from wad/DOOM1.WAD and wad/e1m1.wad (the console E1M1, tools/mapcomp/map.sh)
+# on a fresh clone, then check the renderer: tcheck compares the ROM's frames with the model pixel
+# for pixel (walls, floors and things, also with moved things and drops), relistcheck the game's
+# Relist with mover_cells, and boxcheck TryAt's clear boxes against TryMove,
 # cyclecheck the M-cycles of 50 fixed views with docs/data/cycles-baseline*.csv, and the game
 # tests (tools/gbgame/*test.py, in PyBoy) play out combat, pickups, the lift and the lights.
 # Fails on any differing view, a cycle regression or a failed game test. About 2 minutes.
 # Run from the repository root.
 set -e
-python3 tools/mapcomp/build.py wad/DOOM1.WAD E1M1 build/maps > /dev/null
+sh tools/mapcomp/map.sh > /dev/null
 sh tools/gbgame/build.sh > /dev/null
 python3 tools/gbasm/asm.py gb/rtest/rtest.asm -I gb/include -I gb/src -I build/tables -I build/map \
     -o build/rtest.gbc --sym build/rtest.sym

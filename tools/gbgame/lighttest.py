@@ -1,7 +1,8 @@
-"""Test E1M1's light effects in PyBoy: the blinking (sector 40), glowing (44, 45) and strobing
-(72) sectors step by DOOM's rules (linuxdoom p_lights.c), and wLight always holds the shades and
-dim of each slot's current light (the step and wLight can be a frame apart). Prints PASS or FAIL per step and ALL PASS at the end; with
-OUT.png, saves the strobe and the blink at their bright and dark lights.
+"""Test the map's light effects in PyBoy: the blinking, glowing (if the map has any) and strobing
+sectors step by DOOM's rules (linuxdoom p_lights.c), and wLight always holds the shades and dim
+of each slot's current light (the step and wLight can be a frame apart). The console E1M1 has a
+blinking sector (65) and a strobing one (8), no glowing one. Prints PASS or FAIL per step and
+ALL PASS at the end; with OUT.png, saves the strobe and the blink at their bright and dark lights.
 usage: lighttest.py ROM SYM TABLES CELLS [OUT.png]"""
 import os
 import sys
@@ -43,8 +44,9 @@ def tele1(x, y, ang):
     m[0xB030] = a & 255; m[0xB031] = a >> 8
 
 
-check([s[:3] for s in slots] == [(0, 255, 144), (1, 255, 128), (2, 255, 128)],
-      f"slots: blink 255/144, glow 255/128, strobe 255/128 ({[s[:3] for s in slots]})")
+KIND = {s[0]: k for k, s in enumerate(slots)}    # light kind -> its (first) slot
+check(sorted(s[:3] for s in slots) == [(0, 255, 144), (2, 255, 128)],
+      f"slots: blink 255/144, strobe 255/128 ({[s[:3] for s in slots]})")
 seen = [[] for _ in slots]
 bad = run = 0
 for f in range(3000):
@@ -61,16 +63,18 @@ for f in range(3000):
     else:
         run = 0
 check(bad <= 1, f"wLight holds each slot's shades and dim (out of step for {bad} frames at most)")
-b, g, s = (set(v) for v in seen)
-print("blink", seen[0][:12], "glow", sorted(g), "strobe", seen[2][:8])
-check(b == {255, 144} and len(seen[0]) > 20, f"the blink toggles 255/144 ({len(seen[0])} changes)")
-# Lights steps every tick of a pass at once, so a fast pass can skip a step: the glow's values
-# must be its 8s, reach both ends and move by at most 4 steps (a pass is under 4 VBlanks).
-gs = [v for v in seen[1] if v != 255]
-check(g - {255} <= set(range(135, 248, 8)) and {135, 247} <= g and len(g - {255}) >= 8 and seen[1].count(255) <= 1
-      and all(abs(a - b) <= 32 for a, b in zip(gs, gs[1:])),
-      f"the glow runs 247 ... 135 by 8s, {len(g - {255})} of 15 seen (255 only at the start)")
-check(s == {255, 128} and len(seen[2]) > 20, f"the strobe toggles 255/128 ({len(seen[2])} changes)")
+B, S = seen[KIND[0]], seen[KIND[2]]
+print("blink", B[:12], "strobe", S[:8])
+check(set(B) == {255, 144} and len(B) > 20, f"the blink toggles 255/144 ({len(B)} changes)")
+if 1 in KIND:
+    # Lights steps every tick of a pass at once, so a fast pass can skip a step: the glow's values
+    # must be its 8s, reach both ends and move by at most 4 steps (a pass is under 4 VBlanks).
+    G = seen[KIND[1]]
+    g, gs = set(G), [v for v in G if v != 255]
+    check(g - {255} <= set(range(135, 248, 8)) and {135, 247} <= g and len(g - {255}) >= 8
+          and G.count(255) <= 1 and all(abs(a - b) <= 32 for a, b in zip(gs, gs[1:])),
+          f"the glow runs 247 ... 135 by 8s, {len(g - {255})} of 15 seen (255 only at the start)")
+check(set(S) == {255, 128} and len(S) > 20, f"the strobe toggles 255/128 ({len(S)} changes)")
 
 
 def frames_at(k, levels, x, y, ang, n=600):
@@ -99,7 +103,7 @@ def frames_at(k, levels, x, y, ang, n=600):
 shots = []
 for i in range(128):                 # no monsters in the pictures
     m[0xA000 + i] = 1
-for k, (x, y, ang) in ((2, (3008, -4100, 270)), (0, (1056, -3400, 270))):
+for k, (x, y, ang) in ((KIND[2], (3008, -4100, 270)), (KIND[0], (1056, -3400, 270))):
     fr = frames_at(k, (255, slots[k][2]), x, y, ang)
     differ = len(fr) == 2 and fr[255].tobytes() != fr[slots[k][2]].tobytes()
     check(differ, f"slot {k} looks different at {255} and {slots[k][2]}")

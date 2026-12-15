@@ -87,7 +87,7 @@ def check(c, t):
 
 barrels = [i for i in range(128) if rec(i)[10] == 20 and rec(i)[12] == 0]
 print(len(barrels), "barrels")
-check(len(barrels) == 6 and all(rec(i)[13] == 0 for i in barrels), "barrels: 20 health, no pain chance, still")
+check(len(barrels) == 5 and all(rec(i)[13] == 0 for i in barrels), "barrels: 20 health, no pain chance, still")
 
 
 def spot(b, d):

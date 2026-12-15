@@ -103,7 +103,7 @@ def check(c, t):
 
 
 imps = [i for i in range(128) if rec(i)[15] == SPR_TROO and rec(i)[10]]
-imp = next(i for i in imps if W.cells[W.locate(*xy(i))][0] == 74)
+imp = next(i for i in imps if W.cells[W.locate(*xy(i))][0] == 6)
 x, y = xy(imp)
 check(all(rec(i)[6] == SPR_BAL1 and rec(i)[13] == 0 for i in range(FIRSTMISS, 128)),
       f"{128 - FIRSTMISS} fireball slots, idle")

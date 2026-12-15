@@ -56,7 +56,7 @@ def check(c, t):
 
 check(all(tgt(i) == 0 for i in range(128)), "no monster starts with a monster target")
 imp = next(i for i in range(FIRSTMISS) if rec(i)[15] == SPR_TROO and rec(i)[10]
-           and W.cells[W.locate(*xy(i))][0] == 74)
+           and W.cells[W.locate(*xy(i))][0] == 6)
 zom = next(i for i in range(FIRSTMISS) if rec(i)[10] and rec(i)[12] == 200 and rec(i)[15] != SPR_TROO)
 ix, iy = xy(imp)
 put(zom, ix, iy + 120)

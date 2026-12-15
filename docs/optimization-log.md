@@ -212,6 +212,13 @@ A one-column range costs 1,205 cycles instead of 2,012, and `RenderView` falls b
 | 17. Octant from a table | 4.9 | 5.9 | 6.7 | 8.9 | 14.3 | 69% | 48% |
 | 18. Vertex clamp and exit | 4.9 | 5.9 | 6.7 | 8.9 | 14.3 | 69% | 48% |
 
+**19. Console E1M1** (this PR). The game now uses the E1M1 of the squashware console set (`tools/mapcomp/map.sh`, §5.7 of the research doc): 174 cells and 882 pieces against 190 and 978, with the round 18 renderer. `map.sh shareware` still builds the original map, and that ROM is byte-identical to round 18's. Over the survey's poses `RenderView` falls from 113.6 k to 101.1 k M-cycles on average (p90 236.6 k to 204.9 k), `DrawThings` from 8.9 k to 5.3 k. The survey has 8104 standable poses against 7960, so the CDFs compare slightly different pose sets.
+
+| Round | p1 | p5 | p10 | p25 | median | ≥ 10 fps | ≥ 15 fps |
+|---|---|---|---|---|---|---|---|
+| 18. Vertex clamp and exit | 4.9 | 5.9 | 6.7 | 8.9 | 14.3 | 69% | 48% |
+| 19. Console E1M1 | 5.6 | 6.9 | 7.8 | 10.1 | 15.8 | 76% | 52% |
+
 Where `RenderView` stands after rounds 11-18 (100 survey poses): `DoPiece` 23 %, `MakeEdge` 10 %, `ProjectThing` 6.6 %, `DrawWall` 6 %, `VertexAngleD` 6 %, `DrawWallS` 5 %; the rest is under 4 % each. The cuts left are a few cycles each; the next real gain needs a change of method (for example fewer pieces per frame, or cheaper column loops).
 
 **Not in the CDF** (they change no surveyed cost):

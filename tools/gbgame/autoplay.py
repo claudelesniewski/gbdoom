@@ -26,7 +26,8 @@ from gbrender import World               # noqa: E402
 from pyboy import PyBoy                  # noqa: E402
 
 rom, sym, col, W = sys.argv[1], load_sym(sys.argv[2]), open(sys.argv[3], "rb").read(), World(sys.argv[4])
-EXIT = (2936, -4768)
+(EX, EY0), (_, EY1) = W.exit                 # in front of the exit switch (its east side)
+EXIT = (EX + 24, (EY0 + EY1) // 2)
 
 
 def recs(c):
@@ -34,7 +35,7 @@ def recs(c):
     return [struct.unpack_from("<hhhhHBB", col, p - 0x4000 + 12 * i) for i in range(n)]
 
 
-start, goal = W.locate(1056, -3616), W.locate(*EXIT)
+start, goal = W.locate(*W.start[:2]), W.locate(*EXIT)
 prev, q = {start: None}, collections.deque([start])
 while q:
     c = q.popleft()
