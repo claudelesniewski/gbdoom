@@ -228,6 +228,8 @@ class World:
                 if p.tex is not None:
                     up, mid, lo = p.tex[:3]
                     p.hue = (hues.name_hue(mid), 0) if p.kind == 0 else (hues.name_hue(up), hues.name_hue(lo))
+                    # the WAD's darker and lighter textures: a light offset (hues.ALBEDO)
+                    p.axis += hues.albedo(mid) if p.kind == 0 else (hues.albedo(up) + hues.albedo(lo)) // 2
 
     def convex(self, c):
         """Is cell c still convex with its vertices rounded to integers (no left turn)?"""
