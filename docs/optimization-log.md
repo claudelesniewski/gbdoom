@@ -258,6 +258,13 @@ A one-column range costs 1,205 cycles instead of 2,012, and `RenderView` falls b
 
 **DOOM's light** (not a round: `gen.shade_of`, `hues.FLATALB`, `plane_shade`). The shade table follows DOOM's light diminishing (gain 1.3), floors and ceilings take their flats' brightness, the sky is shade 4; checked against DOOM itself with `tools/doomref/` (research doc §5.9). Mean luma by screen third 147/123/131 → 102/91/84 (DOOM 93/72/59). `cyclecheck` −0.48 % (40 columns −0.46 %), so no survey. Baselines re-saved.
 
+**25. Patterns per flat, first stage (feature)** (`grid.asm` `GridCtx`, `GridCol`, `GridBegin`, `GridCursors`; `gbrender.GPAT`; `gpat.bin`). Each flat picks from four line families, x and y every 64 units (set A) and the lines halfway between (set B, with its own least offset, so it fades to set A with distance); the mottled rock, metal, carpet and lights are plain (research doc §5.11). Surveyed against round 24 (whose survey predates DOOM's light, which cost −0.5 %): `cyclecheck` −2.7 % (40 columns −3.1 %), but up to +11 % on views full of 32-unit lines. The median and the share of poses at 10 fps rise (the courtyard is plain now), the slow tail is about flat: p10 4.66 → 4.56, the worst pose 2.56 → 2.46.
+
+| Round | p1 | p5 | p10 | p25 | median | ≥ 10 fps | ≥ 15 fps |
+|---|---|---|---|---|---|---|---|
+| 24. Grid in every other column | 3.5 | 4.2 | 4.7 | 5.8 | 8.1 | 34% | 13% |
+| 25. Patterns per flat, first stage (feature) | 3.4 | 4.1 | 4.6 | 6.0 | 8.5 | 40% | 17% |
+
 Where `RenderView` stands after rounds 11-18 (100 survey poses): `DoPiece` 23 %, `MakeEdge` 10 %, `ProjectThing` 6.6 %, `DrawWall` 6 %, `VertexAngleD` 6 %, `DrawWallS` 5 %; the rest is under 4 % each. The cuts left are a few cycles each; the next real gain needs a change of method (for example fewer pieces per frame, or cheaper column loops).
 
 **Not in the CDF** (they change no surveyed cost):
