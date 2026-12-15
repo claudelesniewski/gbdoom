@@ -47,9 +47,11 @@ PREFIX = (("NUKAGE", GREEN), ("STARTAN", TAN), ("STARG", OLIVE), ("BROWN", BROWN
           ("FLOOR5", BROWN), ("FLOOR7", BROWN))
 
 # Wall textures much darker or lighter than the WAD's typical wall (median texel luminance about
-# 95): light offset of the pieces they cover (World.colour), about 48 log2(lum / 95), clamped
-ALBEDO = {"COMPTALL": -32, "COMTAL02": -32, "COMPSPAN": -32, "COMPUTE2": -24, "NUKE24": -24,
-          "BROWNGRN": -32, "DOORTRAK": -16, "LITE5": 24}
+# 95): light offset of the pieces they cover (World.colour), about 64 log2(lum / 95), clamped.
+# 64 light units halve DOOM's brightness near full light (gen.doom_bright), so the offset scales
+# a surface's brightness by its texels'.
+ALBEDO = {"COMPTALL": -43, "COMTAL02": -43, "COMPSPAN": -43, "COMPUTE2": -32, "NUKE24": -32,
+          "BROWNGRN": -43, "DOORTRAK": -21, "LITE5": 32}
 
 # DOOM thing sprites (mkthings.SPRITE's lump prefixes) -> hue, from their mean colours in the WAD
 # (medikits, stimpacks and shell boxes keep red for their crosses and shells)
@@ -70,6 +72,23 @@ def name_hue(name):
         if name.startswith(p):
             return h
     return GREY
+
+
+# Flats: brightness factors, each flat's median texel luminance in the WAD over the typical
+# wall's 95 (FLAT14, pure blue, by eye, as luminance undercounts blue). DOOM's floors and
+# ceilings are about half as bright as its walls. Floor and ceiling shades are constant per
+# sector, made at map build (gen.shade_of), so the factor multiplies the brightness directly.
+# Liquids glow (x GLOW) so that nukage stays visible.
+FLATALB = {"MFLR8_1": 59, "FLOOR4_8": 47, "FLOOR7_1": 53, "FLOOR5_4": 72, "FLAT5_4": 91,
+           "CEIL5_1": 27, "TLITE6_6": 43, "TLITE6_4": 43, "TLITE6_5": 43, "FLAT23": 111,
+           "FLAT14": 72, "NUKAGE1": 39, "NUKAGE2": 39, "NUKAGE3": 39}
+GLOW = 1.6
+
+
+def flat_albedo(name):
+    name = (name or "-").upper()
+    a = FLATALB.get(name, 95) / 95
+    return a * GLOW if name.startswith(("NUKAGE", "FWATER", "LAVA", "BLOOD", "SLIME")) else a
 
 
 def albedo(name):

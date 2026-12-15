@@ -1154,6 +1154,24 @@ The model is the spec here too: `Frame.attrs` gives the 12 × 20 grid and `Thing
 
 ![Before (left) and after (right): the same six views with the hand-picked and the WAD-derived colours (model)](img/gbc-colour-wad.png)
 
+**DOOM beside the GBC (15 Dec).** `tools/doomref/` renders the same poses in DOOM itself. It builds doomgeneric (a port of id's source) with a platform layer, `shot.c`, that runs without a display, places the player at each listed pose and writes the 3D view (no status bar, weapon or messages). Monsters are kept from waking by giving the player no health. The map is the console E1M1 the GBC uses, with the three console texture names it lacks renamed to the stand-ins in `texlines.ALIAS`. `sheet.py` renders the model's views of the same poses and puts them side by side, at the GBC's eye height and 90° field of view, with DOOM's view cropped to the same focal length. It also prints each image's mean luma by screen third. Building and running:
+
+```
+sh tools/doomref/build.sh      # clones doomgeneric at a fixed commit into build/, writes build/doomshot
+sh tools/doomref/run.sh        # build/doomref/dN.ppm for tools/doomref/poses.txt
+python3 tools/doomref/sheet.py build/doomref sheet.png [GBCDIR ...]
+```
+
+**DOOM's light (15 Dec).** The first sheet showed that the geometry matches but the GBC was far too bright: mean luma by screen third (top, middle, bottom) 147, 123, 131 against DOOM's 93, 72, 59. Floors were worst: DOOM's flats are about half as bright as its walls, and ours were as bright or brighter. Three changes, all in tables and map build data, so they cost nothing at run time:
+
+* **The shade table follows DOOM's light diminishing** (`gen.doom_bright`, from `r_main.c`'s `scalelight` and `zlight`): colormap level (15 − light/16)·4 − 1280/z, clamped to 0..31, brightness (32 − level)/32. A wall's shade is the one whose brightness as seen is nearest 1.3 × that × a median texel (luminance 95 of 255) (`gen.shade_of`; `SHADEV` gives the 7 shades' brightness, with each dither mixed in linear light). The gain of 1.3 keeps it a little brighter than DOOM, for an LCD. The old table subtracted 0.1 per unit of depth from the light, so near walls in a light-160 room were a shade or two brighter than DOOM's and far ones went to black, where DOOM's stay at about a third of full brightness.
+* **Floors and ceilings take their flat's brightness.** Each flat has a brightness factor, its median texel luminance over 95 (`hues.FLATALB`): 0.28 for `CEIL5_1`, 0.5–0.6 for most floors, 1.17 for `FLAT23`. A sector's floor and ceiling are each one shade, made at map build (`plane_shade`, also for the light slots' rows), so the factor multiplies brightness directly. A light offset could not do this: DOOM's distance term saturates near full light, so in a light-255 room 64 light units darken a surface by only about a sixth. Ceilings are shaded as at depth 128 and floors at 192 (`CEIL_Z`, `FLOOR_Z`; before: 128 and 512, the floor a shade darker for contrast, which the flats' own brightness now gives). Liquids glow (× 1.6), replacing nukage's +48 light. Walls keep light offsets (`hues.ALBEDO`), now 64 log2(lum / 95): 64 light units halve the brightness near full light.
+* **The sky is shade 4**, not 5, nearer DOOM's grey clouds over dark hills.
+
+Result: 102, 91, 84 against DOOM's 93, 72, 59. Outdoor dirt is dark brown, nukage deep green, indoor ceilings dark grey and the light-panel ceilings brown. Grid lines stay visible on the darker floors. `cyclecheck` −0.48 % (40 columns −0.46 %): more of the view is in the dark shades. `rcheck` and `tcheck` 0 differing views; game tests pass. Two of the ten poses face a wall at close range and should be replaced.
+
+![DOOM (left), the GBC before (middle) and after (right): six of the ten poses (model)](img/gbc-doom-light.png)
+
 ### 5.10 Floor and ceiling grids (Phase 7, to-do item 10)
 
 DOOM's flats are mostly 64-unit tiles, and their seams recede to the horizon in rows that tell you how far away the floor is. The flats themselves are noise at 160 × 96, so the renderer now draws only the seams: a line every 64 units in x and in y, on every floor and on every ceiling that is not the sky. Liquids (nukage, water, lava, blood, slime) are left plain, as DOOM never tiles them. In the game, B + Start turns the grid off and on (Start alone still toggles the fog).
