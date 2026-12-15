@@ -1206,6 +1206,26 @@ The mock-up's choice for E1M1: MFLR8_1 grid (most ceilings, as now), FLOOR4_8 he
 
 ![Ten views: the grid only (left) against the patterns per flat, with wall patterns and decals (right) (model mock-up)](img/gbc-patterns-map.png)
 
+**First stage built (15 Dec): line sets per flat.** Each flat now picks from four line families: x and y lines every 64 units (set A, the grid as before) and the lines halfway between them (set B). Set B has its own least offset, sqrt(7.5 H) rows instead of sqrt(3.75 H), so a 32-unit pattern fades to its 64-unit lines with distance instead of turning to noise. E1M1's choice (`gbrender.GPAT`), from the WAD's flats:
+
+| Flat | Where | Lines |
+|---|---|---|
+| MFLR8_1 | most ceilings | 64 × 32 stone blocks (bricks later) |
+| FLAT5_4 | most floors, some ceilings | x lines 32 apart (its streaks) |
+| FLOOR4_8 | hex-tiled floors | the 64 grid (hexes later) |
+| FLOOR5_4 | brown pavers | 32 × 64 |
+| TLITE6_6 | light panels | the 32 grid |
+| FLOOR7_1, CEIL5_1, FLAT23, FLAT14, TLITE6_4 | courtyard rock, dark ceiling, metal, carpet, diamond light | plain |
+| liquids, sky | | plain |
+
+* **Data.** `gpat.bin` (bank 49 $7600, replacing `gridoff.bin`) holds a byte per sector: the floor's families in bits 0-3 (x A, y A, x B, y B), the ceiling's in bits 4-7.
+* **Code.** `GridCtx` patches `GridCol` only when a plane's families differ from the last cell's: a family that is off has its cursor test's `jr nz` turned into `jr`, so it is skipped as if all its lines were passed, and set B's two families sit behind one patched `jr` with set B's least offset patched in before them and set A's after. Set B's lists are on the free page $DE of bank 7 at the same low bytes as set A's ($C0-$FF), so a cursor's start is the same for both sets; set B's cursors use the odd column offsets of the cursor pages, which the grid (even columns only) left free. `GLC` and `GridCursors` moved to $DE00 to make room for the new code at $D900.
+* **Cost.** `cyclecheck`: total −2.7 % (40 columns −3.1 %), as the plain surfaces skip their lines; views with many 32-unit lines rise by up to 11 %. Per frame, set B adds its 4 lists (`GridBegin`) and its 4 cursors per drawn column (`GridCursors`), about 1.2 k M-cycles. Survey: see below.
+
+![DOOM (left), the line sets per flat (middle) and the single grid before (right): the carpet and the courtyard are plain as in DOOM, the pavers and stone blocks get their 32-unit lines](img/gbc-patterns-stage1.png)
+
+Next stages, in order: bricks (set B's lines drawn only in every other band of the other family: the crossing's position along its line from one more `EXPR` lookup), checkerboard fills between crossings, then diagonal and 60° families (diamonds, hexes).
+
 ---
 
 ## 6. Plan
@@ -1350,7 +1370,7 @@ Where things stand: E1M1 is playable from start to exit with the pistol, shotgun
 
 8. **DOOM's own music as an option.** DOOM1.WAD holds `D_E1M1` (a 17 KB MUS lump, 96 s: two guitar parts, bass and drums). A build-time converter to the music driver's step format would put the bass or the lower guitar note on channel 3 and the drums on the noise channel, like the current riff, with the lead on pulse 2 yielding to effects. To check: the converted size against WRAMX bank 5 (the VBlank handler cannot switch ROM banks), and how the two guitar parts fold onto one channel. Squashware's shortened `d_e1m1.mus` (8.5 KB) is a fallback if it does not fit. Keep the original riff behind a toggle.
 9. ~~**Colour.**~~ Done (15 Dec, §5.9): a hue per flat, wall texture and sprite, 7 palettes, chosen per 8×8 tile from the surface at its centre, things over walls; +5 % frame cost. Later: palettes per area (more than 7 hues across the level, swapped as the player moves), floor shade bands, and the weapon's colours.
-10. **Wall textures** (Phase 7). First step done (15 Dec, §5.8): trim lines and panel seams taken from the WAD's textures, stylised, at +34 % frame cost. Second step done (15 Dec, §5.10): floor and ceiling grids, a line every 64 units, so receding floors and ceilings show their perspective; liquids stay plain. They cost +75 % a frame (12.0 → 7.9 fps walking from the start), so in the game B + Start turns them off. Grid cost, first round done (15 Dec): found in every other column, −20 % a frame, 9.6 fps in the game. Next: fewer `GridCol` calls and patches (several windows per call), or let the fog governor drop the grid in slow views. Colours taken from the WAD (15 Dec, §5.9). Next (now): a pattern per flat and some for walls, with decals (§5.11, mocked up in the model). Build the crossing method's extensions first (diagonal and 60° families, segment masks, fills between crossings), as a data-driven table per flat; then decide on per-row stepping for mottle and lights by a prototype's measured cost. Then cheaper line setup (lazy marks, seams from the visible range, skip empty columns in `MarkLines`), and redo the in-between animation on textured walls.
+10. **Wall textures** (Phase 7). First step done (15 Dec, §5.8): trim lines and panel seams taken from the WAD's textures, stylised, at +34 % frame cost. Second step done (15 Dec, §5.10): floor and ceiling grids, a line every 64 units, so receding floors and ceilings show their perspective; liquids stay plain. They cost +75 % a frame (12.0 → 7.9 fps walking from the start), so in the game B + Start turns them off. Grid cost, first round done (15 Dec): found in every other column, −20 % a frame, 9.6 fps in the game. Next: fewer `GridCol` calls and patches (several windows per call), or let the fog governor drop the grid in slow views. Colours taken from the WAD (15 Dec, §5.9). Next (now): a pattern per flat and some for walls, with decals (§5.11, mocked up in the model). First stage done (15 Dec, §5.11): line sets per flat (64- and 32-unit lines, or plain). Build the crossing method's other extensions next (diagonal and 60° families, segment masks, fills between crossings), as a data-driven table per flat; then decide on per-row stepping for mottle and lights by a prototype's measured cost. Then cheaper line setup (lazy marks, seams from the visible range, skip empty columns in `MarkLines`), and redo the in-between animation on textured walls.
 
 11. **Check on real hardware.** Everything so far is measured in PyBoy. Run the ROM on a real GBC (flash cart), or at least in a cycle-accurate emulator (SameBoy), to confirm HDMA and GDMA timing, the LYC interrupts and the frame pacing.
 12. **Timewarp for walking** (experiment, deferred; notes in the earlier list below).

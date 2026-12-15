@@ -478,9 +478,9 @@ if __name__ == "__main__":
             for c in (hues.HURT if hurt and k != 1 else hues.PALETTES[k]):
                 pal += hues.rgb555(c).to_bytes(2, "little")
     open(os.path.join(sys.argv[3], "palettes.bin"), "wb").write(pal)
-    # floor and ceiling grids (gb/src/grid.asm): per sector, World.gridoff (bit 0: no ceiling
-    # grid, the sky; bit 1: no floor grid, a liquid)
-    open(os.path.join(sys.argv[3], "gridoff.bin"), "wb").write(bytes(W.gridoff).ljust(256, b"\0"))
+    # floor and ceiling patterns (gb/src/grid.asm): per sector, World.gpat (the floor's line sets
+    # in bits 0-3, the ceiling's in bits 4-7)
+    open(os.path.join(sys.argv[3], "gpat.bin"), "wb").write(bytes(W.gpat).ljust(256, b"\0"))
     tst, tsl = build_tex(W)
     open(os.path.join(sys.argv[3], "texlists.bin"), "wb").write(tst)
     open(os.path.join(sys.argv[3], "texslots.bin"), "wb").write(tsl)

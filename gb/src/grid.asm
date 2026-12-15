@@ -1,6 +1,9 @@
-; Floor and ceiling grids: the lines x = 64 k and y = 64 k on every floor and every ceiling but
-; the sky, drawn as runs of darkened pixels over the raster like the wall line marks (the model:
-; tools/gbmodel/gbrender.py Renderer.grid; docs/gbc-renderer-research.md).
+; Floor and ceiling patterns: per flat, line sets drawn as runs of darkened pixels over the raster
+; like the wall line marks (the model: tools/gbmodel/gbrender.py GPAT, Renderer.grid;
+; docs/gbc-renderer-research.md). Set A: the lines x = 64 k and y = 64 k; set B: x = 64 k + 32
+; and y = 64 k + 32, with its own least offset, so a 32-unit pattern fades to its 64-unit lines
+; with distance. Each plane of a cell enables some of the four families (gpat.bin: the floor's
+; in bits 0-3, the ceiling's in 4-7); GridCtx patches GridCol for it.
 ;
 ; Column x's ray has the components Dx, Dy per unit of perpendicular depth (cos and sin of its
 ; angle over cos psi). On a plane H below or above the eye, the line at distance d along x
@@ -14,7 +17,7 @@
 ; too dense to draw (stop: so are all after it). A crossing gets the run from its row towards
 ; the same line's row in the next drawn column, one row at least, clipped to the window.
 ;
-; WRAMX bank GBANK, beside the queue (wAttrC .. $D17F, wQ from $DD00):
+; WRAMX bank GBANK, beside the queue (wAttrC .. $D17F, wQ $DD00 .. $DDDF, wLastQ from $DF00):
 DEF gMagic  EQU $D180       ; GMAGIC once the tables and code are in place
 DEF gView   EQU $D181       ; 3: the view angle and hHalf that the column logs are for
 DEF gXO     EQU $D184       ; GridCol: MKOFS + x
@@ -22,15 +25,22 @@ DEF gRP     EQU $D185       ; 2: ... the column's next run
 DEF gRec    EQU $D187       ; 2: GridLogs: the next run record's +14
 DEF gLc     EQU $D189       ; 2: ... L80 - log2 cos psi
 DEF gSt     EQU $D18B       ; ... the cursors' start for the x family
+DEF gPatF   EQU $D18C       ; GridCtx: the floor's families GridCol is patched for ($FF: none yet)
+DEF gPatC   EQU $D18D       ; ... the ceiling's
 DEF gGD     EQU $D1C0       ; log2 * 64 of the distances to the next 8 lines: x up, x down,
-                            ; y up, y down; 8 lo bytes, then 8 hi bytes each
+                            ; y up, y down; 8 lo bytes, then 8 hi bytes each (set A)
+DEF gGDB    EQU $DEC0       ; ... set B's: the same LOW bytes, so a cursor's start is the same
 DEF GEXPR   EQU $D700       ; 2^(i / 64) for i < 512, capped at 48
-DEF GCODE   EQU $D900       ; GridCol, GridLogs
+DEF GCODE   EQU $D900       ; GridCol, GLF, GridLogs
+DEF GCODE2  EQU $DE00       ; GLC, GridCursors (to gGDB)
+DEF GCODE2SRC EQU $7F00     ; ... copied from here (GridBegin)
 DEF GMAGIC  EQU $A5
 DEF GRIDBANK EQU SHADEBANK
 DEF LOG375  EQU 122         ; log2(3.75) * 64: the least offset is sqrt(3.75 H), where lines
                             ; 64 apart are 3 rows apart
-    ASSERT GBANK == QBANK && GRUNS + 16 * NCOLS <= GEXPR && MAXR <= 7
+    ASSERT GBANK == QBANK && GRUNS + 16 * NCOLS <= GEXPR && MAXR <= 7 && GSTEP == 2
+    ASSERT LOW(gGD) == LOW(gGDB)
+; Set B's cursors are at MKOFS + x + 1 in the cursor pages: the grid is found in even columns only.
     ASSERT wSE + 24 + 2 * (MAXL + 1) + 2 * (NSEAM + 1) <= wGOn
 
 SECTION "grid rom0", ROM0
@@ -70,9 +80,9 @@ GLogSrc:                        ; log2(d) * 64, d < 1024: lo bytes, then hi byte
 SECTION "grid expr", ROMX[$7000], BANK[GRIDBANK]
 GExprSrc:                       ; copied to GEXPR, with the code after it to GCODE
     INCBIN "gexpr.bin"
-SECTION "grid sky", ROMX[$7600], BANK[GRIDBANK]
-GOffSrc:                        ; per sector: bit 0 no ceiling grid (the sky), bit 1 no floor
-    INCBIN "gridoff.bin"        ; grid (a liquid) (World.gridoff)
+SECTION "grid pat", ROMX[$7600], BANK[GRIDBANK]
+GPatSrc:                        ; per sector: the floor's families in bits 0-3 (x A, y A, x B,
+    INCBIN "gpat.bin"           ; y B), the ceiling's in bits 4-7 (World.gpat)
 
 SECTION "grid far", ROMX, BANK[GRIDBANK]
 ; RenderView, after ThingsBegin: the distances' logs from hPX, hPY; every column's runs
@@ -94,8 +104,19 @@ GridBegin:
     ld a, b
     or c
     jr nz, .cp
+    ld hl, GCODE2SRC
+    ld de, GCODE2
+    ld c, LOW(GridCode2End - GCODE2)
+.cp2:
+    ld a, [hl+]
+    ld [de], a
+    inc de
+    dec c
+    jr nz, .cp2
     ld a, $FF
     ld [gView + 2], a           ; no column logs yet
+    ld [gPatF], a               ; GridCol not patched for any families yet
+    ld [gPatC], a
     ld a, GMAGIC
     ld [gMagic], a
 .ready:
@@ -103,6 +124,13 @@ GridBegin:
     ld hl, gGD
     call .fam
     ldh a, [hPY]
+    call .fam
+    ldh a, [hPX]                ; set B: the lines 32 further on
+    sub 32
+    ld hl, gGDB
+    call .fam
+    ldh a, [hPY]
+    sub 32
     call .fam
     xor a                       ; no runs: LOW(GRUNS + 16 x)
     ld hl, GCN * 256 + MKOFS
@@ -160,19 +188,22 @@ GridBegin:
     ret
 
 ; RenderCell, after LoadSector, with this bank mapped: the cell's grid from hFH, hCH, hSec:
-; wGRF, wGRC, wGOn, and log2 H and the least offset of each plane into the code.
+; wGRF, wGRC, wGOn, and into the code: each plane's families, log2 H and least offsets.
 GridCtx:
     ld a, [wGOff]
     and a
     jp nz, .offall
     ld a, GBANK
     ldh [rSVBK], a
-    ld h, HIGH(GOffSrc)
+    ld h, HIGH(GPatSrc)
     ldh a, [hSec]
     ld l, a
-    xor a
-    bit 1, [hl]
-    jr nz, .nof                 ; a liquid floor
+    ld a, [hl]
+    and 15
+    jr z, .nof                  ; no pattern (a liquid)
+    ld hl, gPatF
+    cp [hl]
+    call nz, .patf
     ldh a, [hFH]                ; the floor: H = -hFH
     cpl
     ld l, a
@@ -183,25 +214,36 @@ GridCtx:
     call .plane
     jr z, .nof
     ld [GLF.sOmin + 1], a
+    ld [GridCol.oAF + 1], a
     add 112
     ld [wGRF], a
+    ld a, e
+    ld [GridCol.oBF + 1], a
     ld a, c
     ld [GridCol.lFXa + 1], a
     ld [GridCol.lFYa + 1], a
+    ld [GridCol.lFXBa + 1], a
+    ld [GridCol.lFYBa + 1], a
     ld a, b
     ld [GridCol.hFXa + 1], a
     ld [GridCol.hFYa + 1], a
+    ld [GridCol.hFXBa + 1], a
+    ld [GridCol.hFYBa + 1], a
     jr .ceil
 .nof:
-    dec a
+    ld a, $FF
     ld [wGRF], a
 .ceil:
-    ld h, HIGH(GOffSrc)         ; the ceiling: H = hCH, unless it is the sky
+    ld h, HIGH(GPatSrc)         ; the ceiling: H = hCH (no pattern: the sky)
     ldh a, [hSec]
     ld l, a
-    xor a
-    bit 0, [hl]
-    jr nz, .noc
+    ld a, [hl]
+    swap a
+    and 15
+    jr z, .noc
+    ld hl, gPatC
+    cp [hl]
+    call nz, .patc
     ldh a, [hCH]
     ld l, a
     ldh a, [hCH + 1]
@@ -209,17 +251,27 @@ GridCtx:
     call .plane
     jr z, .noc
     ld [GLC.sOmin + 1], a
+    ld [GridCol.oAC + 1], a
     cpl
     add 112                     ; 111 - o
     ld [wGRC], a
+    ld a, e
+    ld [GridCol.oBC + 1], a
     ld a, c
     ld [GridCol.lCXa + 1], a
     ld [GridCol.lCYa + 1], a
+    ld [GridCol.lCXBa + 1], a
+    ld [GridCol.lCYBa + 1], a
     ld a, b
     ld [GridCol.hCXa + 1], a
     ld [GridCol.hCYa + 1], a
+    ld [GridCol.hCXBa + 1], a
+    ld [GridCol.hCYBa + 1], a
     ld a, [wGRC]
+    jr .done
 .noc:
+    xor a
+.done:
     ld [wGRC], a
     ld b, a
     ld a, [wGRF]
@@ -233,7 +285,57 @@ GridCtx:
     xor a
     ld [wGOn], a
     ret
-; HL = H -> BC = log2 H * 64, A = the least offset, NZ; Z and A = 0 unless 0 < H < 1024
+; A = a plane's families (bit 0 x A, 1 y A, 2 x B, 3 y B), [HL] = the cache -> GridCol patched:
+; a family that is off skips its lines as if they were all passed (jr nz -> jr); with set B
+; off, its families are not tried at all.
+MACRO GPATCH
+    ld [hl], a
+    ld c, a
+    rrca
+    ld a, $20                   ; jr nz
+    jr c, .a\@
+    ld a, $18                   ; jr
+.a\@:
+    ld [GridCol.j\1X], a
+    ld a, c
+    rrca
+    rrca
+    ld a, $20
+    jr c, .b\@
+    ld a, $18
+.b\@:
+    ld [GridCol.j\1Y], a
+    ld a, c
+    and 12
+    jr z, .c\@
+    xor a
+    jr .d\@
+.c\@:
+    ld a, GridCol.nob\1 - GridCol.sB\1 - 2
+.d\@:
+    ld [GridCol.sB\1 + 1], a
+    ld a, c
+    and 4
+    ld a, $20
+    jr nz, .e\@
+    ld a, $18
+.e\@:
+    ld [GridCol.j\1XB], a
+    ld a, c
+    and 8
+    ld a, $20
+    jr nz, .f\@
+    ld a, $18
+.f\@:
+    ld [GridCol.j\1YB], a
+    ret
+ENDM
+.patf:
+    GPATCH F
+.patc:
+    GPATCH C
+; HL = H -> BC = log2 H * 64, A = set A's least offset sqrt(3.75 H), E = set B's sqrt(7.5 H),
+; NZ; Z and A = 0 unless 0 < H < 1024
 .plane:
     ld a, h
     cp 4
@@ -254,7 +356,15 @@ GridCtx:
     ld a, h
     add HIGH(GExprSrc)
     ld h, a
-    ld a, [hl]
+    ld d, [hl]
+    ld a, l                     ; (LOG375 + 64 + log2 H) / 2 = this + 32
+    add 32
+    ld l, a
+    jr nc, .nc
+    inc h
+.nc:
+    ld e, [hl]
+    ld a, d
     and a
     ret
 .off:
@@ -264,15 +374,22 @@ GridCtx:
 SECTION "grid code", ROMX[$7200], BANK[GRIDBANK], LOAD[GCODE]
 ; A family's lines in column x's window of one plane (\1: GLF floor, GLC ceiling): \2 its cursor
 ; page, \3 its log page, \4 its next-column page (GKX, GKY), \5 a name for the places GridCtx
-; patches.
+; patches, \6 its list page (set A or B), \7 its cursor's offset (set A 0, B 1).
 MACRO GFAM
     ld a, [gXO]
+IF \7
+    inc a
+ENDC
     ld l, a
     ld h, \2
     ld a, [hl]
     bit 3, a
-    jr nz, .d\@                 ; no lines left (or none: Dx = 0)
+.j\5:
+    jr nz, .d\@                 ; no lines left (or none: Dx = 0), or the family is off (patched: jr)
     ld c, a
+IF \7
+    dec l                       ; the column's logs: at MKOFS + x
+ENDC
     ld h, \3
     ld a, [hl]
 .l\5a:
@@ -290,10 +407,13 @@ MACRO GFAM
     ld a, [hl]
     ld [\1.sKH + 1], a
     ld l, c
-    ld h, HIGH(gGD)
+    ld h, \6
     call \1
     ld c, l
     ld a, [gXO]
+IF \7
+    inc a
+ENDC
     ld l, a
     ld h, \2
     ld [hl], c
@@ -339,8 +459,19 @@ GridCol:
 .lof:
     ld [GLF.sLo + 1], a
     ld [GLF.sLo2 + 1], a
-    GFAM GLF, GCFX, GLCX, GKX, FX
-    GFAM GLF, GCFY, GLCY, GKY, FY
+    GFAM GLF, GCFX, GLCX, GKX, FX, HIGH(gGD), 0
+    GFAM GLF, GCFY, GLCY, GKY, FY, HIGH(gGD), 0
+.sBF:
+    jr .nobF                    ; (patched: 0 if set B is on)
+.oBF:
+    ld a, 0                     ; set B's least offset (patched)
+    ld [GLF.sOmin + 1], a
+    GFAM GLF, GCFX, GLCX, GKX, FXB, HIGH(gGDB), 1
+    GFAM GLF, GCFY, GLCY, GKY, FYB, HIGH(gGDB), 1
+.oAF:
+    ld a, 0                     ; set A's (patched)
+    ld [GLF.sOmin + 1], a
+.nobF:
 .nofl:
     pop de
     push de
@@ -364,8 +495,19 @@ GridCol:
 .loc:
     ld [GLC.sLo + 1], a
     ld [GLC.sLo2 + 1], a
-    GFAM GLC, GCCX, GLCX, GKX, CX
-    GFAM GLC, GCCY, GLCY, GKY, CY
+    GFAM GLC, GCCX, GLCX, GKX, CX, HIGH(gGD), 0
+    GFAM GLC, GCCY, GLCY, GKY, CY, HIGH(gGD), 0
+.sBC:
+    jr .nobC                    ; (patched: 0 if set B is on)
+.oBC:
+    ld a, 0
+    ld [GLC.sOmin + 1], a
+    GFAM GLC, GCCX, GLCX, GKX, CXB, HIGH(gGDB), 1
+    GFAM GLC, GCCY, GLCY, GKY, CYB, HIGH(gGDB), 1
+.oAC:
+    ld a, 0
+    ld [GLC.sOmin + 1], a
+.nobC:
 .nocl:
     ld a, [gXO]
     ld l, a
@@ -487,8 +629,6 @@ ENDM
 
 GLF:
     GLOOP 0
-GLC:
-    GLOOP 1
 
 ; GridLogs: E = MKOFS + x, D = the next drawn column's (or E): \3 at E = \2 at D less \2 at E
 ; if \1 (the cursors' start) is the same at both, else 0
@@ -625,7 +765,7 @@ GridLogs:
     ld e, a
     cp MKOFS + NCOLS
     jr c, .nb
-    jr GridCursors
+    jp GridCursors
 ; A = sign, DE = log2 |cos| or |sin| (LogSin), H = log page, B = LOW(up list), C = MKOFS + x ->
 ; [H][C] = (L80 - log2 cos psi + DE) >> 5 (lo, hi); A = the cursors' start (the up list, the
 ; down list, or none: + 8), L = C
@@ -658,6 +798,13 @@ GridLogs:
     add 8
     ret
 
+GridCodeEnd:
+    ASSERT GridCodeEnd <= $DD00
+
+SECTION "grid code 2", ROMX[GCODE2SRC], BANK[GRIDBANK], LOAD[GCODE2]
+GLC:
+    GLOOP 1
+
 ; Every frame: the cursors from their start (+14, +15 in each drawn column's run record)
 GridCursors:
     ld a, 16 * GSTEP - 1
@@ -665,16 +812,20 @@ GridCursors:
     ld de, GRUNS + 14
     ld l, MKOFS
 .r:
-    ld a, [de]
+    ld a, [de]                  ; the x families: set A at MKOFS + x, set B at + 1
     ld h, GCFX
+    ld [hl+], a
     ld [hl], a
     ld h, GCCX
+    ld [hl-], a
     ld [hl], a
     inc e
     ld a, [de]
     ld h, GCFY
+    ld [hl+], a
     ld [hl], a
     ld h, GCCY
+    ld [hl-], a
     ld [hl], a
     ld a, e
 .step:
@@ -689,5 +840,6 @@ GridCursors:
     cp MKOFS + NCOLS
     jr c, .r
     ret
-GridCodeEnd:
-    ASSERT GridCodeEnd <= $DD00
+GridCode2End:
+    ASSERT GridCode2End <= gGDB
+

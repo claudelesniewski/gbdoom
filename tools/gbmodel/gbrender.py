@@ -37,7 +37,22 @@ MAXM = 12                        # line marks per column (Frame.marks)
 TMULPG = 0x60                    # texture.inc: the MUL table's first page
 HUESH = 5                        # a span's shade byte: shade 0..6 | hue << HUESH (hues.py)
 GRID = 64                        # floor and ceiling grid: lines every GRID units in x and y
-LIQUIDS = ("NUKAGE", "FWATER", "LAVA", "BLOOD", "SLIME")   # flats without a floor grid
+LIQUIDS = ("NUKAGE", "FWATER", "LAVA", "BLOOD", "SLIME")   # flats without a pattern
+# Floor and ceiling patterns (the pattern library, first stage): per flat, which line sets are
+# drawn. Bit 0: x = 64 k, bit 1: y = 64 k (set A), bit 2: x = 64 k + 32, bit 3: y = 64 k + 32
+# (set B, only with A: B has its own least offset, so a 32-unit pattern fades to its 64-unit
+# lines with distance). Flats not listed get the 64-unit grid; liquids and the sky none.
+GPAT = {
+    "MFLR8_1": 0b1011,           # stone blocks: 64 x 32 (bricks to come)
+    "FLAT5_4": 0b0101,           # streaked stone: lines 32 apart along x
+    "FLOOR4_8": 0b0011,          # hexagonal tiles: the 64 grid (hexes to come)
+    "FLOOR5_4": 0b0111,          # pavers: 32 x 64
+    "TLITE6_6": 0b1111,          # light panels: the 32 grid
+    "TLITE6_5": 0b1111,
+    "FLOOR7_1": 0, "CEIL5_1": 0, # mottled rock, dark ceiling: plain (mottle to come)
+    "FLAT23": 0, "FLAT14": 0,    # plain metal, carpet
+    "TLITE6_4": 0,               # one diamond light
+}
 GJ = 8                           # ... at most this many lines each way from the viewer
 MAXR = 7                         # grid runs per column (Frame.runs)
 GSH = 5                          # grid logs: log2 * 64 = the 5.11 logs >> GSH
@@ -234,10 +249,15 @@ class World:
         self.shue = [(hues.name_hue(fl), hues.name_hue(ce)) for fl, ce in self.flats]
         # floor and ceiling brightness factors: the flats' in the WAD (hues.FLATALB)
         self.plight = [(hues.flat_albedo(fl), hues.flat_albedo(ce)) for fl, ce in self.flats]
-        # Floor and ceiling grids (Frame.grid_ctx): per sector, bit 0 no ceiling grid (the sky),
-        # bit 1 no floor grid (a liquid: DOOM's nukage, water, lava, blood and slime are not tiled)
-        self.gridoff = [(2 if fl.startswith(LIQUIDS) else 0) | (1 if F[3] else 0)
-                        for (fl, _), F in zip(self.flats, self.sectors)]
+        # Floor and ceiling patterns (Frame.grid_ctx): per sector, the floor's line sets (GPAT)
+        # in bits 0-3, the ceiling's in bits 4-7; none for liquids (DOOM's nukage, water, lava,
+        # blood and slime are not tiled) and the sky
+        def pat(name):
+            b = 0 if name.startswith(LIQUIDS) else GPAT.get(name, 0b0011)
+            assert not b & 12 or b & 3, name           # set B only with set A
+            return b
+        self.gpat = [pat(fl) | (0 if F[3] else pat(ce)) << 4
+                     for (fl, ce), F in zip(self.flats, self.sectors)]
         for _, ps in self.cells:
             for p in ps:
                 if p.tex is not None:
@@ -303,7 +323,7 @@ class Frame:
         self.clip = [[YBIAS, YBIAS + NROWS - 1] for _ in range(NCOLS)]
         self.marks = [[] for _ in range(NCOLS)]  # wall line rows, drawn over the raster
         self.runs = [[] for _ in range(NCOLS)]   # grid runs (first row, rows), drawn likewise
-        self.gcur = [[0, 0, 0, 0] for _ in range(NCOLS)]  # grid cursors: floor x, y, ceiling x, y
+        self.gcur = [[0] * 8 for _ in range(NCOLS)]  # grid cursors: floor x, y, ceiling x, y; set A, then B
         self.gstep = 2                           # the grid's column step (Renderer.gstep)
 
     def mark(self, x, r):
@@ -694,7 +714,8 @@ class Renderer:
     def grid_frame(self):
         """Per frame: for each column, log2(80 |D|) * 64 for the x and y components D of its ray
         (per unit of perpendicular depth: cos and sin of its angle over cos psi), with their
-        signs; for x and y, log2 * 64 of the distances to the next GJ grid lines either side."""
+        signs; for x and y, log2 * 64 of the distances to the next GJ grid lines either side:
+        self.gdist[set][family] = (up, down), set A's lines at 64 k, set B's at 64 k + 32."""
         T = self.T
         self.gcol = []
         for x in range(NCOLS):
@@ -703,21 +724,26 @@ class Renderer:
             ls, ss = T.logsin(th)
             self.gcol.append((((L80 + lc - T.lcpsi[x]) >> GSH, sc_), ((L80 + ls - T.lcpsi[x]) >> GSH, ss)))
         self.gdist = []
-        for P in (self.px, self.py):
-            up = [T.log[GRID * ((P >> 6) + 1 + j) - P] >> GSH for j in range(GJ)]
-            dn = [T.log[P - GRID * (((P - 1) >> 6) - j)] >> GSH for j in range(GJ)]
-            self.gdist.append((up, dn))
+        for ph in (0, GRID // 2):
+            fams = []
+            for P in (self.px - ph, self.py - ph):
+                up = [T.log[GRID * ((P >> 6) + 1 + j) - P] >> GSH for j in range(GJ)]
+                dn = [T.log[P - GRID * (((P - 1) >> 6) - j)] >> GSH for j in range(GJ)]
+                fams.append((up, dn))
+            self.gdist.append(fams)
 
-    def grid_ctx(self, F, off):
-        """A cell's grid: for its floor and its ceiling (None: none, or off (World.gridoff: sky, liquid), or H not in 1..1023),
-        (log2 H * 64, the least row offset drawn): H is the plane's height from the eye."""
+    def grid_ctx(self, F, pat):
+        """A cell's grid: for its floor and its ceiling (None: no pattern (World.gpat), or H not
+        in 1..1023), (log2 H * 64, the least row offset drawn for set A and for set B, the line
+        sets): H is the plane's height from the eye. Set B halves the lines' spacing, so its
+        least offset is sqrt(2) times set A's."""
         out = []
-        for h in (None if off & 2 else self.eye - F[0], None if off & 1 else F[1] - self.eye):
-            if h is None or not 0 < h < 1024:
+        for h, b in ((self.eye - F[0], pat & 15), (F[1] - self.eye, pat >> 4)):
+            if not b or not 0 < h < 1024:
                 out.append(None)
                 continue
             lh = self.T.log[h] >> GSH
-            out.append((lh, expr((LOG375_64 + lh) >> 1)))
+            out.append((lh, expr((LOG375_64 + lh) >> 1), expr((LOG375_64 + 64 + lh) >> 1), b))
         return out if out[0] or out[1] else None
 
     def grid(self, f, x, g, c0, c1, f0, f1):
@@ -735,21 +761,25 @@ class Renderer:
         for k, (win0, win1, ctx) in enumerate(((f0, f1, g[0]), (c0, c1, g[1]))):
             if ctx is None or win0 > win1:
                 continue
-            lh, omin = ctx
-            if (win1 - hor if k == 0 else hor - 1 - win0) < omin:
+            lh, omin_a, omin_b, bits = ctx
+            if (win1 - hor if k == 0 else hor - 1 - win0) < omin_a:
                 continue                          # the window's nearest row is beyond the LOD
-            for fam in (0, 1):
+            for st, fam in ((0, 0), (0, 1), (1, 0), (1, 1)):
+                if not bits >> (2 * st + fam) & 1:
+                    continue
+                omin = omin_b if st else omin_a
                 lc, sg = self.gcol[x][fam]
                 if not sg:
                     continue
-                L = self.gdist[fam][0 if sg > 0 else 1]
+                L = self.gdist[st][fam][0 if sg > 0 else 1]
                 base = lh + lc
                 nb = None
                 if xn < NCOLS:
                     lc2, sg2 = self.gcol[xn][fam]
                     if sg2 == sg:
                         nb = lh + lc2
-                j = cur[2 * k + fam]
+                ci = 4 * st + 2 * k + fam
+                j = cur[ci]
                 while j < GJ:
                     o = expr(base - L[j])
                     if o < omin:
@@ -769,7 +799,7 @@ class Renderer:
                     if len(f.runs[x]) < MAXR:
                         f.runs[x].append((a0, a1 - a0 + 1))
                     j += 1
-                cur[2 * k + fam] = j
+                cur[ci] = j
 
     def vert(self, v):
         if v not in self.vcache:
@@ -792,7 +822,7 @@ class Renderer:
         st["maxdepth"] = max(st["maxdepth"], depth)
         sec_i, pieces = W.cells[c]
         F = W.sectors[sec_i]
-        g = self.grid_ctx(F, W.gridoff[sec_i]) if self.gridon else None
+        g = self.grid_ctx(F, W.gpat[sec_i]) if self.gridon else None
         if self.things is not None:
             self.things.visit(f, c, xl, xr)
         n = len(pieces)
