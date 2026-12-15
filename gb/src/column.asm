@@ -367,7 +367,7 @@ ELSE
     call LSpanFL
 ENDC
 ELSE
-    BOT_EMIT hShadeW
+    BOT_EMIT hShadeL
 ENDC
 .nolow\@:
 ENDC

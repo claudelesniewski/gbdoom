@@ -33,6 +33,7 @@ NSEAM = 8                        # ... and seams per wall part
 LDARK = 2                        # seams are this many shades darker (lighter on walls darker than it)
 MAXM = 12                        # line marks per column (Frame.marks)
 TMULPG = 0x60                    # texture.inc: the MUL table's first page
+HUESH = 5                        # a span's shade byte: shade 0..6 | hue << HUESH (hues.py)
 
 
 def satadd(B, L):
@@ -125,7 +126,7 @@ class Tables:
 
 
 class Piece:
-    __slots__ = ("va", "vb", "phi", "kind", "nbr", "back", "isseg", "axis", "rev", "tex", "parts", "length", "tx")
+    __slots__ = ("va", "vb", "phi", "kind", "nbr", "back", "isseg", "axis", "rev", "tex", "parts", "length", "tx", "hue")
 
 
 class World:
@@ -153,11 +154,12 @@ class World:
                 p.phi = round(math.atan2(by - ay, bx - ax) / (2 * math.pi) * 65536) & 0xFFFF
                 p.kind, p.nbr, front, p.back, p.isseg = int(f[4]), int(f[5]), int(f[6]), int(f[7]), int(f[8])
                 p.axis = 16 if ax == bx else (-16 if ay == by else 0)
-                p.tex, p.parts, p.tx = None, (None, None, None, 0), (None, None)
+                p.tex, p.parts, p.tx, p.hue = None, (None, None, None, 0), (None, None), (0, 0)
                 p.length = round(math.hypot(bx - ax, by - ay))
                 ps.append(p)
             self.cells.append((int(sec), ps))
         self.movers, self.triggers, self.lights, self.exit, self.start = [], [], [], None, None
+        self.flats = [("-", "-")] * n
         for line in it:                          # the map's specials (mapcomp cells.specials)
             if line.startswith("specials "):
                 for _ in range(int(line.split()[1])):
@@ -180,8 +182,11 @@ class World:
                     f = next(it).split()
                     if f[1:3] != ["-", "-"] or f[0] != "-":
                         p.tex = (f[0], f[1], f[2], int(f[3]), int(f[4]), int(f[5]))
+            elif line.startswith("flats "):
+                self.flats = [tuple(next(it).split()) for _ in range(int(line.split()[1]))]
         self.link_reverse()
         self.texture()
+        self.colour()
         if doors:
             self.open_doors()
 
@@ -194,6 +199,17 @@ class World:
             for p in ps:
                 p.parts = texstyle.parts(styles, p.tex)
         texstyle.piece_lists(self)
+
+    def colour(self):
+        """Hues (hues.py): self.shue[sector] = (floor, ceiling); p.hue = (part 1, part 2) as in
+        texstyle.piece_lists: a wall's mid texture, or a portal's upper and lower ones."""
+        import hues
+        self.shue = [(hues.name_hue(fl), hues.name_hue(ce)) for fl, ce in self.flats]
+        for _, ps in self.cells:
+            for p in ps:
+                if p.tex is not None:
+                    up, mid, lo = p.tex[:3]
+                    p.hue = (hues.name_hue(mid), 0) if p.kind == 0 else (hues.name_hue(up), hues.name_hue(lo))
 
     def convex(self, c):
         """Is cell c still convex with its vertices rounded to integers (no left turn)?"""
@@ -283,6 +299,14 @@ class Frame:
                 end = min(end, row)
         return img
 
+    def attrs(self, half=False):
+        """Per 8x8 tile (12 rows of 20), the hue at its sample pixel: render column 4t + 2, view
+        row 8k + 4 (gb/src/raster.asm AttrPass). Things (Things.draw) then take the tiles they cover
+        there."""
+        img = self.image(half)
+        return [[0 if img[8 * k + 4][4 * t + 2] is None else img[8 * k + 4][4 * t + 2] >> HUESH & 7
+                 for t in range(NCOLS // 4)] for k in range(NROWS // 8)]
+
     def cimage(self, half=False):
         """160 x 96 colour indices: image() with the raster's dither, then the line marks
         (gb/src/raster.asm MarkLines): each darkens its column's two pixels at its row, colour
@@ -363,7 +387,10 @@ class Renderer:
             if r >= y0:
                 f.mark(x, r)
 
-    def draw_portal(self, f, x1, x2, top, bot, btop, bbot, sc, sw, sf, tl=None):
+    def draw_portal(self, f, x1, x2, top, bot, btop, bbot, sc, sw, sf, tl=None, swl=None):
+        """sw, swl: the upper and lower walls' shades; tl: (upper lines, lower lines, their seam
+        shades)."""
+        swl = sw if swl is None else swl
         first = last = None
         for x in range(x1, x2, self.stride):
             i = x - x1
@@ -385,7 +412,7 @@ class Renderer:
             if bbot is not None:
                 ybf = max(min(edge_row(bbot, i), nb), nt - 1)
                 if ybf != nb:
-                    self.wall_bot(f, x, i, ybf + 1, nb, sw, tl and tl[1], tl and tl[2], bbot, bot)
+                    self.wall_bot(f, x, i, ybf + 1, nb, swl, tl and tl[1], tl and tl[3], bbot, bot)
                     nb = ybf
             f.clip[x] = [nt, nb]
             if nt <= nb:
@@ -471,7 +498,7 @@ class Renderer:
 
     backdrop = True                  # False: a fogged portal's window is left black (FillHoles)
 
-    def fog_wall(self, f, c1, c2, S, p, sec_i):
+    def fog_wall(self, f, c1, c2, S, p, sec_i, hs=None):
         """Fog: what lies beyond portal p is drawn as a wall at the fog distance, with the back
         sector S's ceiling and floor above and below it and the wall in the shade of that depth.
         So far rooms fade to their own colours instead of to black."""
@@ -479,9 +506,11 @@ class Renderer:
         K = (0x8000 + L80 - self.fog) & 0xFFFF       # biased log of rows per unit at the fog depth
         top = self.edge(S[1] - self.eye, K, 1, 0, 0, True)
         bot = self.edge(S[0] - self.eye, K, 1, 0, 0, False)
-        sc = 5 if S[3] else self.shade(p.back, S[2], LOG_CEIL_Z >> 7)
-        sf = self.shade(p.back, S[2] + (48 if S[4] == 1 else 0), LOG_FLOOR_Z >> 7)
-        sw = self.shade(sec_i, F[2] + p.axis, (max(self.fog, 0) >> 7) & 0xFF)
+        fh, ch = self.W.shue[p.back if hs is None else hs]   # hues: the sector whose record
+                                                             # gives the shades (render.asm)
+        sc = (5 if S[3] else self.shade(p.back, S[2], LOG_CEIL_Z >> 7)) | ch << HUESH
+        sf = self.shade(p.back, S[2] + (48 if S[4] == 1 else 0), LOG_FLOOR_Z >> 7) | fh << HUESH
+        sw = self.shade(sec_i, F[2] + p.axis, (max(self.fog, 0) >> 7) & 0xFF) | fh << HUESH
         self.stats["fog_walls"] = self.stats.get("fog_walls", 0) + 1
         self.draw_wall(f, c1, c2, top, bot, sc, sw, sf)
 
@@ -673,7 +702,7 @@ class Renderer:
                 st["ranges_implicit"] += 1           # a cut, or a portal between alike sectors
                 if self.fogseg and self.fogged(A, B, p):
                     if self.backdrop:                # fog: a wall at the fog distance, this sector's
-                        self.fog_wall(f, c1, c2, W.sectors[sec_i], p, sec_i)
+                        self.fog_wall(f, c1, c2, W.sectors[sec_i], p, sec_i, sec_i)
                     continue
                 if self.queued or depth + 1 < MAXDEPTH:
                     st["recursions"] += 1
@@ -703,15 +732,19 @@ class Renderer:
                 bucket = 0 if Bz < 0x8000 else (Bz - 0x8000) >> 7
             else:
                 bucket = 255
-            sw = self.shade(sec_i, F[2] + p.axis, bucket)
-            sc = 5 if F[3] else self.shade(sec_i, F[2], LOG_CEIL_Z >> 7)
-            sf = self.shade(sec_i, F[2] + (48 if F[4] == 1 else 0), LOG_FLOOR_Z >> 7)
+            fh, ch = W.shue[sec_i]
+            hw, hl = p.hue
+            sw0 = self.shade(sec_i, F[2] + p.axis, bucket)
+            sw, swl = sw0 | hw << HUESH, sw0 | hl << HUESH
+            sc = (5 if F[3] else self.shade(sec_i, F[2], LOG_CEIL_Z >> 7)) | ch << HUESH
+            sf = self.shade(sec_i, F[2] + (48 if F[4] == 1 else 0), LOG_FLOOR_Z >> 7) | fh << HUESH
             top = self.edge(fceil - self.eye, BA1, s1, BA2, s2, True)
             bot = self.edge(F[0] - self.eye, BA1, s1, BA2, s2, False)
             p1, p2 = p.tx if self.lines else (None, None)
             u0 = 0
             B0 = W.sectors[p.back] if p.kind == 1 else None
-            sd = sw - LDARK if sw >= LDARK else sw + LDARK
+            sd0 = sw0 - LDARK if sw0 >= LDARK else sw0 + LDARK
+            sd, sdl = sd0 | hw << HUESH, sd0 | hl << HUESH
             ctx = (F, B0, bucket, BA1, s1, BA2, s2, A, p, logc, c1, c2, u0)
             if Bs is None:
                 st["ranges_wall"] += 1
@@ -731,8 +764,8 @@ class Renderer:
                                                      # (closed door: no upper part)
             lb = self.part_lines(p2, ctx, MAXL - len(lu[0]) if lu else MAXL) \
                 if bbot is not None and Bs[1] > Bs[0] else None
-            tl = (lu, lb, sd) if lu or lb else None
-            first, last = self.draw_portal(f, c1, c2, top, bot, btop, bbot, sc, sw, sf, tl)
+            tl = (lu, lb, sd, sdl) if lu or lb else None
+            first, last = self.draw_portal(f, c1, c2, top, bot, btop, bbot, sc, sw, sf, tl, swl)
             if (self.fogged(A, B, p, logc) if self.fogseg else logc > self.fog):
                 if self.backdrop and first is not None:
                     self.fog_wall(f, c1, c2, Bs, p, sec_i)
@@ -887,8 +920,9 @@ class Things:
                              clip={x: [0xFF, 0] for x in range(x0, x1)}))
         return len(self.vis) - 1
 
-    def draw(self, img):
-        """Overlay the visible things on a 160 x 96 colour image (lists of colour indices)."""
+    def draw(self, img, attrs=None):
+        """Overlay the visible things on a 160 x 96 colour image (lists of colour indices). attrs
+        (Frame.attrs): a thing takes the tiles whose sample pixel it covers, its sprite's hue."""
         order = sorted(range(len(self.vis)), key=lambda k: (-self.vis[k]["lz"], k))
         for k in order:
             v = self.vis[k]
@@ -900,8 +934,13 @@ class Things:
                 if b < t or uu < 0 or (uu >> 9) >= tw:
                     continue
                 for j0, j1, c in cols[tw - 1 - (uu >> 9) if v["flip"] else uu >> 9]:
-                    for r in range(max(v["rows"][j0], t), min(v["rows"][j1], b + 1)):
+                    r0, r1 = max(v["rows"][j0], t), min(v["rows"][j1], b + 1)
+                    for r in range(r0, r1):
                         img[r - YBIAS][2 * x] = img[r - YBIAS][2 * x + 1] = v["cmap"][c]
+                    if attrs is not None and x & 3 == 2:
+                        for k in range(NROWS // 8):
+                            if r0 <= YBIAS + 8 * k + 4 < r1:
+                                attrs[k][x >> 2] = self.sprites[v["s"]][5] >> 4 & 7
 
 
 def colour_image(img):
@@ -911,9 +950,18 @@ def colour_image(img):
         row = []
         for X in range(160):
             v = img[y][X // 2]
+            v = None if v is None else v & 7
             row.append(None if v is None else (((v >> 1) + ((X + y) & 1)) if v & 1 else v >> 1))
         out.append(row)
     return out
+
+
+def rgb_image(cimg, attrs, pal=None):
+    """Colour indices and tile hues -> 160 x 96 rows of RGB triples (hues.PALETTES)."""
+    import hues
+    pal = pal or hues.PALETTES
+    return [[(255, 0, 255) if v is None else pal[attrs[y >> 3][X >> 3]][v] for X, v in enumerate(row)]
+            for y, row in enumerate(cimg)]
 
 
 def write_colour_ppm(cimg, path):

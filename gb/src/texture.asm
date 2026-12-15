@@ -21,18 +21,33 @@
 
 SECTION "texture hooks", ROM0
 
-; After MakeEdge 0 and 1 in DoPiece: the piece's lines and seams, wTexd = 1 if any.
+; After MakeEdge 0 and 1 in DoPiece: the walls' hues (slot + 9: part 1 << 5 | part 2) into
+; hShadeW and hShadeL, then the piece's lines and seams, wTexd = 1 if any. Uses BC, E.
 TexHook:
     xor a
     ld [wTexd], a
     ld a, TEXBANK
     ld [rROMB0], a
-    ldh a, [hPPtr]              ; slot + 8 = hPPtr - 2
-    sub 2
+    ldh a, [hPPtr]              ; slot + 9 = hPPtr - 1
+    sub 1
     ld l, a
     ldh a, [hPPtr + 1]
     sbc 0
     ld h, a
+    ld a, [hl-]
+    ld b, a
+    and $E0
+    ld c, a
+    ldh a, [hShadeW]
+    ld e, a
+    or c
+    ldh [hShadeW], a
+    ld a, b
+    swap a
+    add a
+    and $E0
+    or e
+    ldh [hShadeL], a
     ld a, [hl]
     and a
     ret z
@@ -75,10 +90,19 @@ SECTION "texture setup", ROMX[TSETUP], BANK[TEXBANK]
 
 TexSetup:
     ldh a, [hShadeW]            ; seams: LDARK shades darker, or lighter on dark walls
+    and 7
     sub LDARK
     jr nc, .dk
     add 2 * LDARK
 .dk:
+    ld b, a
+    ldh a, [hShadeL]
+    and $E0
+    or b
+    ldh [hShDL], a
+    ldh a, [hShadeW]
+    and $E0
+    or b
     ldh [hShD], a
     xor a
     ld [wCnt], a
@@ -562,14 +586,14 @@ MACRO LSPAN
     SEAMTEST \5, \6
     jr nz, .wall\@
 IF \2
-    BOT_EMIT hShD
+    BOT_EMIT hShDL
 ELSE
     TOP_EMIT hShD
 ENDC
     ret
 .wall\@:
 IF \2
-    BOT_EMIT hShadeW
+    BOT_EMIT hShadeL
 ELSE
     TOP_EMIT hShadeW
 ENDC

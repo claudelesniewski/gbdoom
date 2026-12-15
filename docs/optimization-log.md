@@ -233,6 +233,13 @@ A one-column range costs 1,205 cycles instead of 2,012, and `RenderView` falls b
 | 20. Render-alike portals | 5.6 | 7.0 | 7.9 | 10.3 | 16.1 | 77% | 53% |
 | 21. Wall lines (feature) | 4.7 | 5.6 | 6.3 | 8.1 | 12.1 | 61% | 39% |
 
+**22. Colour (feature)** (`hues.py`, `raster.asm` `AttrPass`, `things.asm` `ThMark`, `game.asm` `AttrCopy`). Every flat, wall texture and sprite has one of 7 hues; each 8×8 tile takes the hue at its centre, things over walls (research doc §5.9). A feature, so the frame is slower: `cyclecheck` +5.1 % (`RenderView` +0.6 %, raster +20.8 %, `DrawThings` +10.9 %), 40 columns +6.0 %. Baselines re-saved.
+
+| Round | p1 | p5 | p10 | p25 | median | ≥ 10 fps | ≥ 15 fps |
+|---|---|---|---|---|---|---|---|
+| 21. Wall lines (feature) | 4.7 | 5.6 | 6.3 | 8.1 | 12.1 | 61% | 39% |
+| 22. Colour (feature) | 4.5 | 5.4 | 6.0 | 7.7 | 11.5 | 58% | 34% |
+
 Where `RenderView` stands after rounds 11-18 (100 survey poses): `DoPiece` 23 %, `MakeEdge` 10 %, `ProjectThing` 6.6 %, `DrawWall` 6 %, `VertexAngleD` 6 %, `DrawWallS` 5 %; the rest is under 4 % each. The cuts left are a few cycles each; the next real gain needs a change of method (for example fewer pieces per frame, or cheaper column loops).
 
 **Not in the CDF** (they change no surveyed cost):

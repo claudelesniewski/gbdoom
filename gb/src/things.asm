@@ -98,6 +98,7 @@ DEF wDTw      EQU $B1B7
 DEF wDFm      EQU $B1B8         ; column = (texel column ^ wDFm) + wDFk: $FF, tw when mirrored
 DEF wDFk      EQU $B1B9         ; (wDTw, wDFm, wDFk, wDCtab in this order: ThCol steps through them)
 DEF wDCtab    EQU $B1BA
+DEF wDHue     EQU $B1BE         ; DrawSlot: the sprite's hue (kind bits 4-6)
 DEF wTEnd     EQU $B1BC         ; ProjectThing: P_ROWS + wTTh, the last row's offset
 
 DEF P_ID      EQU $A0           ; slot page fields
@@ -1085,6 +1086,10 @@ DrawSlot:
     ld [wDCtab], a
     ld a, [hl+]
     ld [wDCtab + 1], a
+    ld a, [hl]
+    swap a
+    and 7
+    ld [wDHue], a
     bit 3, [hl]                 ; kind: the bank of its runs (the code and tables there are the
     ld a, SPRBANK               ; same: MIRROR)
     jr z, .bank
@@ -1188,6 +1193,15 @@ ThRun:                         ; HL = run: P_ROWS + first texel row, P_ROWS + en
     sub e
     jr z, .none
     jr c, .none
+    ld c, a
+    ldh a, [hShadeW]            ; the columns drawn: column 2 of the strip among them?
+    and $0C
+    jr z, .nomark
+    push hl
+    call ThMark
+    pop hl
+.nomark:
+    ld a, c
     add a                       ; 2 * rows -> Mul6 index (same page as StripOff)
     add LOW(Mul6)
     ld c, a
@@ -1240,6 +1254,52 @@ ThNextCol:
     inc [hl]
     ld a, [hl+]                 ; HL = wDX1
     jp ThColX
+
+; The run covers rows [E, E + C) of the strip's column 2: the tiles whose sample row
+; (8k + 4) it covers take its hue (gbrender.Things.draw). Keeps BC, DE; uses HL.
+ThMark:
+    ld a, e
+    add c
+    sub YBIAS + 5               ; its last row - (YBIAS + 4)
+    ret c
+    and $F8
+    ld l, a                     ; 8 k1
+    ld a, e
+    sub YBIAS + 4
+    jr nc, .lo
+    xor a
+.lo:
+    add 7
+    and $F8
+    ld h, a                     ; 8 k0
+    ld a, l
+    sub h
+    ret c
+    push bc
+    rrca
+    rrca
+    rrca
+    inc a
+    ld b, a                     ; tiles
+    ld a, h
+    rrca
+    rrca
+    rrca
+    ld c, a                     ; k0
+    ld a, [wDX]                 ; 12 t + k0
+    and $FC
+    ld l, a                     ; 4 t
+    add a
+    add l
+    add c
+    ld l, a
+    ld h, HIGH(wAttr)
+    ld a, [wDHue]
+.m: ld [hl+], a
+    dec b
+    jr nz, .m
+    pop bc
+    ret
 
 SECTION "stripoff", ROM0, ALIGN[8]
 StripOff:                       ; strip q -> q * 192 - 2 * YBIAS

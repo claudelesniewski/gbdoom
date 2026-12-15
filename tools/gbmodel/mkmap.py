@@ -2,7 +2,8 @@
 
 Layout (bank-relative addresses, bank mapped at $4000):
   $4000 VXL  $4300 VXH  $4600 VYL  $4900 VYH    vertex coordinates, 768 entries max
-  $4C00 sectors, 8 bytes: floor(2) ceil(2) ceiling shade, floor shade, light slot, door slot + 1
+  $4C00 sectors, 8 bytes: floor(2) ceil(2) ceiling shade, floor shade (each | hue << 4),
+        light slot, door slot + 1
         (light slot k > 0: a light effect; the shades and a dim of the light rows are in wLight)
         (doors: the renderer reads the current ceiling from wDoorC instead; moving floors take
         the slot pair 4 + 2k, 5 + 2k: slot + 1 = 5 + 2k, the ceiling at wDoorC + 2 * (4 + 2k)
@@ -55,7 +56,7 @@ import os
 import struct
 import sys
 
-from gbrender import LOG_CEIL_Z, LOG_FLOOR_Z, MOVR, Tables, World, mover_cells
+from gbrender import HUESH, LOG_CEIL_Z, LOG_FLOOR_Z, MOVR, Tables, World, mover_cells
 
 VX, SECT, CELLS, PIECES = 0x4000, 0x4C00, 0x4F00, 0x5300
 
@@ -181,8 +182,9 @@ def build(T, W, doors=()):
     lslot = {s: k + 1 for k, sl in enumerate(light_slots(W)) for s in sl[3]}
     assert len(lslot) == len(W.lights)
     for s, (fl, ce, light, sky, fmat, cmat) in enumerate(W.sectors):
-        sc = 5 if sky else T.shade(light, LOG_CEIL_Z >> 7)
-        sf = T.shade(light + (48 if fmat == 1 else 0), LOG_FLOOR_Z >> 7)
+        fh, ch = W.shue[s]
+        sc = (5 if sky else T.shade(light, LOG_CEIL_Z >> 7)) | ch << HUESH
+        sf = T.shade(light + (48 if fmat == 1 else 0), LOG_FLOOR_Z >> 7) | fh << HUESH
         rom[SECT - 0x4000 + 8 * s:SECT - 0x4000 + 8 * s + 8] = struct.pack(
             "<hhBBBB", fl, ce, sc, sf, lslot.get(s, 0), slot1.get(s, 0))
     ptr = PIECES
@@ -249,6 +251,7 @@ def build_tex(W):
                 a2 = put(("s", tuple(S)), sm + b"\xff\xff")
                 rec[4 * k:4 * k + 4] = a1.to_bytes(2, "little") + a2.to_bytes(2, "little")
             rec[8] = int(any(rec[:8]))
+            rec[9] = p.hue[0] << 5 | p.hue[1]    # the walls' hues (TexHook)
             slots += rec
     assert TLISTS + len(body) <= TSETUP, hex(len(body))
     assert PIECES + len(slots) <= 0x8000
@@ -465,6 +468,13 @@ if __name__ == "__main__":
     rom, end = build(T, W, doors)
     os.makedirs(sys.argv[3], exist_ok=True)
     open(os.path.join(sys.argv[3], "map.bin"), "wb").write(rom)
+    import hues                          # the view's BG palettes, then the hurt set (game.asm)
+    pal = bytearray()
+    for hurt in (False, True):
+        for k in range(8):
+            for c in (hues.HURT if hurt and k != 1 else hues.PALETTES[k]):
+                pal += hues.rgb555(c).to_bytes(2, "little")
+    open(os.path.join(sys.argv[3], "palettes.bin"), "wb").write(pal)
     tst, tsl = build_tex(W)
     open(os.path.join(sys.argv[3], "texlists.bin"), "wb").write(tst)
     open(os.path.join(sys.argv[3], "texslots.bin"), "wb").write(tsl)

@@ -38,6 +38,7 @@ INCLUDE "lookup.inc"
 INCLUDE "map.inc"
 
 DEF COLBANK EQU 50
+DEF ATTRBANK EQU 59            ; AttrCopy
 ASSERT NCELLS <= $F8              ; wLastQ ($DF00 + cell) ends below wVPos ($DFF8)
 DEF BOXBANK EQU 56            ; TryAt's clear box per cell (boxes.bin)
 DEF ASSETBANK EQU 52            ; font, weapon tiles, fog budget table
@@ -239,11 +240,11 @@ Start:
     call WaitVBlank
     xor a
     ldh [rLCDC], a
-    ; palettes: 0 = view, 1 = HUD
+    ; palettes: 1 = HUD, the others the view's hues (hues.py)
     ld a, BCPSF_AUTOINC
     ldh [rBCPS], a
     ld hl, Palettes
-    ld b, 16
+    ld b, 64
 .pal:
     ld a, [hl+]
     ldh [rBCPD], a
@@ -497,6 +498,9 @@ MainLoop:
     jr .wait
 .free:
     call UpdateHud
+    ld a, ATTRBANK
+    ld [rROMB0], a
+    call AttrCopy
     ld a, [wRBuf]
     ld [wPendBuf], a
     xor BUF_A ^ BUF_B
@@ -884,6 +888,11 @@ DmaTab:
     db $05, $95, 47, $08, $88, 31, $FF ; tiles 80-127, 128-159
     db $0A, $8A, 79, $FF               ; tiles 160-239
 
+AttrDma:                        ; per chunk: source (wAttrC + 128 k), map offset of rows 6 + 4 k
+    db HIGH(wAttrC), LOW(wAttrC), $00, $C0
+    db HIGH(wAttrC + 128), LOW(wAttrC + 128), $01, $40
+    db HIGH(wAttrC + 256), LOW(wAttrC + 256), $01, $C0
+
 ; ---------------------------------------------------------------- VBlank: copy, flip, turn
 VBlankISR:
     push af
@@ -938,6 +947,37 @@ VBlankISR:
     ld a, [hl]
     inc a
     jr nz, .dma
+    ; this chunk's third of the tile palettes: 4 map rows, 128 bytes (AttrCopy)
+    ld a, 1
+    ldh [rVBK], a
+    ld a, QBANK
+    ldh [rSVBK], a
+    ld a, [wPend]
+    dec a
+    add a
+    add a
+    add LOW(AttrDma)
+    ld l, a
+    adc HIGH(AttrDma)
+    sub l
+    ld h, a
+    ld a, [hl+]
+    ldh [rHDMA1], a
+    ld a, [hl+]
+    ldh [rHDMA2], a
+    ld a, [wBack]               ; map $9800 or $9C00
+    add a
+    add a
+    add $98
+    add [hl]
+    inc hl
+    ldh [rHDMA3], a
+    ld a, [hl]
+    ldh [rHDMA4], a
+    ld a, 7
+    ldh [rHDMA5], a
+    ld a, [wBack]
+    ldh [rVBK], a
     ld a, c
     ldh [rSVBK], a
     ld a, [wPend]
@@ -1160,14 +1200,19 @@ VBlankLate:                     ; (the weapon's OAM DMA is in WStep)
     xor a
     ld hl, Palettes
 .set:
+    ld b, a
+    ldh a, [rLY]                ; 64 bytes: only with 4 lines of VBlank left (else next time)
+    cp 150
+    ret nc
+    ld a, b
     ld [wRedOn], a
     ld a, BCPSF_AUTOINC
     ldh [rBCPS], a
-    ld b, 8
-.c: ld a, [hl+]
-    ldh [rBCPD], a
-    dec b
-    jr nz, .c
+    ld c, LOW(rBCPD)
+    REPT 64
+    ld a, [hl+]
+    ldh [c], a
+    ENDR
     ret
 
 ; ---------------------------------------------------------------- input and movement
@@ -2096,20 +2141,10 @@ INCLUDE "combat.asm"
 MACRO RGB
     dw (\1 >> 3) | ((\2 >> 3) << 5) | ((\3 >> 3) << 10)
 ENDM
-RedPal:                         ; the view's palette while hurt
-    RGB 72, 8, 4
-    RGB 150, 40, 24
-    RGB 210, 92, 64
-    RGB 250, 176, 144
-Palettes:
-    RGB 16, 12, 8
-    RGB 92, 66, 42
-    RGB 168, 136, 96
-    RGB 236, 214, 172
-    RGB 12, 8, 8
-    RGB 12, 8, 8                ; the HUD's background (colour 1, so it hides sprites)
-    RGB 150, 40, 24
-    RGB 240, 196, 72
+Palettes:                       ; the 8 BG palettes (hues.py: 1 is the HUD's; its colour 1 is
+    INCBIN "palettes.bin", 0, 64  ; its background, so it hides sprites)
+RedPal:                         ; ... while hurt: the view's all red
+    INCBIN "palettes.bin", 64, 64
 
 
 SinTab:
@@ -2141,6 +2176,47 @@ RelBox:                         ; the same, the relist boxes (CallRelist, combat
 SECTION "collision code", ROMX[$7600], BANK[COLBANK]
 INCLUDE "relist.asm"
 INCLUDE "collide.asm"
+SECTION "attrcopy", ROMX[$4000], BANK[ATTRBANK]
+; The tile palettes of the frame just rendered (wAttr) -> wAttrC (WRAMX bank QBANK), as the
+; VBlank copy sends them to map rows 6-17 of the buffer's map: 32 attributes a row, each the
+; palette with the buffer's tile bank (wBack: bit 3), the columns 20-31 mirroring the view's
+; edges (columns 19-14, then 5-0) flipped, as MapAttrs sets them up.
+AttrCopy:                       ; (ATTRBANK)
+    ld a, QBANK
+    ldh [rSVBK], a
+    ld a, [wBack]
+    and a
+    jr z, .b
+    ld a, $08
+.b: ld c, a
+    ld b, $20
+    or b
+    ld b, a                     ; flipped
+    ld de, wAttrC
+FOR K, 12
+    FOR T, 20
+    ld a, [wAttr + 12 * T + K]
+    or c
+    ld [de], a
+    inc de
+    ENDR
+    FOR T, 19, 13, -1
+    ld a, [wAttr + 12 * T + K]
+    or b
+    ld [de], a
+    inc de
+    ENDR
+    FOR T, 5, -1, -1
+    ld a, [wAttr + 12 * T + K]
+    or b
+    ld [de], a
+    inc de
+    ENDR
+ENDR
+    ld a, 1
+    ldh [rSVBK], a
+    ret
+
 SECTION "assets", ROMX[$4000], BANK[ASSETBANK]
 CellInfo:                       ; per cell: floor(2) lightrow damage (mkthings.py)
     INCBIN "cellinfo.bin"
