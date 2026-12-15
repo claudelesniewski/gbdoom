@@ -56,7 +56,7 @@ import os
 import struct
 import sys
 
-from gbrender import HUESH, LOG_CEIL_Z, LOG_FLOOR_Z, MOVR, Tables, World, mover_cells
+from gbrender import CEIL_Z, FLOOR_Z, HUESH, MOVR, SKY, Tables, World, mover_cells, plane_shade
 
 VX, SECT, CELLS, PIECES = 0x4000, 0x4C00, 0x4F00, 0x5300
 
@@ -105,13 +105,14 @@ def light_rows(T, W, slot):
     F = W.sectors[secs[0]]
     assert all(W.sectors[s][2:5] == F[2:5] for s in secs) and not F[3]
     rows = [min(max(F[2] + p.axis, 0), 255) >> 3 for s in secs for sec, ps in W.cells if sec == s for p in ps]
-    rc, rf = F[2] >> 3, min(F[2] + (48 if F[4] == 1 else 0), 255) >> 3
+    fa, ca = W.plight[secs[0]]
+    assert all(W.plight[s] == (fa, ca) for s in secs)
+    rc = rf = F[2] >> 3
     lo = min(rows + [rc, rf])
     out = []
     for r in range(32):
         d = min(max((mx >> 3) - r, 0), lo)
-        out.append((T.shadetab[(rc - d) * 256 + (LOG_CEIL_Z >> 7)],
-                    T.shadetab[(rf - d) * 256 + (LOG_FLOOR_Z >> 7)], d))
+        out.append((plane_shade(rc - d, ca, CEIL_Z), plane_shade(rf - d, fa, FLOOR_Z), d))
     return out
 
 
@@ -183,8 +184,9 @@ def build(T, W, doors=()):
     assert len(lslot) == len(W.lights)
     for s, (fl, ce, light, sky, fmat, cmat) in enumerate(W.sectors):
         fh, ch = W.shue[s]
-        sc = (5 if sky else T.shade(light, LOG_CEIL_Z >> 7)) | ch << HUESH
-        sf = T.shade(light + (48 if fmat == 1 else 0), LOG_FLOOR_Z >> 7) | fh << HUESH
+        fa, ca = W.plight[s]
+        sc = (SKY if sky else plane_shade(light >> 3, ca, CEIL_Z)) | ch << HUESH
+        sf = plane_shade(light >> 3, fa, FLOOR_Z) | fh << HUESH
         rom[SECT - 0x4000 + 8 * s:SECT - 0x4000 + 8 * s + 8] = struct.pack(
             "<hhBBBB", fl, ce, sc, sf, lslot.get(s, 0), slot1.get(s, 0))
     ptr = PIECES

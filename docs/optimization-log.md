@@ -256,6 +256,8 @@ A one-column range costs 1,205 cycles instead of 2,012, and `RenderView` falls b
 
 **Colours from the WAD** (not a round: `hues.py`, `World.colour`). Palettes and hue assignments from the WAD's mean texel colours, and a light offset for very dark or light wall textures, folded into each piece's light row at map build (research doc §5.9). `cyclecheck` −0.04 % (40 columns −0.03 %), so no survey. Baselines re-saved.
 
+**DOOM's light** (not a round: `gen.shade_of`, `hues.FLATALB`, `plane_shade`). The shade table follows DOOM's light diminishing (gain 1.3), floors and ceilings take their flats' brightness, the sky is shade 4; checked against DOOM itself with `tools/doomref/` (research doc §5.9). Mean luma by screen third 147/123/131 → 102/91/84 (DOOM 93/72/59). `cyclecheck` −0.48 % (40 columns −0.46 %), so no survey. Baselines re-saved.
+
 Where `RenderView` stands after rounds 11-18 (100 survey poses): `DoPiece` 23 %, `MakeEdge` 10 %, `ProjectThing` 6.6 %, `DrawWall` 6 %, `VertexAngleD` 6 %, `DrawWallS` 5 %; the rest is under 4 % each. The cuts left are a few cycles each; the next real gain needs a change of method (for example fewer pieces per frame, or cheaper column loops).
 
 **Not in the CDF** (they change no surveyed cost):

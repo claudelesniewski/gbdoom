@@ -12,16 +12,18 @@ Conventions
   edges      16.8 fixed point (biased rows * 256), clamped per column to 0..255
   columns    80 render columns of 2 pixels; column x has centre x + 0.5
 """
+import functools
 import math
 import os
 import struct
+import sys
 
 YBIAS, NROWS, NCOLS, NE = 64, 96, 80, 27
 EYE = 41
 L80 = round(math.log2(80) * 2048)
 L40 = round(math.log2(40) * 2048)
-LOG_CEIL_Z = 7 * 2048            # ceilings are shaded as if at depth 128,
-LOG_FLOOR_Z = 9 * 2048           # floors at depth 512: one shade darker, for contrast
+CEIL_Z, FLOOR_Z = 128, 192       # a sector's ceiling and floor are each one shade, as at these depths
+SKY = 4                          # the sky's shade (DOOM's: grey clouds over dark hills)
 LOG100 = round(math.log2(100) * 2048)
 VCAP, SCAP = 0x200000, 0x10000   # edge offset and per-column step limits (16.8)
 LOGC_MIN = -16384                # line distances below 1/256 unit are clamped
@@ -42,6 +44,17 @@ GSH = 5                          # grid logs: log2 * 64 = the 5.11 logs >> GSH
 LOG375_64 = round(math.log2(3.75) * 64)   # LOD: a grid line is drawn while it is at least
                                  # sqrt(3.75 H) rows from the horizon (H: the plane's height
                                  # from the eye), where lines 64 units apart are 3 rows apart
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "gbtables"))
+import gen                       # noqa: E402  (shade_of: floors and ceilings are shaded at map build)
+
+
+@functools.lru_cache(maxsize=None)
+def plane_shade(row, albedo, z):
+    """A sector's floor or ceiling shade for light row (light >> 3), its flat's brightness factor
+    (hues.FLATALB) and depth z (CEIL_Z, FLOOR_Z): made at map build, not from the shade table."""
+    return gen.shade_of(row * 8 + 4, z, albedo)
+
+
 EXPR = [min(255, int(2 ** (i / 64))) for i in range(512)]   # row offsets: 2^(lo / 64)
 
 
@@ -219,6 +232,8 @@ class World:
         texstyle.piece_lists: a wall's mid texture, or a portal's upper and lower ones."""
         import hues
         self.shue = [(hues.name_hue(fl), hues.name_hue(ce)) for fl, ce in self.flats]
+        # floor and ceiling brightness factors: the flats' in the WAD (hues.FLATALB)
+        self.plight = [(hues.flat_albedo(fl), hues.flat_albedo(ce)) for fl, ce in self.flats]
         # Floor and ceiling grids (Frame.grid_ctx): per sector, bit 0 no ceiling grid (the sky),
         # bit 1 no floor grid (a liquid: DOOM's nukage, water, lava, blood and slime are not tiled)
         self.gridoff = [(2 if fl.startswith(LIQUIDS) else 0) | (1 if F[3] else 0)
@@ -485,6 +500,11 @@ class Renderer:
         row = (min(max(light, 0), 255) >> 3) - self.ldim.get(sec, 0)
         return self.T.shadetab[max(row, 0) * 256 + bucket]
 
+    def pshade(self, sec, light, albedo, z):
+        """plane_shade with sector sec's light row dimmed likewise (the light slots' rows)."""
+        row = (min(max(light, 0), 255) >> 3) - self.ldim.get(sec, 0)
+        return plane_shade(max(row, 0), albedo, z)
+
     fog = 0x7FFF                     # log2(distance) * 2048 beyond which portals are not entered
     things = None                    # a Things set: sprites are projected and clipped during traversal
 
@@ -544,8 +564,9 @@ class Renderer:
         bot = self.edge(S[0] - self.eye, K, 1, 0, 0, False)
         fh, ch = self.W.shue[p.back if hs is None else hs]   # hues: the sector whose record
                                                              # gives the shades (render.asm)
-        sc = (5 if S[3] else self.shade(p.back, S[2], LOG_CEIL_Z >> 7)) | ch << HUESH
-        sf = self.shade(p.back, S[2] + (48 if S[4] == 1 else 0), LOG_FLOOR_Z >> 7) | fh << HUESH
+        fa, ca = self.W.plight[p.back]
+        sc = (SKY if S[3] else self.pshade(p.back, S[2], ca, CEIL_Z)) | ch << HUESH
+        sf = self.pshade(p.back, S[2], fa, FLOOR_Z) | fh << HUESH
         sw = self.shade(sec_i, F[2] + p.axis, (max(self.fog, 0) >> 7) & 0xFF) | fh << HUESH
         self.stats["fog_walls"] = self.stats.get("fog_walls", 0) + 1
         self.draw_wall(f, c1, c2, top, bot, sc, sw, sf)
@@ -856,8 +877,9 @@ class Renderer:
             hw, hl = p.hue
             sw0 = self.shade(sec_i, F[2] + p.axis, bucket)
             sw, swl = sw0 | hw << HUESH, sw0 | hl << HUESH
-            sc = (5 if F[3] else self.shade(sec_i, F[2], LOG_CEIL_Z >> 7)) | ch << HUESH
-            sf = self.shade(sec_i, F[2] + (48 if F[4] == 1 else 0), LOG_FLOOR_Z >> 7) | fh << HUESH
+            fa, ca = self.W.plight[sec_i]
+            sc = (SKY if F[3] else self.pshade(sec_i, F[2], ca, CEIL_Z)) | ch << HUESH
+            sf = self.pshade(sec_i, F[2], fa, FLOOR_Z) | fh << HUESH
             top = self.edge(fceil - self.eye, BA1, s1, BA2, s2, True)
             bot = self.edge(F[0] - self.eye, BA1, s1, BA2, s2, False)
             p1, p2 = p.tx if self.lines else (None, None)

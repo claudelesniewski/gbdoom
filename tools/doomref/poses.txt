@@ -1,0 +1,12 @@
+# x y facing(degrees): views for the DOOM / GBC sheets (sheet.py). DOOM runs at skill 4
+# (Ultra-Violence), whose things mkthings.py keeps.
+1088 -3400 90
+1500 -3200 0
+2900 -2900 300
+3000 -4400 90
+1200 -2900 180
+-300 -3250 0
+1700 -2750 60
+2200 -3600 45
+2600 -3300 200
+440 -3232 180

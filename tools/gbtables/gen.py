@@ -66,10 +66,37 @@ def colpsi():
     return bytes(out)
 
 
-def shade_of(light, z):
-    """DOOM-style light diminishing on 7 levels (0 black .. 6 white; odd = dither)."""
-    e = max(0.0, light - z * 0.10)
-    return min(6, int(e * 7 / 256.0))
+# The 7 shades' brightness as seen (sRGB value): the 4 ramp lightnesses (hues.LRAMP) and the
+# dithers between them, which an LCD or the eye mixes in linear light
+LRAMP = (0.06, 0.30, 0.54, 0.78)
+
+
+def _lin(v):
+    return v ** 2.2
+
+
+SHADEV = [LRAMP[s >> 1] if s % 2 == 0 else ((_lin(LRAMP[s >> 1]) + _lin(LRAMP[(s >> 1) + 1])) / 2) ** (1 / 2.2)
+          for s in range(7)]
+GAIN = 1.3                       # DOOM's brightness -> ours: a little brighter, for an LCD
+
+
+def doom_bright(light, z):
+    """DOOM's light diminishing (r_main.c scalelight, zlight): the colormap's brightness, 1 full
+    .. 1/32, for sector light 0-255 at depth z. Light past 240 (texture offsets, hues.ALBEDO) may
+    go a little past full brightness."""
+    startmap = (15 - light / 16) * 4
+    level = max(min(startmap, 0.0), min(31.0, startmap - 1280 / max(z, 1.0)))
+    return (32 - level) / 32
+
+
+def nearest_shade(v):
+    return min(range(7), key=lambda s: abs(SHADEV[s] - v))
+
+
+def shade_of(light, z, albedo=1.0):
+    """The shade (0 black .. 6 white; odd = dither) nearest DOOM's look at depth z: texels of
+    albedo x the median (luminance 95 of 255) under DOOM's light diminishing, times GAIN."""
+    return nearest_shade(GAIN * albedo * 95 / 255 * doom_bright(light, z))
 
 
 def shadetab():
