@@ -51,3 +51,4 @@ DEF GBANK     EQU 7       ; WRAMX bank (QBANK) of the runs, tables and code:
 DEF GRUNS     EQU $D200   ; column x's runs at +16x: (2 (first row - YBIAS), rows), MAXR of them;
                           ; at +14, +15 its cursors' start (GridLogs)
 DEF MAXR      EQU 7
+DEF GSTEP     EQU 2       ; the grid is found in every other column; MarkLines draws a run 2 columns wide

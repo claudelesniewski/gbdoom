@@ -36,6 +36,8 @@ DEF LOG375  EQU 122         ; log2(3.75) * 64: the least offset is sqrt(3.75 H),
 SECTION "grid rom0", ROM0
 ; The column loops, with wGOn set: B = yf, C = 2x, D = t, E = b, hYC = yc. Keeps BC, DE.
 GridGate:
+    bit 1, c
+    ret nz                      ; an odd column: the even one's runs cover it (GSTEP)
     ld a, [wGRF]
     dec a
     cp e
@@ -541,12 +543,8 @@ GridLogs:
     ld [hl+], a
     ldh a, [hHalf]
     ld [hl], a
-    ldh a, [hStr2]
-    add a
-    add a
-    add a
-    dec a
-    ld [.rstep + 1], a          ; 16 stride - 1
+    ld a, 16 * GSTEP - 1
+    ld [.rstep + 1], a          ; 16 GSTEP - 1
     ld a, LOW(GRUNS + 14)
     ld [gRec], a
     ld a, HIGH(GRUNS + 14)
@@ -606,16 +604,14 @@ GridLogs:
     ld a, h
     adc 0
     ld [gRec + 1], a
-    ldh a, [hStr2]
-    rrca
+    ld a, GSTEP
     add c
     ld c, a
     cp MKOFS + NCOLS
     jr c, .col
     ld e, MKOFS                 ; the next drawn column's logs where its start is the same
 .nb:
-    ldh a, [hStr2]
-    rrca
+    ld a, GSTEP
     add e
     ld d, a
     cp MKOFS + NCOLS
@@ -624,8 +620,7 @@ GridLogs:
 .nbin:
     NBFAM GCFX, GLCX, GKX
     NBFAM GCFY, GLCY, GKY
-    ldh a, [hStr2]
-    rrca
+    ld a, GSTEP
     add e
     ld e, a
     cp MKOFS + NCOLS
@@ -665,12 +660,8 @@ GridLogs:
 
 ; Every frame: the cursors from their start (+14, +15 in each drawn column's run record)
 GridCursors:
-    ldh a, [hStr2]
-    add a
-    add a
-    add a
-    dec a
-    ld [.step + 1], a           ; 16 stride - 1
+    ld a, 16 * GSTEP - 1
+    ld [.step + 1], a           ; 16 GSTEP - 1
     ld de, GRUNS + 14
     ld l, MKOFS
 .r:
@@ -692,8 +683,7 @@ GridCursors:
     jr nc, .nc
     inc d
 .nc:
-    ldh a, [hStr2]
-    rrca
+    ld a, GSTEP
     add l
     ld l, a
     cp MKOFS + NCOLS

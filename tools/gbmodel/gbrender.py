@@ -287,6 +287,7 @@ class Frame:
         self.marks = [[] for _ in range(NCOLS)]  # wall line rows, drawn over the raster
         self.runs = [[] for _ in range(NCOLS)]   # grid runs (first row, rows), drawn likewise
         self.gcur = [[0, 0, 0, 0] for _ in range(NCOLS)]  # grid cursors: floor x, y, ceiling x, y
+        self.gstep = 2                           # the grid's column step (Renderer.gstep)
 
     def mark(self, x, r):
         if len(self.marks[x]) < MAXM:
@@ -330,12 +331,13 @@ class Frame:
     def cimage(self, half=False):
         """160 x 96 colour indices: image() with the raster's dither, then the line marks
         (gb/src/raster.asm MarkLines): each darkens its column's two pixels at its row, colour
-        c to c - 1 (black to 1). In 40-column mode odd columns repeat the even ones' marks."""
+        c to c - 1 (black to 1). In 40-column mode odd columns repeat the even ones' marks; the
+        grid's runs are found in the even columns and cover the odd ones too (GSTEP)."""
         out = colour_image(self.image(half))
         for x in range(NCOLS):
             xs = x & ~1 if half else x
             rows = list(self.marks[xs])
-            for r0, n in self.runs[xs]:
+            for r0, n in self.runs[x - x % self.gstep]:  # (GSTEP: the drawn column's, GSTEP wide)
                 rows += range(r0, r0 + n)
             for r in rows:
                 row = out[r - YBIAS]
@@ -496,6 +498,7 @@ class Renderer:
                           visits=0, merges=0, arc_stops=0, arc_stops_wrapped=0, arc_skipped=0,
                           arc_viol=0, holes=0)
         f = Frame()
+        f.gstep = self.gstep
         if self.gridon:
             self.grid_frame()
         if self.things is not None:
@@ -663,7 +666,7 @@ class Renderer:
         return out
 
     gridon = True                    # floor and ceiling grids
-    gstep = 1                        # ... on every gstep-th column
+    gstep = 2                        # ... on every gstep-th column
 
     def grid_frame(self):
         """Per frame: for each column, log2(80 |D|) * 64 for the x and y components D of its ray
@@ -701,6 +704,8 @@ class Renderer:
         cells are walked front to back, so a later window lies beyond every crossing already
         passed. A crossing at row r gets the run from r towards the same line's row in the next
         drawn column (one row at least), clipped to the window."""
+        if x % self.gstep:
+            return                                # found in every gstep-th column only
         xn = x + max(self.stride, self.gstep)
         cur = f.gcur[x]
         hor = 48 + YBIAS                          # rows from it: floor down, ceiling up
