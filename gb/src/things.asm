@@ -7,7 +7,7 @@
 ;    it was seen through.
 ;  * After the raster, DrawThings draws the visible things back to front into the strip
 ;    buffer at page hStripHi, as runs of 2-pixel columns in their 4 colours.
-; State lives in cartridge RAM: slot k (0..NVIS-1) of a visible thing uses page $B2+k:
+; State lives in cartridge RAM: slot k (0..NVIS-1) of a visible thing uses page $A1+k:
 ; [2x], [2x+1] clip window of column x (as wClip), then the projection at $A0.
 INCLUDE "things.inc"
 
@@ -53,11 +53,13 @@ DEF wPickHalf EQU $B1EE         ; ... of the thing picked up (the game halves a 
 DEF wPickS    EQU $B1EA
 DEF wMovAcc   EQU $DA00         ; (THBANK) per thing: bit 7 a mover; ticks of walking owed
 DEF NVIS      EQU 14
+    ASSERT HIGH(wTSlot) + NVIS <= HIGH(wThSlot) - 1  ; (below $B000's variables)
 DEF LZMIN     EQU 4 * 2048      ; nearer than 16 units: not drawn
 DEF XOFFMAX   EQU 96 * 256      ; centre more than 96 columns off the screen centre: not drawn
 DEF XBIAS     EQU 64            ; sprite columns are 8.8, biased by 64 columns
 
-DEF wThGone   EQU $A000         ; per thing: 1 once picked up (cartridge RAM below BUF_A)
+DEF wThGone   EQU $A000         ; per thing: 1 once picked up (cartridge RAM)
+DEF wTSlot    EQU $A100         ; visible thing slot k: page $A1 + k (NVIS pages)
 DEF wItems    EQU $A080         ; bonuses picked up
 DEF wSecFound EQU $A081         ; (game) secret sectors entered: CellInfo's bits 5-7
 DEF wSecrets  EQU $A082         ; (game) ... how many
@@ -199,7 +201,7 @@ ThingsInCell:
     cp NVIS                     ; (not $FF: not visible, nor $FD: a mover)
     jr nc, .skip
     ld b, a                     ; nor a mover already met in a chain: it is still listed
-    add HIGH(wThSlot) + 1       ; where it was placed, but drawn only where it is
+    add HIGH(wTSlot)       ; where it was placed, but drawn only where it is
     ld h, a
     ld l, P_MOV
     ld a, [hl]
@@ -279,7 +281,7 @@ ThingsInCell:
 ; A = slot: merge wClip over [max(x0, hXL), min(x1, hXR)) into the slot's window. In 40-column
 ; mode a column's window is its even column's.
 MergeClip:
-    add HIGH(wThSlot) + 1
+    add HIGH(wTSlot)
     ld d, a
     ld e, P_X0
     ld a, [de]
@@ -660,7 +662,7 @@ ProjectThing:
     and 1
     push af
     ld a, b
-    add HIGH(wThSlot) + 1
+    add HIGH(wTSlot)
     ld [wTPg], a
     ld h, a
     ld l, P_ID
@@ -953,7 +955,7 @@ ProjectThing:
     inc e
     ENDR
     ld a, [wTPg]
-    sub HIGH(wThSlot) + 1
+    sub HIGH(wTSlot)
     ret
 .invisible:
     ld a, [wTI]
@@ -978,7 +980,7 @@ DrawThings::
     ld c, 0
 .ins:
     ld a, c
-    add HIGH(wThSlot) + 1
+    add HIGH(wTSlot)
     ld h, a
     ld l, P_LZ
     ld a, [hl+]
@@ -994,7 +996,7 @@ DrawThings::
     ld l, a
     ld h, HIGH(wOrder)
     ld a, [hl]                  ; m = order[j - 1]
-    add HIGH(wThSlot) + 1
+    add HIGH(wTSlot)
     ld h, a
     ld l, P_LZ
     ld a, [wTLz]                ; lz_m - lz_k: shift m up while lz_m < lz_k
@@ -1043,7 +1045,7 @@ DrawThings::
 
 ; A = slot: draw it, clipped by its window.
 DrawSlot:
-    add HIGH(wThSlot) + 1
+    add HIGH(wTSlot)
     ldh [hShadeF], a            ; slot page (hShadeF is free during DrawThings)
     ld h, a
     ld l, P_SPR

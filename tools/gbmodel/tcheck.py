@@ -16,7 +16,7 @@ import sys
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "gbasm"))
 from sm83 import SM83, load_sym                                    # noqa: E402
-from gbrender import Tables, World, Renderer, Things, colour_image, mover_cells  # noqa: E402
+from gbrender import Tables, World, Renderer, Things, mover_cells  # noqa: E402
 from mkmap import movers, ram_init, set_lights                                 # noqa: E402
 
 STRIPS = 0xD000
@@ -175,7 +175,7 @@ def main():
         if os.environ.get("GBMOVE") == "1":
             move_things(cpu, sym, R.things, W, col, orig, rng_m, x, y)
         f = R.render(x, y, ang, cell)
-        cimg = colour_image(f.image(R.half))
+        cimg = f.cimage(R.half)
         R.things.draw(cimg)
         c = run_view(cpu, sym)[2]
         cyc.append(c)

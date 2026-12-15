@@ -14,10 +14,11 @@ import sys
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "gbasm"))
 from sm83 import SM83, load_sym          # noqa: E402
-from gbrender import Tables, World, Renderer, NE, NCOLS   # noqa: E402
+from gbrender import Tables, World, Renderer, NE, NCOLS, YBIAS   # noqa: E402
 from mkmap import door_slots, movers, ram_init, set_lights           # noqa: E402
 
-LP0, WPTR, WCLIP = 0xC1, 0xCE00, 0xC000
+LP0, WPTR, WCLIP = 0xB3, 0xCE00, 0xB200
+MKN, MKOFS = LP0, 0xA0                   # line marks (gb/src/texture.inc)
 
 
 def lists(cpu, x):
@@ -25,6 +26,12 @@ def lists(cpu, x):
     b = [[cpu.rd(p * 256 + 2 * x), cpu.rd(p * 256 + 2 * x + 1)] for p in range(LP0, bot)]
     t = [[cpu.rd(p * 256 + 2 * x), cpu.rd(p * 256 + 2 * x + 1)] for p in range(LP0 + NE - 1, top - 1, -1)]
     return t, b
+
+
+def marks(cpu, col):
+    """Column col's line marks (gb/src/texture.inc): rows, in order."""
+    n = cpu.rd(MKN * 256 + MKOFS + col) - MKN - 1
+    return [cpu.rd((MKN + 1 + j) * 256 + MKOFS + col) // 2 + YBIAS for j in range(n)]
 
 
 def main():
@@ -86,7 +93,8 @@ def main():
             bad += 1
             continue
         cyc.append(c)
-        diff = [col for col in range(NCOLS) if lists(cpu, col) != (f.top[col], f.bot[col])]
+        diff = [col for col in range(NCOLS) if lists(cpu, col) != (f.top[col], f.bot[col])
+                or marks(cpu, col) != f.marks[col]]
         if diff:
             bad += 1
             if bad <= 5:
@@ -94,6 +102,7 @@ def main():
                 print(f"view {i} ({x},{y},{ang}) cell {cell}: {len(diff)} columns differ, e.g. {col}:")
                 print("   gb   ", lists(cpu, col))
                 print("   model", (f.top[col], f.bot[col]))
+                print("   marks", marks(cpu, col), f.marks[col])
     n = len(cyc)
     print(f"{len(rows)} views, {bad} differ")
     if cyc:
