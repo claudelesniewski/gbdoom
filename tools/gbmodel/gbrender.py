@@ -534,11 +534,11 @@ class Renderer:
             if c1 >= c2:
                 continue
             Bs = W.sectors[p.back] if p.kind == 1 else None
-            if Bs is not None and not p.isseg and p.back == sec_i:
-                st["ranges_implicit"] += 1
+            if Bs is not None and (p.isseg == 2 or not p.isseg and p.back == sec_i):
+                st["ranges_implicit"] += 1           # a cut, or a portal between alike sectors
                 if self.fogseg and self.fogged(A, B, p):
-                    if self.backdrop:                # fog: a wall at the fog distance
-                        self.fog_wall(f, c1, c2, Bs, p, sec_i)
+                    if self.backdrop:                # fog: a wall at the fog distance, this sector's
+                        self.fog_wall(f, c1, c2, W.sectors[sec_i], p, sec_i)
                     continue
                 if self.queued or depth + 1 < MAXDEPTH:
                     st["recursions"] += 1

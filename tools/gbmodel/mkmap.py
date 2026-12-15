@@ -192,7 +192,7 @@ def build(T, W, doors=()):
         F = W.sectors[sec]
         for p in ps:
             if p.kind == 1:
-                kind = 2 if (not p.isseg and p.back == sec) else 1
+                kind = 2 if (p.isseg == 2 or not p.isseg and p.back == sec) else 1
                 sky = 4 if (F[3] and W.sectors[p.back][3]) else 0
                 assert W.cells[p.nbr][0] == p.back
                 rev = p.rev & 0xFF

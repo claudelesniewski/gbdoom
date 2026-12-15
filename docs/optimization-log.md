@@ -219,6 +219,13 @@ A one-column range costs 1,205 cycles instead of 2,012, and `RenderView` falls b
 | 18. Vertex clamp and exit | 4.9 | 5.9 | 6.7 | 8.9 | 14.3 | 69% | 48% |
 | 19. Console E1M1 | 5.6 | 6.9 | 7.8 | 10.1 | 15.8 | 76% | 52% |
 
+**20. Render-alike portals** (`cells.py`, this PR). The console map's outdoor sectors 43, 50, 60 and 61 have the same floor, light row and floor material, and a sky-to-sky portal draws no upper wall, so the portals between them paint nothing new. `cells.py` marks a portal between plain sectors that render alike (seg field 2), and the model, the C reference and `mkmap.py` (kind 2) treat it as a cut: the window passes on without a range. 22 pieces on either map. Each side keeps its sector and its walls' heights (merging the sectors in the WAD gains as much, but raises the low sky sectors' walls). The portal's top edge at the lower sky's height used to hide taller walls beyond it; now 4 % of views differ, by at most 92 pixels. Over the survey's poses `RenderView` falls from 101.1 k to 98.5 k M-cycles on average (−2.6 %), p90 204.9 k to 199.3 k; cyclecheck's total −0.8 %, no view higher. Fog table re-measured. The other squashing ideas of to-do item 5b gain less or change the map visibly (item 5b of the research doc).
+
+| Round | p1 | p5 | p10 | p25 | median | ≥ 10 fps | ≥ 15 fps |
+|---|---|---|---|---|---|---|---|
+| 19. Console E1M1 | 5.6 | 6.9 | 7.8 | 10.1 | 15.8 | 76% | 52% |
+| 20. Render-alike portals | 5.6 | 7.0 | 7.9 | 10.3 | 16.1 | 77% | 53% |
+
 Where `RenderView` stands after rounds 11-18 (100 survey poses): `DoPiece` 23 %, `MakeEdge` 10 %, `ProjectThing` 6.6 %, `DrawWall` 6 %, `VertexAngleD` 6 %, `DrawWallS` 5 %; the rest is under 4 % each. The cuts left are a few cycles each; the next real gain needs a change of method (for example fewer pieces per frame, or cheaper column loops).
 
 **Not in the CDF** (they change no surveyed cost):
