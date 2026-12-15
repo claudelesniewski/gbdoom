@@ -24,13 +24,13 @@
 ; map $9800 shows VRAM bank 0, map $9C00 bank 1, so flipping LCDC bit 3 swaps buffers.
 ; Columns 20-31 of the view rows mirror the view's edges (MapIndices). The HUD is the window (WY = 96), drawn from
 ; rows 0-5 of map $9C00, which the view does not use; it does not scroll.
-DEF wStrips EQU $A100           ; (unused: the two buffers below are picked through hStripHi)
+DEF wStrips EQU $D100           ; (unused: the two buffers below are picked through hStripHi)
 DEF STRIPS_HRAM EQU 1
 ; Two tile buffers, so the next frame can be rasterised while the last one is copied to VRAM.
 ; Each has a free page below it for interrupt pushes during RasterFrameEI.
-DEF BUF_A EQU $A1               ; cartridge RAM $A100-$AFFF
-DEF BUF_B EQU $D1               ; WRAMX bank 3 $D100-$DFFF
-DEF BUF_BANK EQU 3
+DEF BUF_PG EQU $D1              ; both at $D100-$DFFF, in WRAMX bank BUF_A or BUF_B
+DEF BUF_A EQU 1
+DEF BUF_B EQU 3
 
 INCLUDE "hardware.inc"
 INCLUDE "layout.inc"
@@ -112,8 +112,8 @@ DEF wPendSnap EQU $B03A         ; ... and for the frame being copied
 DEF wLat      EQU $B03B         ; VBlanks from angle snapshot to display, last frame
 DEF wFogLv    EQU $B03C         ; fog level 0 (off) .. FOGMAX, set by the frame-time governor
 DEF wFogOn    EQU $B03D         ; Start toggles the governor
-DEF wRBuf     EQU $B03E         ; page of the buffer the next frame is rasterised into
-DEF wPendBuf  EQU $B03F         ; page of the buffer being copied
+DEF wRBuf     EQU $B03E         ; WRAMX bank of the buffer the next frame is rasterised into
+DEF wPendBuf  EQU $B03F         ; WRAMX bank of the buffer being copied
 DEF wHud    EQU $B040           ; HUD tiles: health (4), ammo (3), armour (4), fps (4)
 DEF wDoorSt   EQU $B050         ; per door: 0 closed, 1 opening, 2 open, 3 closing
 DEF wDoorTm   EQU $B058         ; per door: ticks left before it closes
@@ -472,9 +472,9 @@ MainLoop:
     ld a, [wSimCell]
     ldh [hCell], a
     call FogGovernor
-    ld a, [wRBuf]               ; rasterise into the buffer that is not being copied
+    ld a, BUF_PG                ; rasterise into the buffer that is not being copied
     ldh [hStripHi], a
-    ld a, BUF_BANK
+    ld a, [wRBuf]
     ldh [rSVBK], a
     call RasterFrameEI
     call DrawThings             ; sprites over the frame, back to front
@@ -906,9 +906,9 @@ VBlankISR:
   ENDC
     ld a, [wBack]
     ldh [rVBK], a
-    ldh a, [rSVBK]              ; buffer B is in WRAMX bank 3
+    ldh a, [rSVBK]              ; the buffer's WRAMX bank
     ld c, a
-    ld a, BUF_BANK
+    ld a, [wPendBuf]
     ldh [rSVBK], a
     ld a, [wPend]
     dec a                       ; chunk k = 0..2 of 1280 bytes: DmaTab + 7k
@@ -923,7 +923,7 @@ VBlankISR:
     sub l
     ld h, a
 .dma:
-    ld a, [wPendBuf]
+    ld a, BUF_PG
     add [hl]
     inc hl
     ldh [rHDMA1], a

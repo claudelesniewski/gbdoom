@@ -200,8 +200,9 @@ static void render_cell(int c, int xl, int xr, int depth) {
         if (B && F->sky && B->sky) fceil = B->ceil;   /* DOOM's outdoor sky hack */
         double iza = 1.0 / za, izb = 1.0 / zb, dsx = sxb - sxa;
         int axis = (fabs(p->ax - p->bx) < 1e-6) ? 16 : (fabs(p->ay - p->by) < 1e-6 ? -16 : 0);
-        if (B && !p->isseg && p->back == cl->sector) {
-            /* implicit BSP split inside one sector: nothing visible changes here,
+        if (B && (p->isseg == 2 || (!p->isseg && p->back == cl->sector))) {
+            /* implicit BSP split inside one sector, or a portal between sectors that render
+               alike (cells.py render_alike): nothing visible changes here,
                so pass the window straight through - no per-column work at all. */
             st.ranges_implicit++;
             st.recursions++;

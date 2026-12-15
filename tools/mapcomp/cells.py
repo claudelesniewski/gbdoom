@@ -267,8 +267,39 @@ def _try_union(A, B):
     return pieces
 
 
+def plain_sectors(m):
+    """Sectors whose look never changes: no special or tag of their own, and not moved by a
+    line special (doors, lifts, floors)."""
+    fixed = {i for i, s in enumerate(m.sectors) if s.special == 0 and s.tag == 0}
+    for ld in m.linedefs:
+        if ld.special:
+            fixed -= {i for i, s in enumerate(m.sectors) if ld.tag and s.tag == ld.tag}
+            if ld.left != -1:
+                fixed.discard(m.sidedefs[ld.left].sector)
+    return fixed
+
+
+def render_alike(m, a, b, plain):
+    """Do plain sectors a and b paint the same colours on either side of a line between them?
+    They have the same floor height, light row and floor material, and the same ceiling height,
+    or sky on both sides (the sky's colour is the same at any height, and a sky-to-sky portal
+    draws no upper wall). Then the renderer passes the window on through the portal without
+    drawing it, as through a cut; each side keeps its own sector, so its walls keep their own
+    heights. Between two sky sectors this differs slightly from drawing the portal: its top edge
+    at the lower sky's height no longer hides taller walls beyond it (in 4 % of views, at most
+    92 pixels, on the console E1M1)."""
+    A, B = m.sectors[a], m.sectors[b]
+    sky = A.ceilpic == "F_SKY1", B.ceilpic == "F_SKY1"
+    return (a in plain and b in plain and A.floor == B.floor and A.light >> 3 == B.light >> 3
+            and _flatcolor(A.floorpic) == _flatcolor(B.floorpic)
+            and (all(sky) or not any(sky) and A.ceil == B.ceil))
+
+
 def export(m, cells, path):
-    """Plain-text export for the C reference renderer."""
+    """Plain-text export for the C reference renderer. A piece's seg field is 1 for a piece of
+    a linedef and 0 for a cut; 2 marks a linedef's portal between sectors that render alike
+    (render_alike), which the renderers treat as implicit."""
+    plain = plain_sectors(m)
     with open(path, "w") as f:
         f.write(f"sectors {len(m.sectors)}\n")
         for s in m.sectors:
@@ -281,8 +312,11 @@ def export(m, cells, path):
                 ld = m.linedefs[p.seg.linedef] if p.seg is not None else None
                 flags = ld.flags if ld else 0
                 back = p.back if p.back is not None else -1
+                seg = 0 if p.seg is None else 1
+                if seg and p.kind == PORTAL and back != p.front and render_alike(m, p.front, back, plain):
+                    seg = 2
                 f.write(f"{p.a[0]:.4f} {p.a[1]:.4f} {p.b[0]:.4f} {p.b[1]:.4f} {p.kind} {p.nbr} "
-                        f"{p.front} {back} {1 if p.seg is not None else 0} {flags}\n")
+                        f"{p.front} {back} {seg} {flags}\n")
         f.write(f"nodes {len(m.nodes)}\n")
         for n in m.nodes:
             f.write(f"{n.x} {n.y} {n.dx} {n.dy} {n.children[0]} {n.children[1]}\n")
@@ -293,6 +327,23 @@ def export(m, cells, path):
         f.write(f"specials {len(sp)}\n")
         for r in sp:
             f.write(" ".join(map(str, r)) + "\n")
+        tx = [walltex(m, p) for c in cells for p in c.pieces]
+        f.write(f"walltex {len(tx)}\n")
+        for r in tx:
+            f.write(" ".join(map(str, r)) + "\n")
+
+
+def walltex(m, p):
+    """A piece's wall textures (upper, mid, lower; - for none), the texture column at its
+    start (DOOM's: distance from the side's first vertex plus the sidedef's x offset), the
+    sidedef's y offset and the linedef's flags (pegging, bits 3 and 4)."""
+    if p.seg is None:
+        return ("-", "-", "-", 0, 0, 0)
+    ld = m.linedefs[p.seg.linedef]
+    sd = m.sidedefs[ld.left if p.seg.side else ld.right]
+    v = m.vertexes[ld.v2 if p.seg.side else ld.v1]
+    u0 = round(math.hypot(p.a[0] - v.x, p.a[1] - v.y)) + sd.xoff
+    return (sd.upper or "-", sd.mid or "-", sd.lower or "-", u0, sd.yoff, ld.flags)
 
 
 MOVERLINES = {36: (0, 0), 88: (1, 1)}   # line special: (mover kind, works again)

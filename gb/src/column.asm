@@ -122,7 +122,8 @@ MACRO BOT_EMIT
 .done\@:
 ENDM
 
-; Solid wall over columns hX .. hXEnd-1 (\1 = slow: 24-bit edges in wSE).
+; Solid wall over columns hX .. hXEnd-1 (\1 = slow: 24-bit edges in wSE; \2 = with wall lines,
+; in TEXCODE: texture.asm).
 ; Edges: rows (8.8 fast / 16.8 slow, biased) of the ceiling and floor edges at the first
 ; column plus per-column steps; hShadeC/W/F: shades.
 MACRO WALL_LOOP
@@ -182,9 +183,21 @@ MACRO WALL_LOOP
     dec a
     cp b
     jr nc, .nowall\@          ; yc-1 >= yf  <=>  yc > yf
+IF \2
+    ld a, b
+    ldh [hMY1], a
+    ldh a, [hYC]
+    ld b, a
+IF \1
+    call LSpanS1
+ELSE
+    call LSpanF1
+ENDC
+ELSE
     inc a
     ld b, a
     TOP_EMIT hShadeW
+ENDC
 .nowall\@:
     ; floor span [yf+1, b]
     ldh a, [hYF]
@@ -213,13 +226,14 @@ MACRO WALL_LOOP
 ENDM
 
 DrawWall::
-    WALL_LOOP 0
+    WALL_LOOP 0, 0
 DrawWallS::
-    WALL_LOOP 1
+    WALL_LOOP 1, 0
 
 
 
-; Portal column loop body, specialised by \1 = has upper wall, \2 = has lower wall.
+; Portal column loop body, specialised by \1 = has upper wall, \2 = has lower wall, \3 = slow,
+; \4 = with wall lines (in TEXCODE: texture.asm).
 ; As DrawWall, plus the back sector's edges (hBTopF/hBBotF, steps hBTopS/hBBotS stored
 ; right after them). Leaves the narrowed window in wClip and the first/last open column
 ; in hFirst/hLast for the recursion.
@@ -307,7 +321,17 @@ IF \1
     jr z, .noup\@
     ld b, d
     ld d, a                 ; nt = ybc
+IF \4
+    dec a
+    ldh [hMY1], a
+IF \3
+    call LSpanSU
+ELSE
+    call LSpanFU
+ENDC
+ELSE
     TOP_EMIT hShadeW
+ENDC
 .noup\@:
 ENDC
 IF \2
@@ -327,10 +351,24 @@ IF \2
     ld a, b
     cp e
     jr z, .nolow\@
+IF \4
+    ld h, a
+    ld a, e
+    ldh [hMY1], a
+    ld a, h
+ENDC
     ld e, a                 ; nb = ybf
     inc a
     ld b, a
+IF \4
+IF \3
+    call LSpanSL
+ELSE
+    call LSpanFL
+ENDC
+ELSE
     BOT_EMIT hShadeW
+ENDC
 .nolow\@:
 ENDC
     ld h, HIGH(wClip)
@@ -367,18 +405,18 @@ ENDC
 ENDM
 
 DrawPortal::                ; no upper or lower wall
-    PORTAL_LOOP 0, 0, 0
+    PORTAL_LOOP 0, 0, 0, 0
 DrawPortalU::               ; upper wall only
-    PORTAL_LOOP 1, 0, 0
+    PORTAL_LOOP 1, 0, 0, 0
 DrawPortalL::               ; lower wall only
-    PORTAL_LOOP 0, 1, 0
+    PORTAL_LOOP 0, 1, 0, 0
 DrawPortalUL::              ; both
-    PORTAL_LOOP 1, 1, 0
+    PORTAL_LOOP 1, 1, 0, 0
 DrawPortalS::               ; slow (24-bit edge) variants
-    PORTAL_LOOP 0, 0, 1
+    PORTAL_LOOP 0, 0, 1, 0
 DrawPortalUS::
-    PORTAL_LOOP 1, 0, 1
+    PORTAL_LOOP 1, 0, 1, 0
 DrawPortalLS::
-    PORTAL_LOOP 0, 1, 1
+    PORTAL_LOOP 0, 1, 1, 0
 DrawPortalULS::
-    PORTAL_LOOP 1, 1, 1
+    PORTAL_LOOP 1, 1, 1, 0
