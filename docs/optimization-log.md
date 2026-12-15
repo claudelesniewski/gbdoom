@@ -226,6 +226,13 @@ A one-column range costs 1,205 cycles instead of 2,012, and `RenderView` falls b
 | 19. Console E1M1 | 5.6 | 6.9 | 7.8 | 10.1 | 15.8 | 76% | 52% |
 | 20. Render-alike portals | 5.6 | 7.0 | 7.9 | 10.3 | 16.1 | 77% | 53% |
 
+**21. Wall lines (feature)** (`texture.asm`, `raster.asm`, `texstyle.py`, #109). Walls carry trim lines and panel seams taken from DOOM's textures (research doc §5.8): line rows as precomputed fractions of each wall part, stored per column as marks that `MarkLines` darkens after the raster; seams as darker wall spans. A feature, so the frame is slower: `cyclecheck` +33.9 % (`RenderView` +39 %, raster +24 %), 40 columns +27.6 %. Baselines re-saved.
+
+| Round | p1 | p5 | p10 | p25 | median | ≥ 10 fps | ≥ 15 fps |
+|---|---|---|---|---|---|---|---|
+| 20. Render-alike portals | 5.6 | 7.0 | 7.9 | 10.3 | 16.1 | 77% | 53% |
+| 21. Wall lines (feature) | 4.7 | 5.6 | 6.3 | 8.1 | 12.1 | 61% | 39% |
+
 Where `RenderView` stands after rounds 11-18 (100 survey poses): `DoPiece` 23 %, `MakeEdge` 10 %, `ProjectThing` 6.6 %, `DrawWall` 6 %, `VertexAngleD` 6 %, `DrawWallS` 5 %; the rest is under 4 % each. The cuts left are a few cycles each; the next real gain needs a change of method (for example fewer pieces per frame, or cheaper column loops).
 
 **Not in the CDF** (they change no surveyed cost):
